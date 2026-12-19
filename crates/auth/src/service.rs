@@ -477,6 +477,40 @@ impl AuthService {
         session::find_valid(&self.pool, &self.config.sessions, cookie_token).await
     }
 
+    /// Resolves a WebSocket's session by id and owner: live, `full`, not idle, user enabled
+    /// and not deleted (the checks of [`Self::resolve_session`]). Refreshes `last_seen_at`
+    /// (a request is activity). `None` when the session ended.
+    pub async fn resolve_session_by_id(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> AppResult<Option<Session>> {
+        session::find_valid_by_id(&self.pool, &self.config.sessions, session_id, user_id, true)
+            .await
+    }
+
+    /// Like [`Self::resolve_session_by_id`] but without refreshing `last_seen_at` (heartbeats,
+    /// subscription management, periodic re-validation are not activity).
+    pub async fn check_session_by_id(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> AppResult<Option<Session>> {
+        session::find_valid_by_id(
+            &self.pool,
+            &self.config.sessions,
+            session_id,
+            user_id,
+            false,
+        )
+        .await
+    }
+
+    /// Informational reason why a session ended ([`session::end_reason`]).
+    pub async fn session_end_reason(&self, session_id: Uuid) -> AppResult<Option<&'static str>> {
+        session::end_reason(&self.pool, &self.config.sessions, session_id).await
+    }
+
     /// `true` when `session` was re-authenticated within the step-up window (read fresh).
     pub async fn is_reauth_recent(&self, session: &Session) -> AppResult<bool> {
         let mut conn = self.pool.acquire().await?;

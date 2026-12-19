@@ -6,15 +6,16 @@ it to the internet.
 Files: `docker-compose.yml`, `deploy/backend.Dockerfile`, `deploy/frontend.Dockerfile`,
 `deploy/proxy/Caddyfile`, `deploy/frontend/Caddyfile`, `deploy/postgres/db-roles.sh`,
 `.env.example`, `.dockerignore`. Tests: `python3 -I deploy/tests/test_deploy.py` (compose
-invariants, then the proxy, the frontend file server, the API health check and the database roles
-in throwaway containers).
+invariants, then the proxy in plain-HTTP and TLS mode, the frontend file server and image, the API
+health check and the database roles in throwaway containers). A browser check of a whole fresh
+deployment: `web/scripts/e2e-stack.mjs` (see its header).
 Quick start is in the root `README.md`.
 
 ## Topology
 
 ```
-internet -> proxy (Caddy, :80/:443) --/api/*--> api:8080  --> postgres:5432
-                                    \--other--> frontend:8080 (static files)
+internet -> proxy (Caddy, :80/:443, TLS) --/api/*--> api:8080  --> postgres:5432
+                                          \--other--> frontend:8080 (static React app)
                        worker --> postgres        db-roles, migrate, db-grants (one-shot) --> postgres
 ```
 
@@ -77,10 +78,16 @@ the privileges; nothing else changes.
 
 ## Reverse proxy behaviour
 
-- `/api/*` goes to the API (REST and the WebSocket at `/api/v1/ws`; upgrades are proxied
+- `/api/*` goes to the API (the WebSocket at `/api/v1/ws` that the UI uses for everything, and
+  the REST endpoints that remain: session flows, health, config; upgrades are proxied
   transparently and not time-limited). Everything else goes to the frontend, which answers
   every path **without a file extension** with `index.html` (deep links such as `/projects/42`)
-  and serves files (`.js`, `.wasm`, ...) as they are, precompressed (brotli/gzip) when available.
+  and serves files (`.js`, `.css`, `.woff2`, ...) as they are.
+- **Scheme:** the proxy sets `X-Forwarded-Proto` to the scheme the browser used and, like
+  `X-Forwarded-For`, discards a value sent by the client. Unless `ALLOW_UNSECURE_WEB=true`, the API
+  answers `403 tls_required` to every request without `X-Forwarded-Proto: https` (the WebSocket
+  upgrade included; `/api/v1/health` and `/api/v1/config` are exempt so health checks work), so
+  a proxy accidentally run on plain HTTP fails closed (ADR 0025).
 - **Client IP:** the API trusts the *last* `X-Forwarded-For` entry (`TRUST_PROXY_HEADERS=true`).
   Caddy has no `trusted_proxies` configured, so it discards any `X-Forwarded-For` a client sends
   and sets the real peer address. Login throttling therefore sees the true client IP and cannot
@@ -96,23 +103,36 @@ the privileges; nothing else changes.
   Until the proxy configuration is changed to pass the real client address on (for example
   `header_up X-Forwarded-For {client_ip}` together with `trusted_proxies`), publish the bundled
   proxy directly, or put only a layer-4 (plain TCP) balancer in front of it that preserves the client's source
-  address. For a TLS-terminating balancer
-  (`SITE_ADDRESS=:80`) the same limitation applies.
-- **Headers set on every response:** `Content-Security-Policy` (`default-src 'none'`,
-  `script-src 'self' 'wasm-unsafe-eval'` so the WebAssembly bundle can be compiled, no
-  inline scripts, no JavaScript `eval`; `style-src 'self' 'unsafe-inline'` for NSH's inline style
-  attributes; `connect-src 'self'` for fetch and the WebSocket; `frame-ancestors 'none'`),
-  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy: no-referrer`,
-  `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Permissions-Policy` (WebAuthn
-  allowed for the same origin). `Strict-Transport-Security: max-age=31536000` is added only
-  when the browser connection is HTTPS. If the browser reports a CSP violation after a frontend
-  upgrade, relax only the specific directive in `deploy/proxy/Caddyfile`.
+  address. A TLS-terminating balancer (`SITE_ADDRESS=:80`) is not supported for the same reason,
+  and in addition the proxy would report `X-Forwarded-Proto: http`, which the API refuses.
+- **Headers set on every response:** `Content-Security-Policy`:
+  - `default-src 'none'`; `script-src 'self'` (no inline scripts, no `eval`; the theme is set
+    before first paint by the external `theme-init.js`); `connect-src 'self'` (fetch and the
+    WebSocket of the same origin only: `wss://`, or `ws://` with `ALLOW_UNSECURE_WEB`);
+    `img-src`, `font-src`, `manifest-src` `'self'`; `base-uri 'none'`, `form-action 'self'`,
+    `frame-ancestors 'none'`, `object-src 'none'`;
+  - styles: `style-src 'self'` for the stylesheet, `style-src-attr 'unsafe-inline'` for style
+    attributes React and Radix set (popover positions, avatar colours), and
+    `style-src-elem 'self' 'unsafe-inline'` because Radix dialogs inject a small `<style>` element
+    for the scroll lock whose content depends on the scrollbar width (a hash cannot match it).
+    Styles cannot run code; scripts stay `'self'` only;
+  - `require-trusted-types-for 'script'; trusted-types 'none'`: the app never assigns HTML
+    strings to the DOM, so any such sink is blocked.
+
+  Also `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Cross-Origin-Embedder-Policy:
+  require-corp`, `Permissions-Policy` (WebAuthn allowed for the same origin).
+  `Strict-Transport-Security: max-age=31536000` is added only when the browser connection is
+  HTTPS and the host is not `localhost`. The browser e2e (`web/scripts/e2e-stack.mjs`) fails on
+  any CSP violation; if one appears after a frontend upgrade, relax only the specific directive in
+  `deploy/proxy/Caddyfile` and record why here.
 - Request bodies are limited to 2 MB at the proxy (the API enforces `REQUEST_BODY_LIMIT_BYTES`).
 - **Request id:** the proxy replaces any `X-Request-Id` a client sends with its own UUID
   (`header_up X-Request-Id {http.request.uuid}`), so the `request_id` in logs and the audit log
   always identifies one request and cannot be chosen by a client.
-- **Caching:** hashed assets (`*.<hash>.js|wasm`) are `immutable`; `index.html` gets
-  `Cache-Control: no-cache` for every path it is served for (`/`, deep links, `/index.html`), so a
+- **Caching:** Vite writes every build output with a content hash into `/assets/`
+  (`name-<hash>.js|css|woff2`); those are `immutable`. Everything else (`index.html` for every
+  path it is served for, `theme-init.js`, `favicon.svg`) gets `Cache-Control: no-cache`, so a
   browser never starts an old entry document that points to assets an upgrade removed.
 
 ## Configuration reference
@@ -127,16 +147,18 @@ Compose-level variables (not read by the Rust code):
 | `POSTGRES_PASSWORD` | required | password of the PostgreSQL superuser; only `postgres` and `db-roles` see it |
 | `POSTGRES_ADMIN_USER` | `postgres` | name of that superuser (`scanner` for installs from before the role split) |
 | `DB_OWNER_PASSWORD`, `DB_APP_PASSWORD`, `DB_WORKER_PASSWORD` | required | passwords of `scanner_owner`, `scanner_app`, `scanner_worker` (see "Database roles"); compose builds each service's `DATABASE_URL` from them, so use only letters and digits (`openssl rand -hex 24`) |
-| `SITE_ADDRESS` | `:80` | what the proxy serves: a public host name (automatic HTTPS) or `:80` (plain HTTP) |
-| `HTTP_PORT`, `HTTPS_PORT` | 80, 443 | published host ports; automatic certificates need 80 and 443 |
+| `SITE_ADDRESS` | `localhost:<HTTPS_PORT>` | what the proxy serves: a public host name (automatic HTTPS via Let's Encrypt), `localhost:<port>` (HTTPS from Caddy's internal CA), or `:80` (plain HTTP, only with `ALLOW_UNSECURE_WEB=true`). A port other than 443 must be part of the address and equal `HTTPS_PORT` |
+| `HTTP_PORT`, `HTTPS_PORT` | 80, 443 | published host ports; HTTPS is published under the same number inside the container (Caddy listens on, and redirects HTTP to, the port of `SITE_ADDRESS`); automatic certificates need 80 and 443 |
 | `CADDY_GLOBAL_OPTIONS` | empty | extra Caddy global options placed inside the global block. A block such as `servers { ... }` cannot be written on one line, so it is not usable as an environment variable; see "Client IP" above |
 
 Application variables that matter for a deployment:
 
 | variable | notes |
 |---|---|
-| `PUBLIC_ORIGIN` | exact browser origin, e.g. `https://scanner.example.com`; used for the CSRF Origin check, WebAuthn and links. Must match `SITE_ADDRESS` |
-| `COOKIE_SECURE` | `true` in production. The session cookie is `__Host-css_session` and needs HTTPS |
+| `PUBLIC_ORIGIN` | exact browser origin, e.g. `https://scanner.example.com`; used for the CSRF/WebSocket Origin check, WebAuthn and links. Must match `SITE_ADDRESS` (and its port). Must be `https` unless `ALLOW_UNSECURE_WEB=true` |
+| `ALLOW_UNSECURE_WEB` | default `false`: TLS is enforced (the API refuses to start with an `http` origin, `COOKIE_SECURE=false` or `TRUST_PROXY_HEADERS=false`, and refuses requests that did not arrive over HTTPS). `true` accepts plain HTTP/ws for local development only: the API logs a warning at startup, `GET /api/v1/config` reports `insecure_transport_allowed: true`, and the UI shows a permanent warning bar. Never in production (ADR 0025) |
+| `COOKIE_SECURE` | must be `true` unless `ALLOW_UNSECURE_WEB=true`. The session cookie is then `__Host-css_session` and needs HTTPS |
+| `WS_MAX_MESSAGE_BYTES`, `WS_MAX_SOCKETS_PER_USER`, `WS_MAX_IN_FLIGHT`, `WS_RATE_PER_SEC`, `WS_RATE_BURST`, `WS_MAX_SUBSCRIPTIONS` | WebSocket limits per socket and user (`docs/api/ws-protocol.md` § 6) |
 | `WEBAUTHN_RP_ID` | defaults to the host of `PUBLIC_ORIGIN`. Changing the host invalidates registered passkeys |
 | `MFA_REQUIRED_FOR_USERS` | admins always need TOTP; `true` requires it for everyone |
 | `MASTER_KEY_FILE` / `MASTER_KEY` | compose mounts `secrets/master_key` into `api` only and sets `MASTER_KEY_FILE`. A non-empty `MASTER_KEY` takes precedence, so keep it empty in `.env` |
@@ -180,11 +202,23 @@ Linux.
   (`- ./certs:/certs:ro`) and put `tls /certs/fullchain.pem /certs/privkey.pem` as the first line
   in the site block of `deploy/proxy/Caddyfile`. For an internal ACME CA use
   `tls { issuer acme { dir https://ca.internal/acme/directory } }`.
-- **TLS terminated elsewhere:** `SITE_ADDRESS=:80`, keep `PUBLIC_ORIGIN=https://...` and
-  `COOKIE_SECURE=true`, have the balancer send HSTS. Read the client-IP limitation above first:
-  this mode is not supported until the proxy passes on the real client address.
-- **Local development over HTTP:** `SITE_ADDRESS=:80`, `PUBLIC_ORIGIN=http://localhost:8080`,
-  `HTTP_PORT=8080`, `COOKIE_SECURE=false`.
+- **Local runs over HTTPS (the default):** `SITE_ADDRESS=localhost:8443`,
+  `PUBLIC_ORIGIN=https://localhost:8443`, `HTTPS_PORT=8443`, `HTTP_PORT=8080` (or keep 443/80 and
+  `SITE_ADDRESS=localhost`). Caddy issues a certificate for `localhost` from its own internal CA
+  and redirects `http://localhost:8080` to HTTPS. The root certificate is in the `caddy_data`
+  volume; trust it once so browsers, passkeys and password managers treat the site as secure:
+  `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt`, then on
+  macOS `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain
+  caddy-root.crt` (Linux: copy it to `/usr/local/share/ca-certificates/` and run
+  `update-ca-certificates`; Firefox: import it under Settings > Certificates). The root stays the
+  same as long as the volume exists. The proxy never tries to install it itself
+  (`skip_install_trust`).
+- **TLS terminated elsewhere:** not supported: the proxy would report `X-Forwarded-Proto: http`,
+  which the API refuses, and the client-IP limitation above applies.
+- **Local development over plain HTTP (exception):** `ALLOW_UNSECURE_WEB=true`,
+  `SITE_ADDRESS=:80`, `PUBLIC_ORIGIN=http://localhost:8080`, `HTTP_PORT=8080`,
+  `COOKIE_SECURE=false`. The API logs a warning at startup and the UI shows a permanent warning
+  bar. Passkeys still work on `localhost`; do not use real credentials.
 
 ## First administrator
 
@@ -248,11 +282,16 @@ docker compose logs migrate           # "migrations applied"
 - Take a database backup first. Migrations are forward-only; to go back, restore the backup.
 - `migrate` runs on every `up`; if it fails, `api` and `worker` do not start and the old
   containers keep running until recreated.
-- Base images (`rust`, `debian`, `caddy`, `postgres`) are pinned by tag **and digest** in the
-  Dockerfiles and `docker-compose.yml`. Update both tag and digest together, only to releases
+- Base images (`rust`, `debian`, `node`, `caddy`, `postgres`) are pinned by tag **and digest** in
+  the Dockerfiles and `docker-compose.yml`. Update both tag and digest together, only to releases
   that are at least 7 days old (ADR 0010). A PostgreSQL major upgrade needs a dump and restore.
-- The frontend image installs `nsh-cli` 0.10.1 (user-approved exception, ADR 0010) and a
-  `wasm-bindgen-cli` equal to the version in `frontend/Cargo.lock`.
+- The frontend image builds `web/` as the unprivileged `node` user: pnpm is the exact version in
+  `web/package.json` `packageManager`, fetched as a tarball from the npm registry and checked
+  against the sha512 recorded there before it is installed (no install scripts); then
+  `pnpm install --frozen-lockfile` (which enforces the 7-day release age and the build-script
+  allowlist of `web/pnpm-workspace.yaml`) and `pnpm run build` (type check + Vite). The build
+  fails if the bundle contains the development mock or `index.html` contains an inline script.
+  The runtime image is Caddy as uid 10001 serving `/srv`.
 
 ## Stage 2: scan containers
 
@@ -276,5 +315,14 @@ dedicated host or VM for scans and review ADR 0006 first.
 - The proxy cannot store certificates after the switch to a non-root proxy (`permission denied`
   under `/data/caddy`): the `caddy_data` volume holds files root wrote earlier. Hand them to uid
   10001 once: `docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint chown proxy -R 10001:10001 /data/caddy /config/caddy`.
-- Login works but every write is `403 csrf_rejected`: `PUBLIC_ORIGIN` differs from the URL in the browser.
+- Login works but every write is `403 csrf_rejected`, or the WebSocket never connects:
+  `PUBLIC_ORIGIN` differs from the URL in the browser (scheme, host and port).
+- `api` exits with "PUBLIC_ORIGIN must be https unless ALLOW_UNSECURE_WEB=true" (or the
+  `COOKIE_SECURE`/`TRUST_PROXY_HEADERS` variant): an `.env` from before ADR 0025. Switch to TLS
+  (above) or, for local development only, set `ALLOW_UNSECURE_WEB=true`.
+- Every API call answers `403 tls_required`: the proxy received the request over plain HTTP
+  (`SITE_ADDRESS=:80`) while `ALLOW_UNSECURE_WEB` is false.
+- The browser shows a certificate warning on `https://localhost`: trust Caddy's internal root
+  (see "TLS"). `http://localhost:<HTTP_PORT>` redirects to HTTPS on the port of `SITE_ADDRESS`;
+  if the redirect goes to the wrong port, `SITE_ADDRESS` and `HTTPS_PORT` differ.
 - All users appear to come from one IP in the audit log: `TRUST_PROXY_HEADERS` is false, or another proxy sits in front of Caddy.

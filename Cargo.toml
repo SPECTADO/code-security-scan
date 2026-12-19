@@ -8,8 +8,6 @@ members = [
     "crates/worker",
     "crates/cli",
 ]
-# The frontend (Native Shell / WASM) lives in ./frontend and is built separately.
-exclude = ["frontend"]
 
 [workspace.package]
 version = "0.1.0"

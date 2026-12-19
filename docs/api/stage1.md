@@ -4,6 +4,13 @@ Status: contract for stage 1 ("Foundation and prototype"). Every DTO below is mi
 `crates/api-types` (module in brackets). When this document and the crate disagree, fix both in
 the same change.
 
+> **Transport change (decided 2026-12-19, ADR 0024; implemented 2026-12-19).** The endpoints
+> marked **WS only** below are served only as WebSocket methods; their REST routes answer
+> `404 not_found`. Only the session flows, `GET /me`, health and the new `GET /config` stay REST.
+> The mapping, envelope and lifecycle are in [`ws-protocol.md`](ws-protocol.md). The rules of each
+> operation in this document (access, validation, errors, audit, integrity) stay normative; for a
+> WS-only operation, path ids and query parameters move into the method's `params`.
+
 ## Conventions
 
 - **Base path:** `/api/v1`. The reverse proxy serves `/api/*` from the API service and everything
@@ -54,6 +61,7 @@ only; `message` is English for developers. `429` and `423` also set the `Retry-A
 | code | HTTP | meaning |
 |---|---|---|
 | `bad_request` | 400 | malformed JSON, bad query parameter, NUL character in any string |
+| `unknown_method` | 400 | WebSocket request whose `method` is not in the catalogue (`ws-protocol.md`) |
 | `validation_failed` | 400 | see `fields[].reason` (`required`, `invalid_format`, `too_long`, `taken`, `not_found` (a referenced id such as `github_credential_id` does not exist), `admin_has_access`, `not_available`, …) |
 | `password_policy` | 400 | new password rejected (`too_short`, `too_long`, `same_as_username`, `too_simple`) |
 | `unauthenticated` | 401 | no/expired/revoked session |
@@ -68,6 +76,7 @@ only; `message` is English for developers. `429` and `423` also set the `Retry-A
 | `password_change_required` | 403 | session is `pending_password_change` |
 | `csrf_rejected` | 403 | missing/foreign `Origin` or missing client header |
 | `reauthentication_required` | 403 | sensitive action; no re-authentication on this session in the last 10 min (see § Step-up re-authentication) |
+| `tls_required` | 403 | the request did not arrive over TLS (`X-Forwarded-Proto: https` missing) while `ALLOW_UNSECURE_WEB` is off; not for `/health` and `/config` (`ws-protocol.md` § 9) |
 | `not_found` | 404 | resource missing **or invisible to the caller** |
 | `request_timeout` | 408 | the request did not complete within `REQUEST_TIMEOUT_SECS` |
 | `conflict` | 409 | uniqueness or state conflict |
@@ -107,6 +116,11 @@ the pending-state `403`s, `403 csrf_rejected` (writes) and `5xx`.
 
 ### `GET /health` — public [common]
 `200 HealthResponse` `{"status":"ok"|"degraded","version":"0.1.0","database":true}`
+
+### `GET /config` — public [config]
+`200 PublicConfig` `{"insecure_transport_allowed":false,"supported_locales":["en","cs"],
+"ws_path":"/api/v1/ws","ws_protocol":"css.v1","reauth_window_secs":600}`. Exempt from the TLS
+check like `/health`; see [`ws-protocol.md`](ws-protocol.md) § 9.
 
 ## Setup (first admin)
 
@@ -345,6 +359,8 @@ Audit: `auth.reauth` (summary `{"method":"passkey"}`).
 ```
 
 ### `PATCH /me` — user [me]
+
+**WS only** (method `me.update`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `UpdateMeRequest` `{"display_name":"Alice N.","locale":"cs"}` (both optional) ->
 `200 MeResponse`. Locale preference drives the UI language. Errors: `400 validation_failed`.
 Audit: `user.preferences.updated`.
@@ -377,32 +393,46 @@ token and needs the step-up window like `enrol`. Errors: `401 invalid_totp`,
 enrolment). Audit: `auth.totp.enrolled`.
 
 ### `POST /me/totp/disable` — user+reauth [me]
+
+**WS only** (method `me.totp.disable`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 No body -> `200 {"ok":true}`. Deletes the TOTP credential, **its `secrets` row** and all recovery
 codes in one transaction. Errors: `403 reauthentication_required`, `403 forbidden` (admins, or
 users when `MFA_REQUIRED_FOR_USERS=true`), `409 conflict` (TOTP not enabled).
 Audit: `auth.totp.disabled`.
 
 ### `GET /me/recovery-codes` — user [me]
+
+**WS only** (method `me.recovery_codes.status`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 RecoveryCodesStatus` `{"remaining":9,"generated_at":"…"}`
 
 ### `POST /me/recovery-codes/regenerate` — user+reauth [me]
+
+**WS only** (method `me.recovery_codes.regenerate`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 No body -> `200 RecoveryCodesResponse` `{"codes":[…10]}`; previous codes are invalidated.
 Errors: `403 reauthentication_required`, `409 conflict` (TOTP not enabled).
 Audit: `auth.recovery_codes.regenerated`.
 
 ### `GET /me/sessions` — user [me]
+
+**WS only** (method `me.sessions.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 SessionSummary[]`
 `[{"id","current":true,"state","auth_methods","created_at","last_seen_at","expires_at","ip","user_agent"}]`
 
 ### `DELETE /me/sessions/{id}` — user [common]
+
+**WS only** (method `me.sessions.revoke`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 {"ok":true}`. Errors: `404` (not the caller's session). Audit: `auth.session.revoked`.
 
 ## Passkeys (own)
 
 ### `GET /me/passkeys` — user [passkeys]
+
+**WS only** (method `me.passkeys.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 Passkey[]` `[{"id","name","backed_up":true,"created_at","last_used_at"}]`
 
 ### `POST /me/passkeys/register/start` — user+reauth [passkeys]
+
+**WS only** (method `me.passkeys.register_start`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `PasskeyRegisterStartRequest` `{"name":"MacBook Touch ID"}` (1–64 chars) ->
 `200 PasskeyChallengeResponse` (`options` = `CreationChallengeResponse`, existing credentials
 excluded, user verification required, discoverable credential preferred
@@ -411,6 +441,8 @@ login where the authenticator allows it); the challenge is bound to this session
 Errors: `403 reauthentication_required`, `400 validation_failed`.
 
 ### `POST /me/passkeys/register/finish` — user [passkeys]
+
+**WS only** (method `me.passkeys.register_finish`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `PasskeyRegisterFinishRequest` `{"challenge_id":"uuid","credential":{…}}` ->
 `200 Passkey`. The step-up check happened at `start`; `finish` only accepts a challenge issued to
 this session. Errors: `401 passkey_failed` (also challenge from another session or expired),
@@ -418,11 +450,15 @@ this session. Errors: `401 passkey_failed` (also challenge from another session 
 Audit: `auth.passkey.registered`.
 
 ### `PATCH /me/passkeys/{id}` — user+reauth [passkeys]
+
+**WS only** (method `me.passkeys.rename`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `RenamePasskeyRequest` `{"name":"…"}` -> `200 Passkey`. Errors: `403
 reauthentication_required`, `404`, `400`.
 Audit: `auth.passkey.renamed`.
 
 ### `DELETE /me/passkeys/{id}` — user+reauth [common]
+
+**WS only** (method `me.passkeys.delete`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 {"ok":true}`. Errors: `403 reauthentication_required`, `404`. Audit: `auth.passkey.deleted`.
 
 ## Users — admin
@@ -435,10 +471,14 @@ Audit: `auth.passkey.renamed`.
 ```
 
 ### `GET /users` — admin
+
+**WS only** (method `users.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Query `UserListQuery`: `q` (substring of username/name/email), `role`, `include_disabled`
 (default false), `page`, `per_page`. `200 Page<User>`. Deleted users are never listed.
 
 ### `POST /users` — admin, +reauth if `role = admin`
+
+**WS only** (method `users.create`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `CreateUserRequest`
 `{"username","display_name","email":null,"role":"user","locale":"en","initial_password":"…"}`
 -> `200 User` (`password_change_required: true`). A new admin must enrol TOTP at first login
@@ -446,9 +486,13 @@ Request `CreateUserRequest`
 (`username`/`email` `taken`), `400 password_policy`. Audit: `user.created`.
 
 ### `GET /users/{id}` — admin
+
+**WS only** (method `users.get`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 User`. Errors: `404`.
 
 ### `PATCH /users/{id}` — admin, +reauth if `role` is sent and differs, or `disabled: true` for an admin target
+
+**WS only** (method `users.update`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `UpdateUserRequest` `{"display_name","email"(nullable),"role","locale","disabled"}` (all
 optional) -> `200 User`. Rules, checked in this order:
 1. step-up window when the condition above holds (`403 reauthentication_required`);
@@ -463,6 +507,8 @@ project memberships in the same transaction (admins have implicit access; audite
 Audit: `user.updated`, `user.role.changed`, `user.disabled`, `user.enabled`.
 
 ### `DELETE /users/{id}` — admin, +reauth if the target is an admin
+
+**WS only** (method `users.delete`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Soft delete in one transaction: frees username/e-mail, revokes sessions, removes memberships, and
 deletes the user's credentials — password hash, TOTP credential **with its `secrets` row**,
 recovery codes, passkeys, pending WebAuthn challenges. No `secrets` row of the user may remain.
@@ -470,6 +516,8 @@ Guards: `409 bootstrap_admin_protected` (bootstrap admin), `403 forbidden` (self
 `409 last_admin`, `403 reauthentication_required`. `200 {"ok":true}`. Audit: `user.deleted`.
 
 ### `POST /users/{id}/reset-password` — admin+reauth
+
+**WS only** (method `users.reset_password`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `AdminResetPasswordRequest` `{"new_password":"…"}` -> `200 {"ok":true}`. Sets
 `password_change_required`, revokes sessions. Not for the caller's own account (`403 forbidden`;
 use `POST /me/password`) and not for the bootstrap admin (`409 bootstrap_admin_protected`; that
@@ -478,6 +526,8 @@ account is recovered with `scanctl`). Errors: `403 reauthentication_required`, `
 Audit: `user.password.reset`.
 
 ### `POST /users/{id}/reset-mfa` — admin+reauth
+
+**WS only** (method `users.reset_mfa`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 No body. Removes the TOTP credential **with its `secrets` row**, recovery codes and passkeys in one
 transaction; revokes sessions. Admin targets must re-enrol at next login (row 8). Not for the
 caller's own account (`403 forbidden`) and not for the bootstrap admin
@@ -486,6 +536,8 @@ caller's own account (`403 forbidden`) and not for the bootstrap admin
 Audit: `user.mfa.reset`.
 
 ### `POST /users/{id}/unlock` — admin
+
+**WS only** (method `users.unlock`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 No body. Clears both lockout counters (password and factor). `200 {"ok":true}`.
 Audit: `user.unlocked`.
 
@@ -502,10 +554,14 @@ Audit: `user.unlocked`.
 `reader` | `resolver` | `admin`. Non-members get `404` for any project URL.
 
 ### `GET /projects` — user
+
+**WS only** (method `projects.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Query `ProjectListQuery` (`q`, `page`, `per_page`). Admins see all non-archived projects; users
 see projects they are members of. `200 Page<Project>`.
 
 ### `POST /projects` — admin
+
+**WS only** (method `projects.create`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `CreateProjectRequest`:
 ```json
 {"name":"Payments API","slug":null,"description":null,"repo_url":"https://github.com/acme/payments-api",
@@ -525,14 +581,20 @@ Errors: `400 validation_failed` (`slug` `taken`; `github_credential_id` `not_fou
 Audit: `project.created`.
 
 ### `GET /projects/{id}` — member
+
+**WS only** (method `projects.get`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 Project`. Errors: `404`.
 
 ### `PATCH /projects/{id}` — admin
+
+**WS only** (method `projects.update`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `UpdateProjectRequest` (all optional; `stage_url` and `github_credential_id` nullable;
 `slug` is immutable; same field rules as `POST`) -> `200 Project`. Errors: `404`, `400`.
 Audit: `project.updated` with before/after of changed fields.
 
 ### `DELETE /projects/{id}` — admin
+
+**WS only** (method `projects.archive`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Archives the project (soft delete; hidden everywhere). `200 {"ok":true}`.
 Audit: `project.archived`.
 
@@ -542,9 +604,13 @@ Audit: `project.archived`.
 `{"user":{"id","username","display_name"},"level":"reader"|"resolver","added_by":UserRef|null,"created_at","updated_at"}`
 
 ### `GET /projects/{id}/members` — member
+
+**WS only** (method `projects.members.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 ProjectMember[]`. Errors: `404`.
 
 ### `PUT /projects/{id}/members/{user_id}` — admin
+
+**WS only** (method `projects.members.put`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `PutMemberRequest` `{"level":"resolver"}` -> `200 ProjectMember` (idempotent upsert).
 The target must be an enabled user with role `user`. An admin target is always rejected with
 `400 validation_failed`, `fields: [{"field":"user_id","reason":"admin_has_access"}]` (admins have
@@ -552,6 +618,8 @@ implicit full access and are never stored as members). Errors: `404` (project or
 Audit: `project.member.set` (before/after level).
 
 ### `DELETE /projects/{id}/members/{user_id}` — admin
+
+**WS only** (method `projects.members.remove`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 {"ok":true}`. Errors: `404` (also when not a member). Audit: `project.member.removed`.
 
 ## GitHub credentials — admin
@@ -576,18 +644,26 @@ answer leaves `unchecked`; the check never blocks saving and adds no error codes
 `expiry_warning` is true within 14 days of `expires_at` or after it.
 
 ### `GET /github-credentials` — admin
+
+**WS only** (method `github_credentials.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 GithubCredential[]`
 
 ### `POST /github-credentials` — admin+reauth
+
+**WS only** (method `github_credentials.create`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `CreateGithubCredentialRequest`
 `{"name":"acme-readonly","description":null,"token":"github_pat_…","expires_at":"2027-06-01T00:00:00Z"}`
 -> `200 GithubCredential`. Errors: `403 reauthentication_required`, `400 validation_failed`
 (`name` `taken`, `token` `invalid_format`). Audit: `github_credential.created` (never the token).
 
 ### `GET /github-credentials/{id}` — admin
+
+**WS only** (method `github_credentials.get`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 `200 GithubCredential`. Errors: `404`.
 
 ### `PATCH /github-credentials/{id}` — admin, +reauth if `token` is sent
+
+**WS only** (method `github_credentials.update`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Request `UpdateGithubCredentialRequest` `{"name","description","token","expires_at"(nullable)}`
 (all optional; `token` replaces the stored token and resets `check_status`; the previous token's
 `secrets` row is deleted in the same transaction) -> `200 GithubCredential`.
@@ -595,6 +671,8 @@ Errors: `403 reauthentication_required`, `404`, `400`. Audit: `github_credential
 `github_credential.token_replaced` when a token is sent.
 
 ### `DELETE /github-credentials/{id}` — admin+reauth
+
+**WS only** (method `github_credentials.delete`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Deletes the credential **and its token's `secrets` row** in one transaction. `200 {"ok":true}`.
 Errors: `403 reauthentication_required`, `404`, `409 conflict` while projects use it.
 Audit: `github_credential.deleted`.
@@ -602,6 +680,8 @@ Audit: `github_credential.deleted`.
 ## Audit log — admin
 
 ### `GET /audit-log` — admin [audit]
+
+**WS only** (method `audit_log.list`, [`ws-protocol.md`](ws-protocol.md) § 8); the REST route answers `404`.
 Query `AuditListQuery`: `actor_id`, `action` (exact, or prefix ending in `.`, e.g. `auth.`),
 `target_type`, `target_id`, `from`, `to` (RFC 3339), `before_id` (cursor), `limit` (default 50,
 max 200). `200 AuditListResponse`, newest first:
@@ -622,21 +702,10 @@ command (whose `user_agent` records `scanctl/<version> host=<host>` and the `--r
 ## WebSocket
 
 ### `GET /ws` — user [ws]
-Upgrade to WebSocket (same-origin `Origin` required, else `403 csrf_rejected`). Text frames with
-JSON tagged by `type`; max message 64 KiB.
-
-- server -> client on connect: `{"type":"hello","user_id":"uuid","server_time":"…"}`
-- client -> server: `{"type":"ping","nonce":"abc"}`; server -> client:
-  `{"type":"pong","nonce":"abc","server_time":"…"}`
-- server -> client events:
-  `{"type":"event","topic":"system","name":"…","payload":{…},"occurred_at":"…"}` — only events
-  the user may see (own, admin-only for admins; project topics from stage 2).
-- server -> client errors: `{"type":"error","code":"bad_request","message":"…"}`.
-
-The server re-validates the session every 60 s, and at once when the user's own
-`project.access.changed` or `session.revoked` event arrives (so a removed member or a demoted
-admin stops receiving events immediately). It closes the socket after logout, revocation or
-expiry (sending `{"type":"error","code":"unauthenticated",…}` first).
+The WebSocket transport `css.v1`: handshake checks, `hello`, request/response envelopes, events
+with subscriptions, limits and the session lifecycle (`4001` when the session ends) are specified
+in [`ws-protocol.md`](ws-protocol.md). The stage-1 `ping`/`pong` and `system` event frames are
+replaced by `system.ping` and the `css.v1` event envelope.
 
 ## Data integrity rules (normative)
 

@@ -44,6 +44,8 @@ pub enum ErrorCode {
     BadRequest,
     /// Body parsed but failed validation; see `fields`.
     ValidationFailed,
+    /// WebSocket request whose `method` is not in the catalogue.
+    UnknownMethod,
     /// New password violates the password policy.
     PasswordPolicy,
     // 401
@@ -75,6 +77,9 @@ pub enum ErrorCode {
     /// passkey via `/auth/reauth*`) within the last `REAUTH_WINDOW_SECS` (10 min). Re-authenticate
     /// and retry the same request.
     ReauthenticationRequired,
+    /// The request did not arrive over TLS (no `X-Forwarded-Proto: https` from the proxy) while
+    /// `ALLOW_UNSECURE_WEB` is off.
+    TlsRequired,
     // 404
     /// Resource does not exist **or the caller may not know it exists** (non-member projects).
     NotFound,
@@ -115,7 +120,10 @@ impl ErrorCode {
     /// HTTP status code that always accompanies this error code.
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::BadRequest | Self::ValidationFailed | Self::PasswordPolicy => 400,
+            Self::BadRequest
+            | Self::ValidationFailed
+            | Self::UnknownMethod
+            | Self::PasswordPolicy => 400,
             Self::Unauthenticated
             | Self::InvalidCredentials
             | Self::InvalidTotp
@@ -127,7 +135,8 @@ impl ErrorCode {
             | Self::TotpEnrolmentRequired
             | Self::PasswordChangeRequired
             | Self::CsrfRejected
-            | Self::ReauthenticationRequired => 403,
+            | Self::ReauthenticationRequired
+            | Self::TlsRequired => 403,
             Self::NotFound => 404,
             Self::RequestTimeout => 408,
             Self::Conflict
@@ -148,6 +157,7 @@ impl ErrorCode {
         match self {
             Self::BadRequest => "bad_request",
             Self::ValidationFailed => "validation_failed",
+            Self::UnknownMethod => "unknown_method",
             Self::PasswordPolicy => "password_policy",
             Self::Unauthenticated => "unauthenticated",
             Self::InvalidCredentials => "invalid_credentials",
@@ -161,6 +171,7 @@ impl ErrorCode {
             Self::PasswordChangeRequired => "password_change_required",
             Self::CsrfRejected => "csrf_rejected",
             Self::ReauthenticationRequired => "reauthentication_required",
+            Self::TlsRequired => "tls_required",
             Self::NotFound => "not_found",
             Self::RequestTimeout => "request_timeout",
             Self::PayloadTooLarge => "payload_too_large",
@@ -199,6 +210,8 @@ mod tests {
             ErrorCode::LastAdmin,
             ErrorCode::RequestTimeout,
             ErrorCode::PayloadTooLarge,
+            ErrorCode::UnknownMethod,
+            ErrorCode::TlsRequired,
         ] {
             assert_eq!(
                 serde_json::to_string(&code).unwrap(),
@@ -209,6 +222,8 @@ mod tests {
         assert_eq!(ErrorCode::BootstrapAdminProtected.http_status(), 409);
         assert_eq!(ErrorCode::RequestTimeout.http_status(), 408);
         assert_eq!(ErrorCode::PayloadTooLarge.http_status(), 413);
+        assert_eq!(ErrorCode::UnknownMethod.http_status(), 400);
+        assert_eq!(ErrorCode::TlsRequired.http_status(), 403);
     }
 
     #[test]

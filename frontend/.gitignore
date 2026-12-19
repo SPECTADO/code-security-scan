@@ -1,6 +1,0 @@
-/target/
-/.tools/
-/.nsh/
-/mock-server/target/
-/scripts/.crate-dates.json
-# Keep: Cargo.lock, mock-server/Cargo.lock, nsh-runner.Cargo.lock (pinned lockfiles)

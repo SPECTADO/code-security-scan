@@ -42,35 +42,38 @@ impl ApiError {
     }
 }
 
+/// Logs `err` (server faults at `error`, client errors at `debug`) and builds the public error
+/// body shared by the REST envelope and WebSocket responses. Never includes request data.
+pub fn error_body(err: &AppError, request_id: Option<String>) -> ApiErrorBody {
+    if err.is_server_fault() {
+        tracing::error!(error = %err, request_id = request_id.as_deref(), "request failed");
+    } else {
+        tracing::debug!(error = %err, request_id = request_id.as_deref(), "request rejected");
+    }
+    let (fields, retry_after_seconds) = match err {
+        AppError::Client {
+            fields,
+            retry_after_seconds,
+            ..
+        } => (fields.clone(), *retry_after_seconds),
+        _ => (Vec::new(), None),
+    };
+    ApiErrorBody {
+        code: err.code(),
+        message: err.public_message(),
+        fields,
+        retry_after_seconds,
+        request_id,
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let err = self.0;
-        let code = err.code();
-        if err.is_server_fault() {
-            tracing::error!(error = %err, "request failed");
-        } else {
-            tracing::debug!(error = %err, "request rejected");
-        }
-        let (fields, retry_after_seconds) = match &err {
-            AppError::Client {
-                fields,
-                retry_after_seconds,
-                ..
-            } => (fields.clone(), *retry_after_seconds),
-            _ => (Vec::new(), None),
-        };
-        let body = ErrorEnvelope {
-            error: ApiErrorBody {
-                code,
-                message: err.public_message(),
-                fields,
-                retry_after_seconds,
-                request_id: current_request_id(),
-            },
-        };
-        let status =
-            StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut res = (status, Json(body)).into_response();
+        let body = error_body(&self.0, current_request_id());
+        let status = StatusCode::from_u16(body.code.http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let retry_after_seconds = body.retry_after_seconds;
+        let mut res = (status, Json(ErrorEnvelope { error: body })).into_response();
         if let Some(secs) = retry_after_seconds
             && let Ok(v) = HeaderValue::from_str(&secs.to_string())
         {

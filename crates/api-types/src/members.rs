@@ -20,3 +20,24 @@ pub struct ProjectMember {
 pub struct PutMemberRequest {
     pub level: MemberLevel,
 }
+
+/// `projects.members.list` (WebSocket).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectIdParams {
+    pub project_id: uuid::Uuid,
+}
+
+/// `projects.members.put` (WebSocket).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutMemberParams {
+    pub project_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub level: MemberLevel,
+}
+
+/// `projects.members.remove` (WebSocket).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRefParams {
+    pub project_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+}

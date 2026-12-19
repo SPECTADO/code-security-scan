@@ -1,6 +1,7 @@
 # 0013 — Frontend web glue: own URL routing, small web module for browser-only APIs
 
-- **Status:** Accepted
+- **Status:** Superseded by [0023](0023-react-frontend-replaces-nsh.md) (2026-12-19); the NSH
+  frontend is removed.
 - **Date:** 2026-12-18
 - **Deciders:** Ladislav Soukup (decision), Claude (proposal)
 

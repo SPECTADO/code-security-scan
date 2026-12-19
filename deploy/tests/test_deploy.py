@@ -162,16 +162,69 @@ class Static(unittest.TestCase):
             self.assertRegex(f.read(), r"header_up\s+X-Request-Id\s+\{http\.request\.uuid\}")
 
     def test_frontend_image_cannot_contain_the_mock(self):
-        """Mock server and its test hooks never reach the production image."""
+        """The dev mock (web/mock) and the e2e scripts never reach the production image."""
         with open(os.path.join(ROOT, "deploy/frontend.Dockerfile")) as f:
             dockerfile = f.read()
-        self.assertNotRegex(dockerfile, r"(?m)^COPY\s+frontend/?\s+\S+\s*$", "copy only the app's own inputs")
+        self.assertNotRegex(dockerfile, r"(?m)^COPY\s+(--\S+\s+)*web/?\s+\S+\s*$", "copy only the app's own inputs")
         for line in re.findall(r"(?m)^COPY\s.*$", dockerfile):
             self.assertNotIn("mock", line)
-            self.assertNotRegex(line, r"\se2e|scripts/?\s", "no e2e scripts (mock test hooks) in the image")
-        self.assertIn("__mock", dockerfile, "the build must reject a bundle that mentions the mock hooks")
+            self.assertNotRegex(line, r"\se2e|scripts/?\s", "no e2e scripts in the image")
+        self.assertIn("0.0.0-mock", dockerfile, "the build must reject a bundle that contains the mock")
         with open(os.path.join(ROOT, ".dockerignore")) as f:
-            self.assertIn("frontend/mock-server", f.read())
+            ignored = f.read().split()
+        self.assertIn("web/mock", ignored)
+        self.assertIn("web/scripts", ignored)
+
+    def test_frontend_build_is_pinned_and_frozen(self):
+        """ADR 0010/0023: pinned base images, verified pnpm, frozen lockfile, non-root runtime."""
+        with open(os.path.join(ROOT, "deploy/frontend.Dockerfile")) as f:
+            dockerfile = f.read()
+        images = re.findall(r"(?m)^ARG\s+\w+_IMAGE=(\S+)$", dockerfile)
+        self.assertEqual(len(images), 2, images)
+        for image in images:
+            self.assertRegex(image, r"^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$", "pinned by digest")
+        self.assertIn("pnpm install --frozen-lockfile", dockerfile)
+        self.assertIn("sha512sum -c", dockerfile, "pnpm must be checked against package.json")
+        self.assertIn("--ignore-scripts", dockerfile)
+        code = re.sub(r"(?m)^\s*#.*$", "", dockerfile)
+        self.assertNotRegex(code, r"(curl|wget)[^\n]*\|\s*(ba)?sh", "no curl | sh")
+        self.assertRegex(dockerfile.rsplit("FROM", 1)[1], r"(?m)^USER\s+10001:10001$")
+        with open(os.path.join(ROOT, "web", "pnpm-workspace.yaml")) as f:
+            ws = f.read()
+        self.assertRegex(ws, r"(?m)^minimumReleaseAge:\s*(\d+)$")
+        self.assertGreaterEqual(int(re.search(r"(?m)^minimumReleaseAge:\s*(\d+)$", ws).group(1)), 7 * 24 * 60)
+        self.assertRegex(ws, r"(?m)^strictDepBuilds:\s*true$")
+
+    def test_tls_is_the_default(self):
+        """ADR 0025: without SITE_ADDRESS in .env the proxy serves https://localhost:<HTTPS_PORT>."""
+        p = service("proxy")
+        self.assertEqual(p["environment"]["SITE_ADDRESS"], "localhost:443")
+        targets = {str(port.get("target")) for port in p["ports"]}
+        self.assertEqual(targets, {"80", "443"}, p["ports"])
+        for port in p["ports"]:
+            if str(port["target"]) != "80":
+                self.assertEqual(str(port["published"]), str(port["target"]), "same HTTPS port inside and out")
+        with open(os.path.join(ROOT, "deploy/proxy/Caddyfile")) as f:
+            caddyfile = f.read()
+        self.assertIn("{$SITE_ADDRESS:localhost}", caddyfile)
+        self.assertNotIn("https_port", caddyfile, "Caddy would drop a non-443 port from its redirects")
+        self.assertEqual(service("api")["environment"]["TRUST_PROXY_HEADERS"], "true")
+
+    def test_content_security_policy_is_strict(self):
+        """The CSP of the React app: same-origin scripts only, no eval, same-origin connections."""
+        with open(os.path.join(ROOT, "deploy/proxy/Caddyfile")) as f:
+            m = re.search(r'Content-Security-Policy\s+"([^"]+)"', f.read())
+        self.assertTrue(m)
+        csp = {d.split()[0]: d.split()[1:] for d in (x.strip() for x in m.group(1).split(";")) if d}
+        self.assertEqual(csp["default-src"], ["'none'"])
+        self.assertEqual(csp["script-src"], ["'self'"])
+        self.assertEqual(csp["connect-src"], ["'self'"])
+        self.assertEqual(csp["frame-ancestors"], ["'none'"])
+        self.assertEqual(csp["object-src"], ["'none'"])
+        self.assertEqual(csp["base-uri"], ["'none'"])
+        self.assertNotIn("unsafe-eval", m.group(1))
+        self.assertNotIn("wasm-unsafe-eval", m.group(1))
+        self.assertNotIn("'unsafe-inline'", csp["style-src"])
 
 
 # --- runtime helpers ------------------------------------------------------------------------
@@ -254,6 +307,7 @@ FAKE_API = """{
 \theader Content-Type application/json
 \trespond /api/v1/health `{"status":"%s","version":"0","database":%s}` 200
 \trespond /api/v1/echo-request-id "{http.request.header.X-Request-Id}" 200
+\trespond /api/v1/echo-proto "{http.request.header.X-Forwarded-Proto}" 200
 }
 """
 
@@ -281,8 +335,11 @@ class Proxy(unittest.TestCase):
         os.mkdir(srv)
         with open(os.path.join(srv, "index.html"), "w") as f:
             f.write("<!doctype html><title>app</title>")
-        with open(os.path.join(srv, "app.0123abcdef.js"), "w") as f:
+        os.mkdir(os.path.join(srv, "assets"))
+        with open(os.path.join(srv, "assets", "index-B4x_9Zq-.js"), "w") as f:
             f.write("// asset")
+        with open(os.path.join(srv, "theme-init.js"), "w") as f:
+            f.write("// theme")
         os.chmod(tmp, 0o755)
         d.run("api", "--network", net, "--network-alias", "api",
               "-v", f"{tmp}/api.Caddyfile:/etc/caddy/Caddyfile:ro", proxy["image"])
@@ -331,7 +388,7 @@ class Proxy(unittest.TestCase):
 
     def test_entry_document_is_never_cached(self):
         """frontend-deploy-9: index.html served for /, deep links and /index.html has no-cache."""
-        for path in ("/", "/login", "/projects/42", "/index.html"):
+        for path in ("/", "/sign-in", "/projects/42", "/index.html"):
             status, h, body = self.curl(path)
             self.assertEqual(status, 200, path)
             self.assertIn("<title>app</title>", body, path)
@@ -341,9 +398,27 @@ class Proxy(unittest.TestCase):
         self.assertEqual(self.curl("/healthz")[0], 200)
 
     def test_hashed_assets_are_immutable(self):
-        status, h, _ = self.curl("/app.0123abcdef.js")
+        status, h, _ = self.curl("/assets/index-B4x_9Zq-.js")
         self.assertEqual(status, 200)
         self.assertEqual(h.get("cache-control"), "public, max-age=31536000, immutable")
+        # Unhashed files next to index.html are revalidated on every load.
+        status, h, _ = self.curl("/theme-init.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(h.get("cache-control"), "no-cache")
+
+    def test_security_headers(self):
+        status, h, _ = self.curl("/")
+        self.assertEqual(status, 200)
+        self.assertIn("script-src 'self';", h.get("content-security-policy", ""))
+        self.assertEqual(h.get("x-frame-options"), "DENY")
+        self.assertEqual(h.get("x-content-type-options"), "nosniff")
+        self.assertNotIn("strict-transport-security", h, "no HSTS over plain HTTP")
+
+    def test_client_cannot_claim_https(self):
+        """ADR 0025: the API trusts X-Forwarded-Proto, so a client-sent one must be replaced."""
+        status, _, body = self.curl("/api/v1/echo-proto", "X-Forwarded-Proto: https")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.strip(), "http")
 
     def test_client_request_id_is_replaced(self):
         """frontend-deploy-6: a client's X-Request-Id never reaches the API."""
@@ -356,18 +431,112 @@ class Proxy(unittest.TestCase):
         self.assertNotEqual(body.strip(), other.strip(), "each request gets its own id")
 
 
+class ProxyTls(unittest.TestCase):
+    """ADR 0025: SITE_ADDRESS=localhost:<HTTPS_PORT> (the compose default) serves HTTPS from Caddy's
+    internal CA and redirects HTTP to that port; the API sees X-Forwarded-Proto: https."""
+
+    HTTPS_PORT = "18443"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = Docker()
+        cls.tmp = tempfile.mkdtemp(prefix="css-proxytls-")
+        try:
+            cls._start()
+        except BaseException:
+            cls.tearDownClass()
+            raise
+
+    @classmethod
+    def _start(cls):
+        d, tmp = cls.d, cls.tmp
+        proxy = service("proxy")
+        net = d.network("tls")
+        with open(os.path.join(tmp, "api.Caddyfile"), "w") as f:
+            f.write(FAKE_API % ("ok", "true"))
+        with open(os.path.join(tmp, "fe.Caddyfile"), "w") as f:
+            f.write("{\n\tadmin off\n\tauto_https off\n}\n:8080 {\n\trespond \"app\" 200\n}\n")
+        os.chmod(tmp, 0o755)
+        d.run("api", "--network", net, "--network-alias", "api",
+              "-v", f"{tmp}/api.Caddyfile:/etc/caddy/Caddyfile:ro", proxy["image"])
+        d.run("frontend", "--network", net, "--network-alias", "frontend",
+              "-v", f"{tmp}/fe.Caddyfile:/etc/caddy/Caddyfile:ro", proxy["image"])
+        data, config = d.volume("tls-data"), d.volume("tls-config")
+        cls.proxy = d.run("proxy", "--network", net, *hardening_flags(proxy),
+                          "-e", f"SITE_ADDRESS=localhost:{cls.HTTPS_PORT}",
+                          "-e", "CADDY_GLOBAL_OPTIONS=",
+                          "-v", f"{ROOT}/deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro",
+                          "-v", f"{data}:/data", "-v", f"{config}:/config",
+                          "-p", "127.0.0.1::80", "-p", f"127.0.0.1::{cls.HTTPS_PORT}", proxy["image"])
+
+        def port(p):
+            out = sh("docker", "port", cls.proxy, f"{p}/tcp").stdout.strip()
+            return out.splitlines()[0].rsplit(":", 1)[1] if out else None
+
+        cls.http_port = wait_until("http port", lambda: port(80))
+        cls.https_port = wait_until("https port", lambda: port(cls.HTTPS_PORT))
+        wait_until("https answering", lambda: cls.curl("https", "/api/v1/health")[0] == 200)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.d.cleanup()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def curl(cls, scheme, path, *headers):
+        port = cls.https_port if scheme == "https" else cls.http_port
+        # The certificate is for "localhost": resolve it to the published loopback port.
+        args = ["curl", "-sk", "-o", "/dev/stderr", "-D", "-", "--max-time", "5",
+                "--resolve", f"localhost:{port}:127.0.0.1"]
+        for h in headers:
+            args += ["-H", h]
+        p = sh(*args, f"{scheme}://localhost:{port}{path}", check=False)
+        lines = p.stdout.replace("\r", "").split("\n")
+        status = int(lines[0].split()[1]) if lines and lines[0].startswith("HTTP/") else 0
+        hdrs = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        return status, hdrs, p.stderr
+
+    def test_https_with_internal_ca(self):
+        status, h, body = self.curl("https", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, "app")
+        self.assertIn("connect-src 'self'", h.get("content-security-policy", ""))
+        self.assertNotIn("strict-transport-security", h, "no HSTS for localhost")
+        issuer = sh("sh", "-c", f"curl -skv --resolve localhost:{self.https_port}:127.0.0.1 "
+                    f"https://localhost:{self.https_port}/ -o /dev/null 2>&1 | grep -i 'issuer:'",
+                    check=False).stdout
+        self.assertIn("Caddy Local Authority", issuer)
+
+    def test_http_redirects_to_the_published_https_port(self):
+        status, h, _ = self.curl("http", "/projects/42")
+        self.assertIn(status, (301, 302, 307, 308))
+        self.assertEqual(h.get("location"), f"https://localhost:{self.HTTPS_PORT}/projects/42")
+        # Nothing reaches the API over plain HTTP (no ws:// either: the upgrade is a GET).
+        status, h, _ = self.curl("http", "/api/v1/ws", "Connection: Upgrade", "Upgrade: websocket")
+        self.assertIn(status, (301, 302, 307, 308))
+
+    def test_api_sees_https(self):
+        status, _, body = self.curl("https", "/api/v1/echo-proto", "X-Forwarded-Proto: http")
+        self.assertEqual(status, 200)
+        self.assertEqual(body.strip(), "https")
+
+
 # --- runtime: the built frontend image -----------------------------------------------------------
 
 
 class FrontendImage(unittest.TestCase):
-    """The production frontend image: no mock server, no test hooks, correct caching."""
+    """The production frontend image: no mock server, no e2e scripts, correct caching."""
 
     def test_image(self):
         image = service("frontend")["image"]
         if sh("docker", "image", "inspect", image, check=False).returncode != 0:
             self.skipTest(f"{image} not built")
         p = sh("docker", "run", "--rm", "--entrypoint", "sh", image, "-c",
-               "find / -xdev -iname '*mock*' 2>/dev/null; grep -rl -e __mock -e css-mock-server /srv /etc/caddy",
+               "find / -xdev -iname '*mock*' 2>/dev/null; grep -rl -e 0.0.0-mock -e 'mock backend' /srv /etc/caddy",
                check=False)
         self.assertEqual(p.stdout.strip(), "", "mock files or hooks in the image")
         d = Docker()
@@ -379,7 +548,10 @@ class FrontendImage(unittest.TestCase):
             for path in ("/", "/projects/42", "/index.html"):
                 h = sh("curl", "-sI", base + path).stdout.lower()
                 self.assertIn("cache-control: no-cache", h, path)
-            asset = sh("docker", "exec", c, "sh", "-c", "cd /srv && ls nsh.*.wasm | head -1").stdout.strip()
+            body = sh("curl", "-s", base + "/projects/42").stdout
+            self.assertIn('<div id="root">', body, "deep links get the React entry document")
+            asset = sh("docker", "exec", c, "sh", "-c", "cd /srv && ls assets/index-*.js | head -1").stdout.strip()
+            self.assertTrue(asset, "no hashed entry chunk in /srv/assets")
             h = sh("curl", "-sI", f"{base}/{asset}").stdout.lower()
             self.assertIn("immutable", h)
         finally:

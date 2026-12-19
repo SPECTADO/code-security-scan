@@ -1,4 +1,4 @@
-//! Cross-cutting HTTP middleware: CSRF defence, security headers, request ids.
+//! Cross-cutting HTTP middleware: TLS enforcement, CSRF defence, security headers, request ids.
 
 use api_types::{CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, ErrorCode};
 use axum::extract::{Request, State};
@@ -15,7 +15,7 @@ use crate::state::AppState;
 /// 2. the custom header `x-requested-with: code-security-scan`.
 ///
 /// Together with `SameSite=Strict` cookies this blocks cross-site request forgery. The
-/// WebSocket upgrade (a GET) checks `Origin` itself in `routes::ws`.
+/// WebSocket upgrade (a GET) checks `Origin` itself in [`crate::ws::upgrade`].
 pub async fn csrf_guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return next.run(req).await;
@@ -31,6 +31,33 @@ pub async fn csrf_guard(State(state): State<AppState>, req: Request, next: Next)
         .is_some_and(|v| v == CLIENT_HEADER_VALUE);
     if !client_header_ok {
         return ApiError::code(ErrorCode::CsrfRejected, "missing client header").into_response();
+    }
+    next.run(req).await
+}
+
+/// Paths answered without the TLS check: the proxy's health probe and the public configuration
+/// the UI reads to explain an insecure setup (ADR 0025).
+const TLS_EXEMPT: [&str; 2] = ["/api/v1/health", "/api/v1/config"];
+
+/// TLS enforcement (ADR 0025, `docs/api/ws-protocol.md` § 9). Unless `ALLOW_UNSECURE_WEB=true`,
+/// every request except [`TLS_EXEMPT`] — the WebSocket upgrade included — must carry exactly one
+/// `X-Forwarded-Proto: https`, set (and, from clients, overwritten) by the TLS-terminating proxy;
+/// otherwise `403 tls_required`. A proxy accidentally run on plain HTTP therefore fails closed.
+pub async fn tls_guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if state.config.allow_unsecure_web || TLS_EXEMPT.contains(&req.uri().path()) {
+        return next.run(req).await;
+    }
+    let mut proto = req.headers().get_all("x-forwarded-proto").iter();
+    let https = matches!(
+        (proto.next(), proto.next()),
+        (Some(v), None) if v.to_str().is_ok_and(|v| v.trim().eq_ignore_ascii_case("https"))
+    );
+    if !https {
+        return ApiError::code(
+            ErrorCode::TlsRequired,
+            "the request did not arrive over TLS",
+        )
+        .into_response();
     }
     next.run(req).await
 }

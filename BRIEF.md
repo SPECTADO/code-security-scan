@@ -14,10 +14,13 @@ apps, and so on), and optionally verifies them with real requests against a stag
 ### Stack and deployment
 - **Backend, worker, CLI:** Rust (`axum`, `sqlx`, `tokio`, `bollard`, `octocrab`), PostgreSQL
   (also used as the job queue).
-- **Frontend:** Native Shell (nsh.dev) with the UI written in Rust, web target (WASM).
-  Starts with a prototype of routing and login. Fallback if the prototype fails: React SPA.
-- **Separation:** frontend and backend run as separate services and talk over REST and
-  WebSocket. Every authorisation and validation decision is enforced on the backend; the
+- **Frontend:** ~~Native Shell (nsh.dev) with the UI written in Rust, web target (WASM).
+  Starts with a prototype of routing and login. Fallback if the prototype fails: React SPA.~~
+  *Replaced 2026-12-19: Vite + React + TypeScript + Tailwind + shadcn/ui (see "Decisions added
+  on 2026-12-19").*
+- **Separation:** frontend and backend run as separate services ~~and talk over REST and
+  WebSocket~~ *(replaced 2026-12-19: primarily over a WebSocket, REST only for the listed
+  exceptions)*. Every authorisation and validation decision is enforced on the backend; the
   frontend is an untrusted client.
 - **Deployment:** Docker Compose (frontend, API, worker, PostgreSQL).
 
@@ -133,7 +136,8 @@ API with a project token, and optional polling of GitHub by the tool (per-projec
 
 ## Build order
 
-1. **Foundation and prototype:** NSH web prototype (routing, login); backend with local
+1. **Foundation and prototype:** NSH web prototype (routing, login) *(replaced 2026-12-19 by
+   the React frontend and WebSocket-first transport; see below)*; backend with local
    accounts, OTP and passkeys; roles, projects, access, audit log; encrypted secret storage;
    Docker Compose deployment.
 2. **Full scan from code:** LLM connectors and agent groups; GitHub tokens; scan container;
@@ -174,6 +178,7 @@ recorded evidence.
 ## Decisions added after confirmation (2026-12-18)
 
 - **Frontend version:** NSH 0.10.1, as an explicit exception to the release-age rule.
+  *(Replaced 2026-12-19: NSH is no longer used; the exception is gone.)*
 - **Two-pass detection:** a cheap first pass may decide which code the specialised Hunters
   examine. A learned decision model for this step is under consideration (details open).
 - **Code from pull requests:** whether code from forks or outside contributors may be executed
@@ -208,3 +213,41 @@ recorded evidence.
   and published as a public repository under the SPECTADO GitHub organisation. Text may be
   taken from Apache, MIT and BSD sources with attribution; from AGPL or GPL sources (ARTEX)
   only ideas are used.
+
+## Decisions added on 2026-12-19 (frontend and transport)
+
+Decided by the user (Ladislav Soukup) on 2026-12-19; ADR 0023, 0024, 0025; protocol in
+`docs/api/ws-protocol.md`, UI structure in `docs/frontend.md`.
+
+1. **Web UI technology:** no longer Rust/NSH. A classic Vite + React + TypeScript + Tailwind app
+   with shadcn/ui components copied into the repository. The NSH frontend (`frontend/`) is removed;
+   the new app lives in `web/`.
+2. **Security unchanged:** every permission check stays on the backend, exactly as strict as
+   before (session validity, role, project membership with 404 for non-members, step-up
+   re-authentication, admin TOTP, Origin check, audit log). The frontend is never trusted.
+3. **WebSocket first:** the primary FE<->BE transport is a WebSocket with request/response RPC
+   (correlation ids) and streamed server events. REST remains only for login and session flows
+   (anything that sets, rotates or clears the session cookie), health, file downloads and
+   machine-to-machine calls; all other REST endpoints are removed. Each operation and its
+   permission checks have one implementation used by both transports.
+4. **Per-message authorisation:** every WebSocket message is authorised when it arrives (session
+   valid, role, membership, re-auth window). When a session expires or is revoked, the backend
+   closes the socket.
+5. **TLS only:** transport encryption is TLS (wss), no extra message-level encryption, enforced
+   everywhere including local runs (Caddy internal CA for localhost). Exception:
+   `ALLOW_UNSECURE_WEB=true` permits plain http/ws, and the UI then shows a clear, permanent
+   warning bar in the page header. The backend tells the UI which mode is active.
+6. **Look:** modern, minimalist dashboard in the spirit of Linear/GitHub: calm colours, colour
+   reserved for severities and states, left sidebar navigation (drawer on phones), top bar with
+   project switcher, language and user menu, light and dark theme (system default, toggle),
+   English and Czech. Fully responsive and usable from a phone. Charts and small status widgets
+   may use canvas and generated SVG.
+7. **Delivery order:** first three sample screens (sign-in including the flows needed to get in,
+   project list, project detail) for the user's approval of the look; the remaining screens
+   follow after approval.
+
+Decided by Claude, open to revision: TypeScript strict; pnpm with a 7-day minimum release age;
+location `web/`; TypeScript types generated from `crates/api-types` with a drift check; the
+remaining REST set also keeps `GET /me` (session bootstrap), `POST /me/password` and
+`POST /me/totp/enrol|verify` (they advance pending sessions or rotate the cookie) and adds a
+public `GET /config` (transport mode for the warning bar).

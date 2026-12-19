@@ -119,3 +119,13 @@ pub struct HealthResponse {
     pub version: String,
     pub database: bool,
 }
+
+/// Params of WebSocket methods that address one resource by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdParams {
+    pub id: uuid::Uuid,
+}
+
+/// Params of WebSocket methods without parameters (`{}` or absent; unknown fields ignored).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoParams {}

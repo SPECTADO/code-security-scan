@@ -9,23 +9,23 @@
 //! | [`PasswordChangeSession`] | `pending_password_change`, `full`            |
 //! | [`EnrolmentSession`]   | `pending_totp_enrolment`, `full` (+ step-up for `full`, checked in the auth service) |
 //! | [`FullSession`]        | `full`                                          |
-//! | [`AdminSession`]       | `full` + global role admin                      |
-//! | [`RecentAuthSession`]  | `full` + re-authenticated within 10 min         |
-//! | [`RecentAuthAdminSession`] | `full` + admin + re-authenticated within 10 min |
+//!
+//! These guards serve the remaining REST endpoints (login and session flows). Every other
+//! operation lives in [`crate::ops`] and performs its own guard on the [`Authenticated`] it is
+//! given ([`Authenticated::require_full`], [`Authenticated::require_admin`],
+//! [`Authenticated::require_recent_auth`], [`crate::rbac::require_project`]), so neither the
+//! WebSocket dispatcher nor a REST handler can skip it.
 //!
 //! Step-up re-authentication (ADR 0012): sensitive actions require that the session was
-//! re-authenticated (or reached `full`) within [`api_types::auth::REAUTH_WINDOW_SECS`]. Endpoints
-//! that are always sensitive use [`RecentAuthSession`] / [`RecentAuthAdminSession`]; endpoints that
-//! are sensitive only for some inputs (e.g. `PATCH /users/{id}` with a role change) take
-//! [`FullSession`] / [`AdminSession`] and call [`Authenticated::require_recent_auth`] before any
-//! write. Otherwise the answer is `403 reauthentication_required`.
+//! re-authenticated (or reached `full`) within [`api_types::auth::REAUTH_WINDOW_SECS`];
+//! otherwise the answer is `403 reauthentication_required`.
 
 use std::net::{IpAddr, SocketAddr};
 
 use api_types::auth::SessionState;
 use api_types::{ErrorCode, GlobalRole};
 use app_core::repo::users::UserRow;
-use app_core::{AppError, RequestContext};
+use app_core::{AppError, AppResult, RequestContext};
 use auth::Session;
 use axum::extract::{ConnectInfo, FromRequest, FromRequestParts};
 use axum::http::request::Parts;
@@ -65,7 +65,7 @@ fn nul_rejected() -> ApiError {
 }
 
 /// `true` when any string (or object key) in `v` contains U+0000.
-fn json_has_nul(v: &serde_json::Value) -> bool {
+pub(crate) fn json_has_nul(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::String(s) => s.contains('\0'),
         serde_json::Value::Array(a) => a.iter().any(json_has_nul),
@@ -173,24 +173,42 @@ impl Authenticated {
     /// `POST /auth/reauth` / `POST /auth/reauth/passkey/finish`. It is read fresh from the
     /// database (not from the cached [`Session`]) so a re-authentication in a parallel request is
     /// seen immediately.
-    pub async fn require_recent_auth(&self, state: &AppState) -> Result<(), ApiError> {
-        if self.session.state != SessionState::Full {
-            return Err(pending_error(self.session.state));
-        }
+    pub async fn require_recent_auth(&self, state: &AppState) -> AppResult<()> {
+        self.require_full()?;
         let at: Option<Option<time::OffsetDateTime>> = sqlx::query_scalar(
             "SELECT reauthenticated_at FROM sessions WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(self.session.id)
         .fetch_optional(&state.pool)
         .await?;
-        let at = at.ok_or_else(|| ApiError(AppError::unauthenticated()))?;
+        let at = at.ok_or_else(AppError::unauthenticated)?;
         if reauth_is_recent(at, time::OffsetDateTime::now_utc()) {
             Ok(())
         } else {
-            Err(ApiError::code(
+            Err(AppError::client(
                 ErrorCode::ReauthenticationRequired,
                 "this action requires a recent re-authentication",
             ))
+        }
+    }
+
+    /// Fails unless the session is `full` (the pending-state `403` otherwise). Every operation
+    /// in [`crate::ops`] calls this (or [`Self::require_admin`]) first, whatever the transport.
+    pub fn require_full(&self) -> AppResult<()> {
+        if self.session.state == SessionState::Full {
+            Ok(())
+        } else {
+            Err(pending_error(self.session.state).0)
+        }
+    }
+
+    /// Fails unless the session is `full` and the user a global admin (`403 forbidden`).
+    pub fn require_admin(&self) -> AppResult<()> {
+        self.require_full()?;
+        if self.is_admin() {
+            Ok(())
+        } else {
+            Err(AppError::forbidden())
         }
     }
 
@@ -203,31 +221,46 @@ async fn authenticate(parts: &mut Parts, state: &AppState) -> Result<Authenticat
     if let Some(a) = parts.extensions.get::<Authenticated>() {
         return Ok(a.clone());
     }
-    let jar = CookieJar::from_headers(&parts.headers);
-    let token = jar
-        .get(state.config.session_cookie_name())
-        .map(|c| c.value().to_owned())
-        .ok_or_else(|| ApiError(AppError::unauthenticated()))?;
-    let session = state
-        .auth
-        .resolve_session(&token)
-        .await?
-        .ok_or_else(|| ApiError(AppError::unauthenticated()))?;
-    let user = app_core::repo::users::find_by_id(&state.pool, session.user_id)
-        .await?
-        .filter(|u| u.disabled_at.is_none())
-        .ok_or_else(|| ApiError(AppError::unauthenticated()))?;
-    let role = app_core::repo::role_from_db(&user.role)?;
-    let a = Authenticated {
-        session,
-        user,
-        role,
-    };
+    let a = authenticate_headers(&parts.headers, state).await?;
     parts.extensions.insert(a.clone());
     Ok(a)
 }
 
-fn pending_error(state: SessionState) -> ApiError {
+/// Resolves the session cookie in `headers` to a live session (any state) of an enabled user
+/// and refreshes `last_seen_at`; `401 unauthenticated` otherwise.
+pub async fn authenticate_headers(
+    headers: &axum::http::HeaderMap,
+    state: &AppState,
+) -> AppResult<Authenticated> {
+    let jar = CookieJar::from_headers(headers);
+    let token = jar
+        .get(state.config.session_cookie_name())
+        .map(|c| c.value().to_owned())
+        .ok_or_else(AppError::unauthenticated)?;
+    let session = state
+        .auth
+        .resolve_session(&token)
+        .await?
+        .ok_or_else(AppError::unauthenticated)?;
+    load_authenticated(state, session).await
+}
+
+/// Builds an [`Authenticated`] for a resolved session: loads the user (enabled, not deleted;
+/// `401` otherwise) and parses the current role.
+pub async fn load_authenticated(state: &AppState, session: Session) -> AppResult<Authenticated> {
+    let user = app_core::repo::users::find_by_id(&state.pool, session.user_id)
+        .await?
+        .filter(|u| u.disabled_at.is_none())
+        .ok_or_else(AppError::unauthenticated)?;
+    let role = app_core::repo::role_from_db(&user.role)?;
+    Ok(Authenticated {
+        session,
+        user,
+        role,
+    })
+}
+
+pub(crate) fn pending_error(state: SessionState) -> ApiError {
     let code = match state {
         SessionState::PendingSecondFactor => ErrorCode::SecondFactorRequired,
         SessionState::PendingTotpEnrolment => ErrorCode::TotpEnrolmentRequired,
@@ -276,26 +309,6 @@ session_guard!(
     FullSession, |s| s == SessionState::Full
 );
 
-/// Full session of a global admin.
-#[derive(Debug, Clone)]
-pub struct AdminSession(pub Authenticated);
-
-impl FromRequestParts<AppState> for AdminSession {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let FullSession(a) = FullSession::from_request_parts(parts, state).await?;
-        if a.is_admin() {
-            Ok(Self(a))
-        } else {
-            Err(ApiError(AppError::forbidden()))
-        }
-    }
-}
-
 /// Pure step-up window check: `true` when `reauthenticated_at` lies within the last
 /// [`api_types::auth::REAUTH_WINDOW_SECS`] seconds before `now` (a timestamp in the future, e.g.
 /// from clock skew between replicas, is not accepted).
@@ -307,45 +320,6 @@ pub fn reauth_is_recent(
     match reauthenticated_at {
         Some(at) => at <= now && now - at <= window,
         None => false,
-    }
-}
-
-/// Full session re-authenticated within the step-up window (ADR 0012). Use for endpoints that
-/// are always sensitive for any role (passkey register/rename/delete, TOTP disable, recovery-code
-/// regenerate).
-#[derive(Debug, Clone)]
-pub struct RecentAuthSession(pub Authenticated);
-
-impl FromRequestParts<AppState> for RecentAuthSession {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let FullSession(a) = FullSession::from_request_parts(parts, state).await?;
-        a.require_recent_auth(state).await?;
-        Ok(Self(a))
-    }
-}
-
-/// Admin full session re-authenticated within the step-up window (ADR 0012). Use for admin
-/// endpoints that are always sensitive (reset-password, reset-mfa, deleting a GitHub credential).
-/// The role check runs first, so non-admins get `403 forbidden`, not
-/// `403 reauthentication_required`.
-#[derive(Debug, Clone)]
-pub struct RecentAuthAdminSession(pub Authenticated);
-
-impl FromRequestParts<AppState> for RecentAuthAdminSession {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let AdminSession(a) = AdminSession::from_request_parts(parts, state).await?;
-        a.require_recent_auth(state).await?;
-        Ok(Self(a))
     }
 }
 

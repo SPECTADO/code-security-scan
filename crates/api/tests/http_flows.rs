@@ -1,7 +1,7 @@
-//! End-to-end HTTP flows against a real server and database: setup with TOTP enrolment, login
-//! steps, user administration with the forced password change, project CRUD, membership
+//! End-to-end flows against a real server and database: setup with TOTP enrolment and the login
+//! steps (REST), user administration with the forced password change, project CRUD, membership
 //! levels, step-up re-authentication, GitHub credentials (write-only token, optional live
-//! check) and the error envelope.
+//! check) — the operations over the WebSocket ([`Client::call`]) — and the error envelope.
 //!
 //! Run with `TEST_DATABASE_URL=postgres://… cargo test -p api`.
 
@@ -96,7 +96,7 @@ async fn setup_login_and_second_factor() {
     );
     assert!(r.json().get("me").is_none());
     let pending_cookie = c.cookie.clone();
-    c.get("/projects")
+    c.call("projects.list", json!({}))
         .await
         .expect_code(403, "second_factor_required");
     assert_eq!(
@@ -119,7 +119,7 @@ async fn setup_login_and_second_factor() {
         c.cookie, pending_cookie,
         "every login step rotates the cookie"
     );
-    c.get("/projects").await.expect(200);
+    c.call("projects.list", json!({})).await.expect(200);
 
     // The same code again is a replay, then a recovery code works once.
     let mut c2 = app.client();
@@ -134,7 +134,7 @@ async fn setup_login_and_second_factor() {
         .expect_code(401, "invalid_totp");
     let (_, codes) = {
         // Fresh recovery codes for the test (regenerate needs a recent step-up; `c` is fresh).
-        let r = c.post_empty("/me/recovery-codes/regenerate").await;
+        let r = c.call("me.recovery_codes.regenerate", json!({})).await;
         r.expect(200);
         let codes: Vec<String> = r.json()["codes"]
             .as_array()
@@ -150,7 +150,10 @@ async fn setup_login_and_second_factor() {
         .await;
     r.expect(200);
     assert_eq!(r.json()["status"], "full");
-    assert_eq!(c2.get("/me/recovery-codes").await.json()["remaining"], 9);
+    assert_eq!(
+        c2.call("me.recovery_codes.status", json!({})).await.json()["remaining"],
+        9
+    );
     let mut c3 = app.client();
     c3.post(
         "/auth/login",
@@ -163,31 +166,33 @@ async fn setup_login_and_second_factor() {
         .expect_code(401, "invalid_recovery_code");
 
     // Sessions: the list marks the current one; revoking another one ends it.
-    let list = c.get("/me/sessions").await.json();
+    let list = c.call("me.sessions.list", json!({})).await.json();
     let arr = list.as_array().unwrap();
     assert!(arr.iter().filter(|s| s["current"] == true).count() == 1);
     let me2 = c2.get("/me").await.json();
     let sid = me2["session"]["id"].as_str().unwrap().to_owned();
-    c.delete(&format!("/me/sessions/{sid}")).await.expect(200);
+    c.call("me.sessions.revoke", json!({"id": sid}))
+        .await
+        .expect(200);
     c2.get("/me").await.expect_code(401, "unauthenticated");
-    c.delete(&format!("/me/sessions/{sid}"))
+    c.call("me.sessions.revoke", json!({"id": sid}))
         .await
         .expect_code(404, "not_found");
 
     // Profile preferences.
     let r = c
-        .patch("/me", json!({"display_name":"Boss","locale":"cs"}))
+        .call("me.update", json!({"display_name":"Boss","locale":"cs"}))
         .await;
     r.expect(200);
     assert_eq!(r.json()["user"]["display_name"], "Boss");
     assert_eq!(r.json()["user"]["locale"], "cs");
-    c.patch("/me", json!({"display_name":"   "}))
+    c.call("me.update", json!({"display_name":"   "}))
         .await
         .expect_code(400, "validation_failed");
     assert_eq!(app.audit_count("user.preferences.updated").await, 1);
 
     // Admins cannot disable their TOTP.
-    c.post_empty("/me/totp/disable")
+    c.call("me.totp.disable", json!({}))
         .await
         .expect_code(403, "forbidden");
     // TOTP already confirmed.
@@ -208,10 +213,7 @@ async fn users_forced_password_change_and_admin_rules() {
     // Validation and policy.
     let r = admin
         .client
-        .post(
-            "/users",
-            json!({"username":"!bad","display_name":"","email":"nope","role":"user","initial_password":INITIAL_PASSWORD}),
-        )
+        .call("users.create", json!({"username":"!bad","display_name":"","email":"nope","role":"user","initial_password":INITIAL_PASSWORD}))
         .await;
     r.expect_code(400, "validation_failed");
     let body = r.json();
@@ -224,10 +226,7 @@ async fn users_forced_password_change_and_admin_rules() {
     assert_eq!(fields, vec!["username", "display_name", "email"]);
     admin
         .client
-        .post(
-            "/users",
-            json!({"username":"alice","display_name":"Alice","role":"user","initial_password":"short"}),
-        )
+        .call("users.create", json!({"username":"alice","display_name":"Alice","role":"user","initial_password":"short"}))
         .await
         .expect_code(400, "password_policy");
 
@@ -235,10 +234,7 @@ async fn users_forced_password_change_and_admin_rules() {
     // Duplicate username (case-insensitive) and e-mail.
     let r = admin
         .client
-        .post(
-            "/users",
-            json!({"username":"ALICE","display_name":"A","email":"alice@example.com","role":"user","initial_password":INITIAL_PASSWORD}),
-        )
+        .call("users.create", json!({"username":"ALICE","display_name":"A","email":"alice@example.com","role":"user","initial_password":INITIAL_PASSWORD}))
         .await;
     r.expect_code(400, "validation_failed");
     assert_eq!(r.json()["error"]["fields"][0]["reason"], "taken");
@@ -246,7 +242,7 @@ async fn users_forced_password_change_and_admin_rules() {
     // Forced password change (row 10 -> 1).
     let mut pending = login_pending(&app, "alice").await;
     pending
-        .get("/projects")
+        .call("projects.list", json!({}))
         .await
         .expect_code(403, "password_change_required");
     assert_eq!(
@@ -277,9 +273,12 @@ async fn users_forced_password_change_and_admin_rules() {
     assert_eq!(r.json()["status"], "full");
     assert_eq!(r.json()["me"]["user"]["password_change_required"], false);
     let mut alice_c = pending;
-    alice_c.get("/projects").await.expect(200);
+    alice_c.call("projects.list", json!({})).await.expect(200);
     // Users cannot reach admin endpoints.
-    alice_c.get("/users").await.expect_code(403, "forbidden");
+    alice_c
+        .call("users.list", json!({}))
+        .await
+        .expect_code(403, "forbidden");
 
     // A new admin: password change, then TOTP enrolment (rows 8 + 10).
     let second = create_user(&mut admin.client, "second", "admin").await;
@@ -292,47 +291,56 @@ async fn users_forced_password_change_and_admin_rules() {
         .await;
     r.expect(200);
     assert_eq!(r.json()["status"], "pending_totp_enrolment");
-    sc.get("/projects")
+    sc.call("projects.list", json!({}))
         .await
         .expect_code(403, "totp_enrolment_required");
     enrol_totp(&mut sc).await;
-    sc.get("/users").await.expect(200);
+    sc.call("users.list", json!({})).await.expect(200);
 
     // Bootstrap admin protection, self rules.
-    sc.patch(&format!("/users/{}", admin.user_id), json!({"role":"user"}))
-        .await
-        .expect_code(409, "bootstrap_admin_protected");
-    sc.patch(
-        &format!("/users/{}", admin.user_id),
-        json!({"disabled":true}),
+    sc.call(
+        "users.update",
+        json!({"id": admin.user_id, "patch": {"role":"user"}}),
     )
     .await
     .expect_code(409, "bootstrap_admin_protected");
-    sc.delete(&format!("/users/{}", admin.user_id))
+    sc.call(
+        "users.update",
+        json!({"id": admin.user_id, "patch": {"disabled":true}}),
+    )
+    .await
+    .expect_code(409, "bootstrap_admin_protected");
+    sc.call("users.delete", json!({"id": admin.user_id}))
         .await
         .expect_code(409, "bootstrap_admin_protected");
-    sc.patch(&format!("/users/{second}"), json!({"role":"user"}))
-        .await
-        .expect_code(403, "forbidden");
-    sc.patch(&format!("/users/{second}"), json!({"disabled":true}))
-        .await
-        .expect_code(403, "forbidden");
-    sc.delete(&format!("/users/{second}"))
-        .await
-        .expect_code(403, "forbidden");
-    sc.post(
-        &format!("/users/{second}/reset-password"),
-        json!({"new_password":PASSWORD}),
+    sc.call(
+        "users.update",
+        json!({"id": second, "patch": {"role":"user"}}),
     )
     .await
     .expect_code(403, "forbidden");
-    sc.post_empty(&format!("/users/{second}/reset-mfa"))
+    sc.call(
+        "users.update",
+        json!({"id": second, "patch": {"disabled":true}}),
+    )
+    .await
+    .expect_code(403, "forbidden");
+    sc.call("users.delete", json!({"id": second}))
+        .await
+        .expect_code(403, "forbidden");
+    sc.call(
+        "users.reset_password",
+        json!({"id": second, "new_password":PASSWORD}),
+    )
+    .await
+    .expect_code(403, "forbidden");
+    sc.call("users.reset_mfa", json!({"id": second}))
         .await
         .expect_code(403, "forbidden");
     // Self profile edits through /users are fine.
-    sc.patch(
-        &format!("/users/{second}"),
-        json!({"display_name":"Second Admin"}),
+    sc.call(
+        "users.update",
+        json!({"id": second, "patch": {"display_name":"Second Admin"}}),
     )
     .await
     .expect(200);
@@ -342,7 +350,10 @@ async fn users_forced_password_change_and_admin_rules() {
     set_member(&mut admin.client, project, alice, "resolver").await;
     let r = admin
         .client
-        .patch(&format!("/users/{alice}"), json!({"role":"admin"}))
+        .call(
+            "users.update",
+            json!({"id": alice, "patch": {"role":"admin"}}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["role"], "admin");
@@ -365,16 +376,19 @@ async fn users_forced_password_change_and_admin_rules() {
     assert_eq!(r.json()["status"], "pending_totp_enrolment");
     admin
         .client
-        .patch(&format!("/users/{alice}"), json!({"role":"user"}))
+        .call(
+            "users.update",
+            json!({"id": alice, "patch": {"role":"user"}}),
+        )
         .await
         .expect(200);
     ac.get("/me").await.expect_code(401, "unauthenticated");
     // Admin targets are never members.
     admin
         .client
-        .put(
-            &format!("/projects/{project}/members/{second}"),
-            json!({"level":"reader"}),
+        .call(
+            "projects.members.put",
+            json!({"project_id": project, "user_id": second, "level":"reader"}),
         )
         .await
         .expect_code(400, "validation_failed");
@@ -388,10 +402,13 @@ async fn users_forced_password_change_and_admin_rules() {
         )
         .await
         .expect(200);
-    alice_c.get("/projects").await.expect(200);
+    alice_c.call("projects.list", json!({})).await.expect(200);
     let r = admin
         .client
-        .patch(&format!("/users/{alice}"), json!({"disabled":true}))
+        .call(
+            "users.update",
+            json!({"id": alice, "patch": {"disabled":true}}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["disabled"], true);
@@ -403,7 +420,7 @@ async fn users_forced_password_change_and_admin_rules() {
         )
         .await
         .expect_code(401, "invalid_credentials");
-    let list = admin.client.get("/users").await.json();
+    let list = admin.client.call("users.list", json!({})).await.json();
     assert!(
         !list["items"]
             .as_array()
@@ -414,13 +431,16 @@ async fn users_forced_password_change_and_admin_rules() {
     );
     let list = admin
         .client
-        .get("/users?include_disabled=true&q=ali")
+        .call("users.list", json!({"include_disabled": true, "q": "ali"}))
         .await
         .json();
     assert_eq!(list["total"], 1);
     admin
         .client
-        .patch(&format!("/users/{alice}"), json!({"disabled":false}))
+        .call(
+            "users.update",
+            json!({"id": alice, "patch": {"disabled":false}}),
+        )
         .await
         .expect(200);
     assert_eq!(app.audit_count("user.disabled").await, 1);
@@ -429,9 +449,9 @@ async fn users_forced_password_change_and_admin_rules() {
     // Admin password reset forces another change.
     admin
         .client
-        .post(
-            &format!("/users/{alice}/reset-password"),
-            json!({"new_password":INITIAL_PASSWORD}),
+        .call(
+            "users.reset_password",
+            json!({"id": alice, "new_password":INITIAL_PASSWORD}),
         )
         .await
         .expect(200);
@@ -441,24 +461,24 @@ async fn users_forced_password_change_and_admin_rules() {
     let unknown = Uuid::new_v4();
     admin
         .client
-        .post_empty(&format!("/users/{unknown}/unlock"))
+        .call("users.unlock", json!({"id": unknown}))
         .await
         .expect_code(404, "not_found");
     admin
         .client
-        .post_empty(&format!("/users/{alice}/unlock"))
+        .call("users.unlock", json!({"id": alice}))
         .await
         .expect(200);
 
     // Delete: the account disappears and its username is free again.
     admin
         .client
-        .delete(&format!("/users/{alice}"))
+        .call("users.delete", json!({"id": alice}))
         .await
         .expect(200);
     admin
         .client
-        .get(&format!("/users/{alice}"))
+        .call("users.get", json!({"id": alice}))
         .await
         .expect_code(404, "not_found");
     app.client()
@@ -472,7 +492,7 @@ async fn users_forced_password_change_and_admin_rules() {
     // Deleting an admin (step-up is fresh): allowed, the bootstrap admin stays active.
     admin
         .client
-        .delete(&format!("/users/{second}"))
+        .call("users.delete", json!({"id": second}))
         .await
         .expect(200);
     assert_eq!(
@@ -500,8 +520,8 @@ async fn projects_crud_and_membership_levels() {
     // Create: slug from the name, repo URL normalised, defaults.
     let r = admin
         .client
-        .post(
-            "/projects",
+        .call(
+            "projects.create",
             json!({"name":"Payments API","repo_url":"https://github.com/acme/payments-api.git/"}),
         )
         .await;
@@ -515,27 +535,21 @@ async fn projects_crud_and_membership_levels() {
     assert_eq!(p["my_access"], "admin");
     admin
         .client
-        .post(
-            "/projects",
+        .call(
+            "projects.create",
             json!({"name":"Payments API","repo_url":"https://github.com/acme/other"}),
         )
         .await
         .expect_code(400, "validation_failed");
     let r = admin
         .client
-        .post(
-            "/projects",
-            json!({"name":"X","repo_url":"https://gitlab.com/a/b","stage_url":"ftp://x","output_language":"english"}),
-        )
+        .call("projects.create", json!({"name":"X","repo_url":"https://gitlab.com/a/b","stage_url":"ftp://x","output_language":"english"}))
         .await;
     r.expect_code(400, "validation_failed");
     assert_eq!(r.json()["error"]["fields"].as_array().unwrap().len(), 3);
     admin
         .client
-        .post(
-            "/projects",
-            json!({"name":"Y","repo_url":"https://github.com/a/y","github_credential_id":Uuid::new_v4()}),
-        )
+        .call("projects.create", json!({"name":"Y","repo_url":"https://github.com/a/y","github_credential_id":Uuid::new_v4()}))
         .await
         .expect_code(400, "validation_failed");
 
@@ -547,39 +561,53 @@ async fn projects_crud_and_membership_levels() {
     assert_eq!(app.audit_count("project.member.set").await, 2);
     admin
         .client
-        .put(
-            &format!("/projects/{pid}/members/{}", Uuid::new_v4()),
-            json!({"level":"reader"}),
+        .call(
+            "projects.members.put",
+            json!({"project_id": pid, "user_id": Uuid::new_v4(), "level":"reader"}),
         )
         .await
         .expect_code(404, "not_found");
     let r = admin
         .client
-        .put(
-            &format!("/projects/{pid}/members/{}", admin.user_id),
-            json!({"level":"reader"}),
+        .call(
+            "projects.members.put",
+            json!({"project_id": pid, "user_id": admin.user_id, "level":"reader"}),
         )
         .await;
     r.expect_code(400, "validation_failed");
     assert_eq!(r.json()["error"]["fields"][0]["field"], "user_id");
     assert_eq!(r.json()["error"]["fields"][0]["reason"], "admin_has_access");
 
-    let lr = reader.client.get("/projects").await.json();
+    let lr = reader.client.call("projects.list", json!({})).await.json();
     assert_eq!(lr["total"], 1);
     assert_eq!(lr["items"][0]["my_access"], "reader");
     assert_eq!(lr["items"][0]["github_credential"], Value::Null);
-    let lr = resolver.client.get("/projects").await.json();
+    let lr = resolver
+        .client
+        .call("projects.list", json!({}))
+        .await
+        .json();
     assert_eq!(lr["items"][0]["my_access"], "resolver");
-    assert_eq!(outsider.client.get("/projects").await.json()["total"], 0);
-    let g = reader.client.get(&format!("/projects/{pid}")).await;
+    assert_eq!(
+        outsider
+            .client
+            .call("projects.list", json!({}))
+            .await
+            .json()["total"],
+        0
+    );
+    let g = reader.client.call("projects.get", json!({"id": pid})).await;
     g.expect(200);
     assert_eq!(g.json()["my_access"], "reader");
     outsider
         .client
-        .get(&format!("/projects/{pid}"))
+        .call("projects.get", json!({"id": pid}))
         .await
         .expect_code(404, "not_found");
-    let members = reader.client.get(&format!("/projects/{pid}/members")).await;
+    let members = reader
+        .client
+        .call("projects.members.list", json!({"project_id": pid}))
+        .await;
     members.expect(200);
     let m = members.json();
     assert_eq!(m.as_array().unwrap().len(), 2);
@@ -587,38 +615,38 @@ async fn projects_crud_and_membership_levels() {
     assert_eq!(m[0]["added_by"]["username"], "admin");
     outsider
         .client
-        .get(&format!("/projects/{pid}/members"))
+        .call("projects.members.list", json!({"project_id": pid}))
         .await
         .expect_code(404, "not_found");
 
     // Members cannot change configuration or membership; outsiders do not see the project.
     for c in [&mut reader.client, &mut resolver.client] {
-        c.patch(
-            &format!("/projects/{pid}"),
-            json!({"repo_url":"https://github.com/evil/repo"}),
+        c.call(
+            "projects.update",
+            json!({"id": pid, "patch": {"repo_url":"https://github.com/evil/repo"}}),
         )
         .await
         .expect_code(403, "forbidden");
-        c.put(
-            &format!("/projects/{pid}/members/{outsider_id}"),
-            json!({"level":"resolver"}),
+        c.call(
+            "projects.members.put",
+            json!({"project_id": pid, "user_id": outsider_id, "level":"resolver"}),
         )
         .await
         .expect_code(403, "forbidden");
     }
     outsider
         .client
-        .patch(&format!("/projects/{pid}"), json!({"stage_url":null}))
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"stage_url":null}}),
+        )
         .await
         .expect_code(404, "not_found");
 
     // Update: audit holds before/after of the changed fields only.
     let r = admin
         .client
-        .patch(
-            &format!("/projects/{pid}"),
-            json!({"name":"Payments","stage_url":"https://stage.acme.test","slug":"ignored"}),
-        )
+        .call("projects.update", json!({"id": pid, "patch": {"name":"Payments","stage_url":"https://stage.acme.test","slug":"ignored"}}))
         .await;
     r.expect(200);
     assert_eq!(r.json()["name"], "Payments");
@@ -626,7 +654,7 @@ async fn projects_crud_and_membership_levels() {
     assert_eq!(r.json()["stage_url"], "https://stage.acme.test");
     let audit = admin
         .client
-        .get("/audit-log?action=project.updated")
+        .call("audit_log.list", json!({"action": "project.updated"}))
         .await
         .json();
     let summary = &audit["items"][0]["summary"];
@@ -635,52 +663,68 @@ async fn projects_crud_and_membership_levels() {
     assert!(summary["after"].get("repo_url").is_none());
     let r = admin
         .client
-        .patch(&format!("/projects/{pid}"), json!({"stage_url":null}))
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"stage_url":null}}),
+        )
         .await;
     assert_eq!(r.json()["stage_url"], Value::Null);
 
     // Level change and removal.
     set_member(&mut admin.client, pid, reader_id, "resolver").await;
     assert_eq!(
-        reader.client.get(&format!("/projects/{pid}")).await.json()["my_access"],
+        reader
+            .client
+            .call("projects.get", json!({"id": pid}))
+            .await
+            .json()["my_access"],
         "resolver"
     );
     admin
         .client
-        .delete(&format!("/projects/{pid}/members/{reader_id}"))
+        .call(
+            "projects.members.remove",
+            json!({"project_id": pid, "user_id": reader_id}),
+        )
         .await
         .expect(200);
     reader
         .client
-        .get(&format!("/projects/{pid}"))
+        .call("projects.get", json!({"id": pid}))
         .await
         .expect_code(404, "not_found");
     admin
         .client
-        .delete(&format!("/projects/{pid}/members/{reader_id}"))
+        .call(
+            "projects.members.remove",
+            json!({"project_id": pid, "user_id": reader_id}),
+        )
         .await
         .expect_code(404, "not_found");
 
     // Archive: gone for everyone.
     admin
         .client
-        .delete(&format!("/projects/{pid}"))
+        .call("projects.archive", json!({"id": pid}))
         .await
         .expect(200);
     admin
         .client
-        .get(&format!("/projects/{pid}"))
+        .call("projects.get", json!({"id": pid}))
         .await
         .expect_code(404, "not_found");
     resolver
         .client
-        .get(&format!("/projects/{pid}"))
+        .call("projects.get", json!({"id": pid}))
         .await
         .expect_code(404, "not_found");
-    assert_eq!(admin.client.get("/projects").await.json()["total"], 0);
+    assert_eq!(
+        admin.client.call("projects.list", json!({})).await.json()["total"],
+        0
+    );
     admin
         .client
-        .delete(&format!("/projects/{pid}"))
+        .call("projects.archive", json!({"id": pid}))
         .await
         .expect_code(404, "not_found");
     assert_eq!(app.audit_count("project.created").await, 1);
@@ -702,8 +746,8 @@ async fn step_up_reauthentication() {
     let token = format!("github_pat_{}", "A1b2C3d4".repeat(5));
     let cred = admin
         .client
-        .post(
-            "/github-credentials",
+        .call(
+            "github_credentials.create",
             json!({"name":"main","token":token,"expires_at":null}),
         )
         .await;
@@ -713,87 +757,71 @@ async fn step_up_reauthentication() {
     app.make_reauth_stale(admin.user_id).await;
     let c = &mut admin.client;
     let pk = Uuid::new_v4();
-    let blocked: Vec<(&str, String, Option<Value>)> = vec![
+    let blocked: Vec<(&str, Value)> = vec![
         (
-            "POST",
-            "/users".into(),
-            Some(
-                json!({"username":"admin3","display_name":"A3","role":"admin","initial_password":INITIAL_PASSWORD}),
-            ),
+            "users.create",
+            json!({"username":"admin3","display_name":"A3","role":"admin","initial_password":INITIAL_PASSWORD}),
         ),
         (
-            "PATCH",
-            format!("/users/{user_id}"),
-            Some(json!({"role":"admin"})),
+            "users.update",
+            json!({"id": user_id, "patch": {"role":"admin"}}),
         ),
         (
-            "PATCH",
-            format!("/users/{admin2_id}"),
-            Some(json!({"disabled":true})),
+            "users.update",
+            json!({"id": admin2_id, "patch": {"disabled":true}}),
         ),
-        ("DELETE", format!("/users/{admin2_id}"), None),
+        ("users.delete", json!({"id": admin2_id})),
         (
-            "POST",
-            format!("/users/{user_id}/reset-password"),
-            Some(json!({"new_password":INITIAL_PASSWORD})),
+            "users.reset_password",
+            json!({"id": user_id, "new_password":INITIAL_PASSWORD}),
         ),
-        ("POST", format!("/users/{user_id}/reset-mfa"), None),
+        ("users.reset_mfa", json!({"id": user_id})),
         (
-            "POST",
-            "/github-credentials".into(),
-            Some(json!({"name":"other","token":token})),
+            "github_credentials.create",
+            json!({"name":"other","token":token}),
         ),
         (
-            "PATCH",
-            format!("/github-credentials/{cred_id}"),
-            Some(json!({"token":token})),
+            "github_credentials.update",
+            json!({"id": cred_id, "patch": {"token":token}}),
         ),
-        ("DELETE", format!("/github-credentials/{cred_id}"), None),
-        ("POST", "/me/recovery-codes/regenerate".into(), None),
-        ("POST", "/me/totp/disable".into(), None),
-        (
-            "POST",
-            "/me/passkeys/register/start".into(),
-            Some(json!({"name":"Key"})),
-        ),
-        (
-            "PATCH",
-            format!("/me/passkeys/{pk}"),
-            Some(json!({"name":"Key"})),
-        ),
-        ("DELETE", format!("/me/passkeys/{pk}"), None),
+        ("github_credentials.delete", json!({"id": cred_id})),
+        ("me.recovery_codes.regenerate", json!({})),
+        ("me.totp.disable", json!({})),
+        ("me.passkeys.register_start", json!({"name":"Key"})),
+        ("me.passkeys.rename", json!({"id": pk, "name":"Key"})),
+        ("me.passkeys.delete", json!({"id": pk})),
     ];
-    for (method, path, body) in &blocked {
-        let r = c.send(method, path, body.clone(), Csrf::Ok).await;
+    for (method, params) in &blocked {
+        let r = c.call(method, params.clone()).await;
         assert_eq!(
             (r.status, r.code().as_deref()),
             (403, Some("reauthentication_required")),
-            "{method} {path}: {}",
+            "{method}: {}",
             r.text()
         );
     }
     // Nothing changed.
-    let u = c.get(&format!("/users/{user_id}")).await.json();
+    let u = c.call("users.get", json!({"id": user_id})).await.json();
     assert_eq!(u["role"], "user");
     assert_eq!(
-        c.get(&format!("/users/{admin2_id}")).await.json()["disabled"],
+        c.call("users.get", json!({"id": admin2_id})).await.json()["disabled"],
         false
     );
-    c.get(&format!("/github-credentials/{cred_id}"))
+    c.call("github_credentials.get", json!({"id": cred_id}))
         .await
         .expect(200);
     assert_eq!(app.audit_count("github_credential.token_replaced").await, 0);
 
     // Not sensitive: still allowed with a stale step-up.
-    c.patch(
-        &format!("/users/{user_id}"),
-        json!({"display_name":"User One","role":"user"}),
+    c.call(
+        "users.update",
+        json!({"id": user_id, "patch": {"display_name":"User One","role":"user"}}),
     )
     .await
     .expect(200);
-    c.patch(
-        &format!("/github-credentials/{cred_id}"),
-        json!({"name":"main-renamed"}),
+    c.call(
+        "github_credentials.update",
+        json!({"id": cred_id, "patch": {"name":"main-renamed"}}),
     )
     .await
     .expect(200);
@@ -802,15 +830,15 @@ async fn step_up_reauthentication() {
     // Non-admins get `forbidden`, not `reauthentication_required` (role check first).
     app.make_reauth_stale(user_id).await;
     user.client
-        .post_empty(&format!("/users/{admin2_id}/reset-mfa"))
+        .call("users.reset_mfa", json!({"id": admin2_id}))
         .await
         .expect_code(403, "forbidden");
     user.client
-        .delete(&format!("/github-credentials/{cred_id}"))
+        .call("github_credentials.delete", json!({"id": cred_id}))
         .await
         .expect_code(403, "forbidden");
     user.client
-        .post_empty("/me/recovery-codes/regenerate")
+        .call("me.recovery_codes.regenerate", json!({}))
         .await
         .expect_code(403, "reauthentication_required");
 
@@ -852,14 +880,14 @@ async fn step_up_reauthentication() {
 
     // The retried request now succeeds.
     let r = c
-        .patch(
-            &format!("/github-credentials/{cred_id}"),
-            json!({"token":token}),
+        .call(
+            "github_credentials.update",
+            json!({"id": cred_id, "patch": {"token":token}}),
         )
         .await;
     r.expect(200);
     assert_eq!(app.audit_count("github_credential.token_replaced").await, 1);
-    c.post_empty(&format!("/users/{user_id}/reset-mfa"))
+    c.call("users.reset_mfa", json!({"id": user_id}))
         .await
         .expect(200);
     // reset-mfa revoked the user's sessions.
@@ -878,7 +906,7 @@ async fn step_up_reauthentication() {
 
     // TOTP as the proof.
     app.make_reauth_stale(admin.user_id).await;
-    c.post_empty("/me/recovery-codes/regenerate")
+    c.call("me.recovery_codes.regenerate", json!({}))
         .await
         .expect_code(403, "reauthentication_required");
     app.forget_totp_step(admin.user_id).await;
@@ -888,7 +916,7 @@ async fn step_up_reauthentication() {
     )
     .await
     .expect(200);
-    c.post_empty("/me/recovery-codes/regenerate")
+    c.call("me.recovery_codes.regenerate", json!({}))
         .await
         .expect(200);
 
@@ -910,12 +938,12 @@ async fn step_up_reauthentication() {
         .expect(200);
     // TOTP not enabled: conflict once the step-up passes.
     user.client
-        .post_empty("/me/recovery-codes/regenerate")
+        .call("me.recovery_codes.regenerate", json!({}))
         .await
         .expect_code(409, "conflict");
     let reg = user
         .client
-        .post("/me/passkeys/register/start", json!({"name":"Laptop"}))
+        .call("me.passkeys.register_start", json!({"name":"Laptop"}))
         .await;
     reg.expect(200);
     assert!(reg.json()["options"]["publicKey"].is_object());
@@ -929,8 +957,8 @@ async fn step_up_reauthentication() {
         .await
         .expect(200);
     other
-        .post(
-            "/me/passkeys/register/finish",
+        .call(
+            "me.passkeys.register_finish",
             json!({"challenge_id": reg.json()["challenge_id"], "credential": {}}),
         )
         .await
@@ -950,17 +978,14 @@ async fn github_token_is_write_only_and_secrets_never_leak() {
     let token = format!("github_pat_{}", "Zq9XwV7u".repeat(6));
     let token2 = format!("github_pat_{}", "Lm3Np5Qr".repeat(6));
 
-    c.post(
-        "/github-credentials",
+    c.call(
+        "github_credentials.create",
         json!({"name":"bad","token":"has spaces in it!!!!!!!"}),
     )
     .await
     .expect_code(400, "validation_failed");
     let r = c
-        .post(
-            "/github-credentials",
-            json!({"name":"acme","description":"read only","token":token,"expires_at":"2027-06-01T00:00:00Z"}),
-        )
+        .call("github_credentials.create", json!({"name":"acme","description":"read only","token":token,"expires_at":"2027-06-01T00:00:00Z"}))
         .await;
     r.expect(200);
     let cred = r.json();
@@ -970,17 +995,20 @@ async fn github_token_is_write_only_and_secrets_never_leak() {
     assert_eq!(cred["created_by"]["username"], "admin");
     assert!(cred.get("token").is_none());
     assert!(!r.text().contains(&token));
-    c.post("/github-credentials", json!({"name":"ACME","token":token}))
-        .await
-        .expect_code(400, "validation_failed");
+    c.call(
+        "github_credentials.create",
+        json!({"name":"ACME","token":token}),
+    )
+    .await
+    .expect_code(400, "validation_failed");
 
-    let list = c.get("/github-credentials").await;
+    let list = c.call("github_credentials.list", json!({})).await;
     assert!(!list.text().contains(&token));
     assert_eq!(list.json().as_array().unwrap().len(), 1);
     let r = c
-        .patch(
-            &format!("/github-credentials/{cid}"),
-            json!({"token":token2,"expires_at":null}),
+        .call(
+            "github_credentials.update",
+            json!({"id": cid, "patch": {"token":token2,"expires_at":null}}),
         )
         .await;
     r.expect(200);
@@ -992,41 +1020,42 @@ async fn github_token_is_write_only_and_secrets_never_leak() {
 
     // In use by a project: 409; archived projects do not block.
     let p = c
-        .post(
-            "/projects",
-            json!({"name":"Repo","repo_url":"https://github.com/acme/repo","github_credential_id":cid}),
-        )
+        .call("projects.create", json!({"name":"Repo","repo_url":"https://github.com/acme/repo","github_credential_id":cid}))
         .await;
     p.expect(200);
     assert_eq!(p.json()["github_credential"]["name"], "acme");
     let pid = id(&p.json());
     assert_eq!(
-        c.get(&format!("/github-credentials/{cid}")).await.json()["project_count"],
+        c.call("github_credentials.get", json!({"id": cid}))
+            .await
+            .json()["project_count"],
         1
     );
-    c.delete(&format!("/github-credentials/{cid}"))
+    c.call("github_credentials.delete", json!({"id": cid}))
         .await
         .expect_code(409, "conflict");
-    c.delete(&format!("/projects/{pid}")).await.expect(200);
-    c.delete(&format!("/github-credentials/{cid}"))
+    c.call("projects.archive", json!({"id": pid}))
         .await
         .expect(200);
-    c.get(&format!("/github-credentials/{cid}"))
+    c.call("github_credentials.delete", json!({"id": cid}))
+        .await
+        .expect(200);
+    c.call("github_credentials.get", json!({"id": cid}))
         .await
         .expect_code(404, "not_found");
-    c.delete(&format!("/github-credentials/{cid}"))
+    c.call("github_credentials.delete", json!({"id": cid}))
         .await
         .expect_code(404, "not_found");
     assert_eq!(app.count("SELECT count(*) FROM secrets").await, 1);
 
     // Nothing secret anywhere in the audit log, /me or /users.
-    let audit = c.get("/audit-log?limit=200").await;
+    let audit = c.call("audit_log.list", json!({"limit": 200})).await;
     audit.expect(200);
     let seed_b32 = auth::totp::seed_base32(&admin.seed.clone().unwrap());
     for body in [
         audit.text(),
         c.get("/me").await.text(),
-        c.get("/users").await.text(),
+        c.call("users.list", json!({})).await.text(),
     ] {
         for secret in [token.as_str(), token2.as_str(), PASSWORD, seed_b32.as_str()] {
             assert!(!body.contains(secret), "secret leaked: {body}");
@@ -1053,15 +1082,19 @@ async fn github_token_is_write_only_and_secrets_never_leak() {
     }
     // Audit filters and keyset paging.
     let page = c
-        .get("/audit-log?action=github_credential.&limit=2")
+        .call(
+            "audit_log.list",
+            json!({"action": "github_credential.", "limit": 2}),
+        )
         .await
         .json();
     assert_eq!(page["items"].as_array().unwrap().len(), 2);
     let next = page["next_before_id"].as_i64().unwrap();
     let page2 = c
-        .get(&format!(
-            "/audit-log?action=github_credential.&before_id={next}"
-        ))
+        .call(
+            "audit_log.list",
+            json!({"action": "github_credential.", "before_id": next}),
+        )
         .await
         .json();
     assert!(page2["items"].as_array().unwrap().len() >= 2);
@@ -1133,34 +1166,46 @@ async fn github_live_check_is_optional() {
     let mut admin = setup_admin(&app).await;
     let c = &mut admin.client;
     let r = c
-        .post("/github-credentials", json!({"name":"good","token":good}))
+        .call(
+            "github_credentials.create",
+            json!({"name":"good","token":good}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["check_status"], "ok");
     assert!(r.json()["last_checked_at"].is_string());
     let r = c
-        .post("/github-credentials", json!({"name":"bad","token":bad}))
+        .call(
+            "github_credentials.create",
+            json!({"name":"bad","token":bad}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["check_status"], "invalid");
     // Replacing the token re-checks it.
     let bid = id(&r.json());
     let r = c
-        .patch(&format!("/github-credentials/{bid}"), json!({"token":good}))
+        .call(
+            "github_credentials.update",
+            json!({"id": bid, "patch": {"token":good}}),
+        )
         .await;
     assert_eq!(r.json()["check_status"], "ok");
     // A replaced token that GitHub rejects, or that lacks permissions, is stored with that
     // status (and the token is still write-only).
     let r = c
-        .patch(&format!("/github-credentials/{bid}"), json!({"token":bad}))
+        .call(
+            "github_credentials.update",
+            json!({"id": bid, "patch": {"token":bad}}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["check_status"], "invalid");
     let forbidden = format!("github_pat_{}", "Forbid12".repeat(5));
     let r = c
-        .patch(
-            &format!("/github-credentials/{bid}"),
-            json!({"token":forbidden}),
+        .call(
+            "github_credentials.update",
+            json!({"id": bid, "patch": {"token":forbidden}}),
         )
         .await;
     r.expect(200);
@@ -1188,7 +1233,10 @@ async fn github_live_check_is_optional() {
     let mut admin = setup_admin(&app).await;
     let r = admin
         .client
-        .post("/github-credentials", json!({"name":"x","token":good}))
+        .call(
+            "github_credentials.create",
+            json!({"name":"x","token":good}),
+        )
         .await;
     r.expect(200);
     assert_eq!(r.json()["check_status"], "unchecked");
@@ -1231,11 +1279,18 @@ async fn error_envelope_carries_request_id_and_headers() {
         .send("POST", "/auth/login", Some(json!({"username":1})), Csrf::Ok)
         .await;
     r.expect_code(400, "bad_request");
-    // Malformed ids are indistinguishable from missing resources.
+    // A malformed id fails params decoding (the WebSocket has no path to hide it in).
     let mut admin = setup_admin(&app).await;
+    let r = admin
+        .client
+        .call("users.get", json!({"id":"not-a-uuid"}))
+        .await;
+    r.expect_code(400, "bad_request");
+    assert!(r.json()["error"]["request_id"].is_string());
+    // A well-formed id of a missing resource is not_found.
     admin
         .client
-        .get("/users/not-a-uuid")
+        .call("users.get", json!({"id": Uuid::new_v4()}))
         .await
         .expect_code(404, "not_found");
     // Health is public.

@@ -1,9 +1,13 @@
-//! Router for `/api/v1`. The full contract is in `docs/api/stage1.md`; keep both in sync.
+//! Router for `/api/v1`. REST is kept only for the session flows, the session bootstrap, health,
+//! public configuration and the WebSocket upgrade (ADR 0024). The contract is
+//! `docs/api/ws-protocol.md` § 1 (endpoints) and `docs/api/stage1.md` (rules); keep them in sync.
+//! Every other path answers `404 not_found`, including a method that is not listed for a kept
+//! path (e.g. `PATCH /me`, now the WebSocket method `me.update`).
 
 use api_types::API_PREFIX;
 use axum::Router;
 use axum::http::header;
-use axum::routing::{get, post, put};
+use axum::routing::{MethodRouter, get, post};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use tower::ServiceBuilder;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -15,112 +19,62 @@ use crate::error;
 use crate::middleware::{self, MakeUuidRequestId};
 use crate::state::AppState;
 
-mod audit;
 mod auth;
-mod github;
+mod config;
 mod health;
 mod me;
-mod members;
-mod passkeys;
-mod projects;
 mod setup;
-mod users;
-mod ws;
+
+/// A kept route: unlisted methods answer `404 not_found` (not `405`), like removed routes.
+fn only(m: MethodRouter<AppState>) -> MethodRouter<AppState> {
+    m.fallback(error::not_found)
+}
 
 pub fn router(state: AppState) -> Router {
     let v1 = Router::new()
-        .route("/health", get(health::health))
+        .route("/health", only(get(health::health)))
+        .route("/config", only(get(config::config)))
         // setup
-        .route("/setup/status", get(setup::status))
-        .route("/setup", post(setup::complete))
+        .route("/setup/status", only(get(setup::status)))
+        .route("/setup", only(post(setup::complete)))
         // login
-        .route("/auth/login", post(auth::login_password))
-        .route("/auth/login/totp", post(auth::login_totp))
-        .route("/auth/login/recovery-code", post(auth::login_recovery_code))
-        .route("/auth/login/passkey/start", post(auth::login_passkey_start))
+        .route("/auth/login", only(post(auth::login_password)))
+        .route("/auth/login/totp", only(post(auth::login_totp)))
+        .route(
+            "/auth/login/recovery-code",
+            only(post(auth::login_recovery_code)),
+        )
+        .route(
+            "/auth/login/passkey/start",
+            only(post(auth::login_passkey_start)),
+        )
         .route(
             "/auth/login/passkey/finish",
-            post(auth::login_passkey_finish),
+            only(post(auth::login_passkey_finish)),
         )
-        .route("/auth/passkey/start", post(auth::passwordless_start))
-        .route("/auth/passkey/finish", post(auth::passwordless_finish))
-        .route("/auth/logout", post(auth::logout))
+        .route("/auth/passkey/start", only(post(auth::passwordless_start)))
+        .route(
+            "/auth/passkey/finish",
+            only(post(auth::passwordless_finish)),
+        )
+        .route("/auth/logout", only(post(auth::logout)))
         // step-up re-authentication
-        .route("/auth/reauth", post(auth::reauth))
+        .route("/auth/reauth", only(post(auth::reauth)))
         .route(
             "/auth/reauth/passkey/start",
-            post(auth::reauth_passkey_start),
+            only(post(auth::reauth_passkey_start)),
         )
         .route(
             "/auth/reauth/passkey/finish",
-            post(auth::reauth_passkey_finish),
+            only(post(auth::reauth_passkey_finish)),
         )
-        // own account
-        .route("/me", get(me::get_me).patch(me::update_me))
-        .route("/me/password", post(me::change_password))
-        .route("/me/totp/enrol", post(me::totp_enrol))
-        .route("/me/totp/verify", post(me::totp_verify))
-        .route("/me/totp/disable", post(me::totp_disable))
-        .route("/me/recovery-codes", get(me::recovery_codes_status))
-        .route(
-            "/me/recovery-codes/regenerate",
-            post(me::recovery_codes_regenerate),
-        )
-        .route("/me/sessions", get(me::list_sessions))
-        .route(
-            "/me/sessions/{id}",
-            axum::routing::delete(me::revoke_session),
-        )
-        .route("/me/passkeys", get(passkeys::list))
-        .route(
-            "/me/passkeys/register/start",
-            post(passkeys::register_start),
-        )
-        .route(
-            "/me/passkeys/register/finish",
-            post(passkeys::register_finish),
-        )
-        .route(
-            "/me/passkeys/{id}",
-            axum::routing::patch(passkeys::rename).delete(passkeys::delete),
-        )
-        // users (admin)
-        .route("/users", get(users::list).post(users::create))
-        .route(
-            "/users/{id}",
-            get(users::get).patch(users::update).delete(users::delete),
-        )
-        .route("/users/{id}/reset-password", post(users::reset_password))
-        .route("/users/{id}/reset-mfa", post(users::reset_mfa))
-        .route("/users/{id}/unlock", post(users::unlock))
-        // projects
-        .route("/projects", get(projects::list).post(projects::create))
-        .route(
-            "/projects/{id}",
-            get(projects::get)
-                .patch(projects::update)
-                .delete(projects::archive),
-        )
-        .route("/projects/{id}/members", get(members::list))
-        .route(
-            "/projects/{id}/members/{user_id}",
-            put(members::put).delete(members::remove),
-        )
-        // GitHub credentials (admin)
-        .route(
-            "/github-credentials",
-            get(github::list).post(github::create),
-        )
-        .route(
-            "/github-credentials/{id}",
-            get(github::get)
-                .patch(github::update)
-                .delete(github::delete),
-        )
-        // audit (admin)
-        .route("/audit-log", get(audit::list))
-        // realtime
-        .route("/ws", get(ws::upgrade))
+        // session bootstrap and the account steps that rotate the cookie
+        .route("/me", only(get(me::get_me)))
+        .route("/me/password", only(post(me::change_password)))
+        .route("/me/totp/enrol", only(post(me::totp_enrol)))
+        .route("/me/totp/verify", only(post(me::totp_verify)))
+        // everything else: WebSocket RPC
+        .route("/ws", only(get(crate::ws::upgrade)))
         .fallback(error::not_found)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -141,6 +95,10 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(axum::middleware::from_fn(middleware::security_headers))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::tls_guard,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::request_timeout,

@@ -13,7 +13,7 @@ use axum_extra::extract::cookie::CookieJar;
 
 use crate::error::ApiResult;
 use crate::extract::{AnySession, ApiJson, ClientContext, FullSession, SecondFactorSession};
-use crate::state::AppState;
+use crate::state::{AppState, Audience};
 use crate::{dto, routes};
 
 /// Sets the (rotated) cookie and builds the [`LoginResponse`]; loads `me` for full sessions.
@@ -138,18 +138,37 @@ pub async fn logout(
     jar: CookieJar,
 ) -> ApiResult<(CookieJar, Json<OkResponse>)> {
     state.auth.logout(&who.session, &ctx).await?;
+    // Ends this session's WebSockets at once (they re-validate on own `session.revoked`).
+    state.publish(
+        Audience::User(who.user.id),
+        "session.revoked",
+        serde_json::json!({ "session_id": who.session.id, "reason": "logout" }),
+    );
     Ok((
         routes::clear_session_cookie(jar, &state),
         Json(OkResponse::OK),
     ))
 }
 
-/// Sets the rotated cookie and builds the [`ReauthResponse`].
+/// Sets the rotated cookie, tells the session's open sockets the new step-up window
+/// (`session.reauthenticated`, audience: this session only) and builds the [`ReauthResponse`].
 fn reauth_reply(
     state: &AppState,
     jar: CookieJar,
     outcome: ReauthOutcome,
 ) -> (CookieJar, Json<ReauthResponse>) {
+    let session_id = outcome.issued.session.id;
+    state.publish(
+        Audience::Session(session_id),
+        "session.reauthenticated",
+        serde_json::json!({
+            "session_id": session_id,
+            "reauthenticated_until": outcome
+                .reauthenticated_until
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok(),
+        }),
+    );
     let jar = routes::set_session_cookie(jar, state, &outcome.issued.token.value);
     (
         jar,

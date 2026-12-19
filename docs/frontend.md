@@ -1,0 +1,225 @@
+# Frontend structure (`web/`)
+
+Status: **implemented 2026-12-19: the first screens** (setup, sign-in with second factor,
+password change, TOTP enrolment, project list, project detail with members and settings); the
+account and administration screens are placeholders until the look is approved. Deviations from
+the design below are marked "As built". Decisions: ADR 0023 (React frontend),
+ADR 0024 (WebSocket-first transport), ADR 0025 (TLS and `ALLOW_UNSECURE_WEB`). Wire protocol:
+[`docs/api/ws-protocol.md`](api/ws-protocol.md).
+
+The web UI is a static single-page app: Vite + React + TypeScript (strict) + Tailwind CSS, with
+shadcn/ui components copied into the repository. It replaced the NSH frontend (removed). It stays
+an **untrusted client**: route guards and hidden buttons only shape the
+UI; the API checks every permission on every message.
+
+## Toolchain and dependency rules
+
+- **Package manager:** pnpm, version pinned in `package.json` `packageManager` (with its sha512).
+  Never `npm install` for dependencies, never `curl | sh`. As built: the Docker build does not use
+  Corepack; it fetches exactly that pnpm tarball from the npm registry, checks it against the
+  sha512 in `packageManager` and installs it with `--ignore-scripts` (`deploy/frontend.Dockerfile`).
+- **Release age:** `minimumReleaseAge: 10080` (minutes = 7 days) in `web/pnpm-workspace.yaml`, so
+  pnpm itself refuses versions younger than 7 days. Exceptions need an ADR 0010 entry.
+- **Exact pins:** `savePrefix: ''` (or `save-exact`), every version in `package.json` exact;
+  `pnpm-lock.yaml` committed; CI and Docker install with `pnpm install --frozen-lockfile`.
+- **Build scripts:** dependency lifecycle scripts are off by default in pnpm; allow them only for
+  named packages that need them (`onlyBuiltDependencies`, ideally empty or just `esbuild`) and set
+  `strictDepBuilds: true` so an unapproved script fails the install.
+- Verify the setting names against the docs of the pinned pnpm version, and check every version on
+  the registry (publish time >= 7 days) when adding it; do not copy versions from memory.
+- shadcn/ui: components are copied into `src/components/ui/` (by hand or with the shadcn CLI at a
+  pinned version that meets the age rule); their runtime dependencies (Radix packages,
+  `class-variance-authority`, `clsx`, `tailwind-merge`, `lucide-react`) are pinned like any other.
+- No chart library: charts and status widgets are own components with generated SVG or `<canvas>`.
+
+## Layout
+
+```
+web/
+  package.json, pnpm-lock.yaml, pnpm-workspace.yaml   pins, release age, build-script allowlist
+  tsconfig.json                 "strict": true, "noUncheckedIndexedAccess": true
+  vite.config.ts                dev proxy for /api (ws: true); build output dist/assets/[name]-[hash]
+  index.html                    no inline script or style (CSP)
+  public/theme-init.js          sets the theme class before first paint (external file, not inline)
+  src/
+    main.tsx                    mounts <App/>; creates QueryClient, WS client, providers
+    app/
+      App.tsx                   providers: config, session, theme, i18n, query, router
+      routes.tsx                route table (React Router, declarative mode)
+      guards.tsx                RequireSession / RequireFull / RequireAdmin (UI only)
+    api/
+      generated/                TS types generated from crates/api-types (never edited by hand)
+      methods.ts                typed WS method map: name -> { params, result } (generated)
+      rest.ts                   fetch wrapper for the remaining REST endpoints
+      ws/client.ts              connection manager (one per tab, outside React)
+      ws/protocol.ts            envelope types: request, response, event, hello, error
+      ws/subscriptions.ts       topic subscriptions, re-subscribe after reconnect
+      queries.ts                TanStack Query helpers: rpcQuery(method, params), invalidation map
+      webauthn.ts               base64url <-> ArrayBuffer for WebAuthn options and credentials
+    i18n/
+      en.ts                     source dictionary (defines the key type)
+      cs.ts                     must satisfy the type of en.ts (compile error on a missing key)
+      index.tsx                 provider, t(), Intl-based dates, numbers, relative time, plurals
+    styles/
+      globals.css               Tailwind entry, design tokens (CSS variables), light + .dark
+    components/
+      ui/                       shadcn/ui copies (button, input, dialog, sheet, dropdown-menu, ...)
+      layout/                   AppShell, Sidebar, MobileDrawer, TopBar, ProjectSwitcher,
+                                LanguageSwitcher, ThemeToggle, UserMenu, InsecureTransportBar,
+                                ConnectionStatus
+      viz/                      Sparkline (SVG), Donut (SVG), SeverityBar (SVG), TrendChart (canvas)
+      feedback/                 EmptyState, ErrorState, Skeleton, Toasts
+    features/
+      auth/                     SignIn, SecondFactor, PasswordChange, TotpEnrol, Setup, ReauthDialog
+      projects/                 ProjectList, ProjectDetail (first three sample screens with SignIn)
+      account/, admin/          later screens (after the look is approved)
+    lib/                        formatting, severity/state helpers, useMediaQuery
+  tests/                        Vitest unit tests (ws client, i18n parity, guards, viz)
+```
+
+## Routing
+
+React Router (declarative `<Routes>`). Routes: `/sign-in`, `/sign-in/second-factor`,
+`/sign-in/password`, `/sign-in/totp`, `/setup`, `/projects`, `/projects/:id` (sample screens), later
+`/projects/:id/members`, `/account`, `/account/security`, `/admin/users`, `/admin/github`,
+`/admin/audit`. On start the app calls `GET /config` and `GET /me`:
+
+- `GET /setup/status` reports not initialised -> `/setup`;
+- `401` -> `/sign-in` (remembering the target path);
+- a pending state -> the matching `/sign-in/*` step (state from `MeResponse.session.state` or
+  `LoginResponse.status`);
+- `full` -> open the WebSocket and render the shell.
+
+The static file server answers `index.html` for extension-less paths (deep links), as today.
+
+## State
+
+- **Server data:** TanStack Query. `queryFn` calls the WS client (`rpc('projects.get', {id})`);
+  keys are `[method, params]`. Events invalidate keys (`invalidation map`: e.g.
+  `project.updated` -> `['projects.get', {id}]`, `['projects.list']`). After a reconnect or
+  `events.lagged`, all queries are invalidated. Mutations are never retried automatically.
+- **Session:** a small React context holding `MeResponse`, the connection state and
+  `reauthenticated_until` (from `hello` and `session.reauthenticated`). `session.ended` / close
+  `4001` -> clear the query cache and route via `GET /me`.
+- **UI state:** component state; theme and locale in context with `localStorage` persistence. No
+  global store library.
+
+## WebSocket client (`api/ws/client.ts`)
+
+One instance per tab, created outside React (StrictMode double effects must not open two
+sockets). Responsibilities, as specified in `ws-protocol.md` § 3 and § 6:
+
+- connect `wss://<location.host>/api/v1/ws` (`ws://` only when the page itself is `http:`), with
+  subprotocol `css.v1`; wait for `hello`;
+- `rpc<M>(method, params): Promise<Result<M>>` with generated ids, a per-request timeout (35 s),
+  the in-flight cap (16, queue locally beyond it) and typed errors (`ApiErrorBody`, plus
+  client-side `connection_lost`);
+- `reauthentication_required` -> open `ReauthDialog` (REST re-auth), then resend once;
+- heartbeat (`system.ping` every 25 s), backoff with jitter, reconnect on `online` and visibility;
+- subscriptions survive reconnects (re-sent after `hello`);
+- after a failed handshake, `GET /me` decides between sign-in, a pending step and retry;
+- never logs params or results.
+
+REST calls (`api/rest.ts`) use `credentials: "same-origin"` and send
+`x-requested-with: code-security-scan` on every write.
+
+## Types shared with `crates/api-types`
+
+Chosen: **generated TypeScript from the Rust types**, with a drift check.
+
+**As built (interim):** the types are hand-written in `web/src/api/types.ts`. What is locked
+today is the method list: a Vitest test checks `web/src/api/methods.ts` against
+`ws-protocol.md` § 8, and a Rust unit test checks the API's method table against the same
+section, so a method added or renamed on one side fails a test. Field-level drift between the DTOs
+and `types.ts` is **not** checked yet; the generator (or the golden-fixture fallback below) is
+still to be added, and until then every DTO change must update `types.ts` in the same change.
+
+- `crates/api-types` gets an optional `ts` feature that derives TypeScript definitions (`ts-rs`,
+  if it meets the 7-day rule at the time of adding; otherwise an equivalent generator). Timestamps
+  are exported as `string`, UUIDs as `string`, `serde_json::Value` as `unknown`; serde attributes
+  (`rename_all`, `tag`, `skip_serializing_if`, `double_option`) must be reflected (optional vs
+  `null`able fields) and covered by a test.
+- `cargo test -p api-types --features ts` writes `web/src/api/generated/*.ts` and
+  `web/src/api/methods.ts` (from the method table of `ws-protocol.md` § 10). CI regenerates and
+  fails on `git diff --exit-code`.
+- Fallback if no generator is acceptable: hand-written types in `web/src/api/types.ts` plus a
+  contract test: Rust writes golden JSON fixtures of every DTO (`web/src/api/fixtures/`), and a
+  Vitest test validates each fixture against a hand-written runtime check of the same type.
+
+The frontend never invents a field: a missing field means changing `crates/api-types`,
+`stage1.md`/`ws-protocol.md` and regenerating, in one change.
+
+## i18n
+
+Own module, no library: `en.ts` is the source of keys, `cs.ts` is typed against it, so a missing
+Czech text is a compile error. Interpolation by named placeholders; plurals with
+`Intl.PluralRules`; dates, numbers and relative times with `Intl.*` in the active locale. The
+active locale is `users.locale` after sign-in (changed with `me.update`), before sign-in the
+browser language if supported, else English. Error codes from the API map to texts
+(`errors.<code>`), never showing `message`. Audit action names are translated by key.
+
+## Look, theme and layout
+
+- **Style:** calm, minimalist dashboard in the spirit of Linear/GitHub. Neutral greys for surfaces,
+  text and borders; colour only for severities and states; one accent for primary actions and
+  focus. 4/8 px spacing grid, 14 px base text, tabular numbers in tables.
+- **Tokens** (CSS variables in `globals.css`, mapped into Tailwind with `@theme`): shadcn names
+  (`--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`,
+  `--input`, `--ring`, `--primary`, `--primary-foreground`, `--destructive`, `--accent`) plus
+  `--sev-critical`, `--sev-high`, `--sev-medium`, `--sev-low`, `--sev-info` and
+  `--state-ok`, `--state-warn`, `--state-error`, `--state-info`, `--state-neutral`, each with a
+  light and a `.dark` value that keeps at least WCAG AA contrast. Severity is never shown by colour
+  alone (label or icon as well).
+- **Theme:** `system` (default, `prefers-color-scheme`), `light`, `dark`; toggle in the top bar;
+  stored in `localStorage`; `public/theme-init.js` applies the class before first paint.
+- **Shell:** left sidebar (collapsible to icons on desktop; below `md` it becomes a drawer opened
+  from a menu button), top bar with project switcher, language switcher, theme toggle and user
+  menu. `InsecureTransportBar` sits above the top bar on every page when
+  `GET /config` reports `insecure_transport_allowed` or the page is served over `http:`; it cannot
+  be dismissed.
+- **Responsive:** mobile first; usable from 360 px wide; tables become stacked cards below `md`;
+  touch targets at least 40 px; dialogs become bottom sheets on phones; no hover-only actions.
+- **Accessibility:** keyboard reachable, visible focus ring, Radix semantics, `prefers-reduced-motion`
+  respected.
+- **Viz:** small SVG components rendered from data (sparkline, donut, severity bar) and a canvas
+  trend chart for longer series; colours from the tokens; each has a text alternative.
+
+## Sign-in forms and password managers
+
+The setup and sign-in forms must work with browser password managers and passkey autofill (this
+failed in the NSH UI during setup):
+
+- real `<form>` elements submitted with a submit button (`onSubmit` + `preventDefault`), stable
+  `id`/`name` attributes, labels bound with `htmlFor`;
+- sign-in: `autocomplete="username webauthn"` on the username (passkey conditional mediation) and
+  `autocomplete="current-password"` on the password;
+- setup and password change: a username field with `autocomplete="username"` in the same form
+  (read-only/visible on password change), `autocomplete="new-password"` on new password and its
+  confirmation;
+- TOTP and recovery code: `autocomplete="one-time-code"`, `inputMode="numeric"` for TOTP;
+- navigate to the next route only after the API confirms success, so the manager offers to save;
+- verified manually in Chrome, Safari and Firefox (and one third-party manager) against the local
+  TLS stack, because managers and passkeys behave differently without a trusted certificate.
+  As built: the markup is enforced by `web/tests/credential-forms.test.tsx`; the manual check with
+  real password managers has not been done yet.
+
+## Deployment
+
+As built: `deploy/frontend.Dockerfile` builds `web/` in a pinned Node image (by digest) as the
+unprivileged `node` user with the verified pnpm (above) and `--frozen-lockfile`, runs the type
+check and the Vite build, refuses a bundle that contains the dev mock or an inline script, and
+serves `dist/` with Caddy as uid 10001.
+
+- `deploy/frontend/Caddyfile`: `/assets/*` (Vite's `name-<hash>.*`) is `immutable`; every other
+  file (`index.html` for all deep links, `theme-init.js`, `favicon.svg`) is `no-cache`.
+- `deploy/proxy/Caddyfile` CSP: `script-src 'self'`, `connect-src 'self'`, Trusted Types,
+  `style-src 'self'` plus `'unsafe-inline'` for style attributes and for style elements (Radix's
+  scroll-lock `<style>`; measured: without it the browser reports a violation when a dialog
+  opens). Reasons in `docs/deployment.md`.
+- Local development: `pnpm dev` with the Vite proxy to an API configured with
+  `PUBLIC_ORIGIN=http://localhost:5173` and `ALLOW_UNSECURE_WEB=true` (warning bar visible), or the
+  full Docker stack over `https://localhost:<port>` with Caddy's internal CA.
+- End to end: `web/scripts/e2e-stack.mjs` drives headless Chrome through a fresh deployment
+  (setup, TOTP enrolment, sign-in, project list and detail, non-member `not_found` over WS,
+  session revocation closing the socket, removed REST endpoints `404`, TLS redirect, no CSP
+  violations) and saves screenshots.

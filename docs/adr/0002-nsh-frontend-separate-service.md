@@ -1,6 +1,7 @@
 # 0002 — Native Shell (Rust/WASM) frontend as a separate service; React fallback
 
-- **Status:** Accepted
+- **Status:** Superseded by [0023](0023-react-frontend-replaces-nsh.md) (2026-12-19). The single
+  origin and the untrusted-client rule carry over into ADR 0023.
 - **Date:** 2026-12-18
 - **Deciders:** Ladislav Soukup (decision), Claude (proposal)
 

@@ -38,3 +38,10 @@ pub struct PasskeyRegisterFinishRequest {
 pub struct RenamePasskeyRequest {
     pub name: String,
 }
+
+/// `me.passkeys.rename` (WebSocket).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenamePasskeyParams {
+    pub id: uuid::Uuid,
+    pub name: String,
+}

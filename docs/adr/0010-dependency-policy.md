@@ -1,6 +1,8 @@
 # 0010 — Dependency policy: 7-day release age, exact pins, committed lockfile
 
-- **Status:** Accepted
+- **Status:** Accepted; the NSH 0.10.1 exception and the NSH runner lockfile parts are superseded
+  by [0023](0023-react-frontend-replaces-nsh.md) (2026-12-19). npm dependencies follow the same
+  rules (pnpm `minimumReleaseAge` 7 days, exact pins, committed `pnpm-lock.yaml`; ADR 0023).
 - **Date:** 2026-12-18
 - **Deciders:** Ladislav Soukup (decision), Claude (proposal)
 

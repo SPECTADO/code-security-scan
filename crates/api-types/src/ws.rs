@@ -1,20 +1,56 @@
-//! WebSocket protocol at `GET /api/v1/ws` (authenticated, full session, same-origin).
+//! WebSocket protocol `css.v1` at `GET /api/v1/ws` (authenticated, full session, same-origin).
+//! Normative description: `docs/api/ws-protocol.md`.
 //!
-//! Text frames carrying JSON, tagged by `type`. Stage 1 only implements `hello`, `ping`/`pong`
-//! and a generic `event` envelope; later stages add topics (scan progress, findings).
+//! Text frames carrying one JSON object each, tagged by `type`. The client sends `request`s
+//! (RPC with a correlation id); the server answers each with exactly one `response` and streams
+//! `event`s for the implicit `user` topic and for the topics the client subscribed to.
 
 use serde::{Deserialize, Serialize};
 
-use crate::Timestamp;
+use crate::{ApiErrorBody, Timestamp};
+
+/// Subprotocol the client must offer (`new WebSocket(url, ["css.v1"])`).
+pub const PROTOCOL: &str = "css.v1";
+/// Path of the upgrade endpoint.
+pub const WS_PATH: &str = "/api/v1/ws";
+
+/// Close codes used by the server (§ 6 of the protocol).
+pub mod close {
+    /// Normal close.
+    pub const NORMAL: u16 = 1000;
+    /// Server shutting down.
+    pub const GOING_AWAY: u16 = 1001;
+    /// Protocol violation (binary frames, repeated invalid messages).
+    pub const POLICY: u16 = 1008;
+    /// Client message larger than the limit.
+    pub const TOO_BIG: u16 = 1009;
+    /// Internal error.
+    pub const INTERNAL: u16 = 1011;
+    /// Server overloaded (event bus closed).
+    pub const TRY_AGAIN_LATER: u16 = 1013;
+    /// The session ended; call `GET /me` before reconnecting.
+    pub const SESSION_ENDED: u16 = 4001;
+    /// Sustained flooding after `too_many_requests` responses.
+    pub const FLOODING: u16 = 4008;
+}
 
 /// Client -> server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    Ping {
-        #[serde(default)]
-        nonce: Option<String>,
-    },
+    Request(Request),
+}
+
+/// One RPC call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    /// Correlation id: 1-64 characters of `[A-Za-z0-9._-]`, unique among in-flight requests.
+    pub id: String,
+    /// A method name from the catalogue (`ws-protocol.md` § 8).
+    pub method: String,
+    /// Method parameters (an object); absent means `{}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
 }
 
 /// Server -> client.
@@ -22,32 +58,137 @@ pub enum ClientMessage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     /// First message after the upgrade.
-    Hello {
-        user_id: uuid::Uuid,
-        #[serde(with = "time::serde::rfc3339")]
-        server_time: Timestamp,
-    },
-    Pong {
-        nonce: Option<String>,
-        #[serde(with = "time::serde::rfc3339")]
-        server_time: Timestamp,
-    },
+    Hello(Hello),
+    /// The answer to one request.
+    Response(Response),
     /// A server event the user is allowed to see.
-    Event(ServerEvent),
-    /// Protocol error; the server may close the socket afterwards.
-    Error {
-        code: crate::ErrorCode,
-        message: String,
-    },
+    Event(Event),
+    /// A frame that cannot be attributed to a request (invalid JSON, missing `type`/`id`,
+    /// binary frame).
+    Error { error: ApiErrorBody },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ServerEvent {
-    /// E.g. `"system"`, later `"project:<id>:scans"`.
-    pub topic: String,
-    /// Event name within the topic, e.g. `"session.revoked"`.
-    pub name: String,
-    pub payload: serde_json::Value,
+pub struct Hello {
+    /// Always [`PROTOCOL`].
+    pub protocol: String,
+    pub user_id: uuid::Uuid,
+    pub session_id: uuid::Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    pub server_time: Timestamp,
+    /// End of the step-up window; `null` when it is closed.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub reauthenticated_until: Option<Timestamp>,
+    /// The client sends `system.ping` this often.
+    pub heartbeat_secs: u64,
+    pub limits: Limits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub max_message_bytes: usize,
+    pub max_in_flight: usize,
+    pub max_subscriptions: usize,
+}
+
+/// `ok: true` carries `result`; `ok: false` carries `error` (the REST `ApiErrorBody`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiErrorBody>,
+}
+
+/// A server event: an invalidation hint carrying ids and changed field names, never secrets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Event name, e.g. `"project.updated"`.
+    pub event: String,
+    /// `user`, `projects`, `project:<uuid>` or `admin`; absent for connection notices
+    /// (`subscription.ended`, `events.lagged`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// The subscription that delivered the event; absent for the implicit `user` topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_id: Option<String>,
+    pub data: serde_json::Value,
     #[serde(with = "time::serde::rfc3339")]
     pub occurred_at: Timestamp,
+}
+
+/// `system.ping` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PingParams {
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
+
+/// `system.ping` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PongResult {
+    pub nonce: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub server_time: Timestamp,
+}
+
+/// `events.subscribe` params. Topics: `projects`, `project:<uuid>`, `admin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeParams {
+    pub topic: String,
+}
+
+/// `events.subscribe` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeResult {
+    pub subscription_id: String,
+    pub topic: String,
+}
+
+/// `events.unsubscribe` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsubscribeParams {
+    pub subscription_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelopes_match_the_protocol_document() {
+        let req: ClientMessage = serde_json::from_str(
+            r#"{"type":"request","id":"r-42","method":"projects.get","params":{"id":"x"}}"#,
+        )
+        .unwrap();
+        let ClientMessage::Request(r) = req;
+        assert_eq!(r.id, "r-42");
+        assert_eq!(r.method, "projects.get");
+
+        let ok = ServerMessage::Response(Response {
+            id: "r-1".into(),
+            ok: true,
+            result: Some(serde_json::json!({"ok":true})),
+            error: None,
+        });
+        assert_eq!(
+            serde_json::to_string(&ok).unwrap(),
+            r#"{"type":"response","id":"r-1","ok":true,"result":{"ok":true}}"#
+        );
+        let err = ServerMessage::Error {
+            error: ApiErrorBody {
+                code: crate::ErrorCode::BadRequest,
+                message: "invalid message".into(),
+                fields: vec![],
+                retry_after_seconds: None,
+                request_id: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&err).unwrap(),
+            r#"{"type":"error","error":{"code":"bad_request","message":"invalid message"}}"#
+        );
+    }
 }

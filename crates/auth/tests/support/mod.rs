@@ -74,6 +74,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         public_origin: ORIGIN.parse().unwrap(),
         cookie_secure: false,
+        allow_unsecure_web: true,
         trust_proxy_headers: false,
         run_migrations: false,
         mfa_required_for_users: opts.mfa_required_for_users,
@@ -94,6 +95,7 @@ pub fn config(opts: &Options) -> ApiConfig {
             ip_max_passkey_starts: opts.ip_max_passkey_starts,
         },
         body_limit_bytes: 1 << 20,
+        ws: Default::default(),
         request_timeout: Duration::from_secs(30),
     }
 }

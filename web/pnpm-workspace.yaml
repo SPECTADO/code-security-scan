@@ -1,0 +1,18 @@
+# pnpm settings for the web UI (ADR 0010, ADR 0023). Setting names verified against the pnpm
+# settings reference for pnpm 12 (https://pnpm.io/settings).
+
+# Refuse any version (direct or transitive) published less than 7 days ago (minutes).
+minimumReleaseAge: 10080
+# Fail instead of silently falling back to a younger version.
+minimumReleaseAgeStrict: true
+
+# `pnpm add` writes exact versions.
+saveExact: true
+
+# Dependency lifecycle scripts never run unless the package is approved here by name.
+# An unreviewed build script fails the install.
+strictDepBuilds: true
+allowBuilds: {}
+
+# Refuse git/tarball dependencies pulled in by transitive packages.
+blockExoticSubdeps: true

@@ -26,7 +26,7 @@ The plan has four stages (details in [`BRIEF.md`](BRIEF.md)).
 
 | stage | scope | status |
 |---|---|---|
-| 1 | Foundation: local accounts with password, TOTP and passkeys; roles and per-project access; projects and GitHub credentials; audit log; encrypted secrets; job queue; Docker Compose deployment; web UI in English and Czech | implemented, verified end to end |
+| 1 | Foundation: local accounts with password, TOTP and passkeys; roles and per-project access; projects and GitHub credentials; audit log; encrypted secrets; job queue; Docker Compose deployment; web UI in English and Czech | backend implemented and verified end to end; the new React web UI has its first screens (setup, sign-in flows, project list, project detail with members and settings) awaiting approval of the look, the remaining screens (users, GitHub credentials, audit log, account) are placeholders |
 | 2 | Scanning: repository mapping, LLM agents, findings, LLM connectors, scan containers | NOT implemented |
 | 3 | Pull request scans and live verification against a stage environment | NOT implemented |
 | 4 | SSO (OIDC) and further integrations | NOT implemented |
@@ -38,9 +38,9 @@ loop that has nothing to do yet.
 
 | service | what it is |
 |---|---|
-| `proxy` | Caddy: one public origin, TLS, security headers; `/api/*` -> `api`, the rest -> `frontend` |
-| `frontend` | static bundle of the admin UI (Rust, Native Shell, WebAssembly) |
-| `api` | REST + WebSocket backend (Rust, axum) |
+| `proxy` | Caddy: one public origin, TLS (also for localhost), security headers; `/api/*` -> `api`, the rest -> `frontend` |
+| `frontend` | static files of the web UI (React, TypeScript, Tailwind; built from `web/`) |
+| `api` | backend (Rust, axum): WebSocket API for the UI, REST only for sign-in/session flows, health and config |
 | `worker` | job queue consumer (Rust); will run scans from stage 2 |
 | `postgres` | PostgreSQL 16: data and job queue |
 | `migrate` | one-shot job that applies database migrations |
@@ -48,17 +48,23 @@ loop that has nothing to do yet.
 
 ## Architecture in brief
 
-Rust backend (axum, sqlx, PostgreSQL also as the job queue), a frontend written in Rust with
-Native Shell (NSH 0.10.1) compiled to WebAssembly, served by its own container, and one reverse
-proxy that exposes a single origin. The frontend is an untrusted client: the API enforces every
-permission. Structure and data flows: [`ARCHITECTURE.md`](ARCHITECTURE.md). Agreed specification:
-[`BRIEF.md`](BRIEF.md). Decisions and their reasons: [`docs/adr/`](docs/adr/). REST contract of
-stage 1: [`docs/api/stage1.md`](docs/api/stage1.md).
+Rust backend (axum, sqlx, PostgreSQL also as the job queue), a single-page web UI (Vite, React,
+TypeScript, Tailwind CSS, shadcn/ui components) served as static files by its own container, and
+one reverse proxy that exposes a single origin over TLS. The UI talks to the backend over one
+WebSocket (`wss://`, protocol `css.v1`: request/response with correlation ids plus streamed
+events); REST is kept only for sign-in and session flows, health and `GET /config`. The UI is an
+untrusted client: the API authorises every WebSocket message and every request. Structure and data
+flows: [`ARCHITECTURE.md`](ARCHITECTURE.md). Agreed specification: [`BRIEF.md`](BRIEF.md).
+Decisions and their reasons: [`docs/adr/`](docs/adr/). Contracts:
+[`docs/api/ws-protocol.md`](docs/api/ws-protocol.md) (WebSocket) and
+[`docs/api/stage1.md`](docs/api/stage1.md) (REST and the DTOs).
 
 ## Quick start
 
 Requirements: Docker with Compose v2.20 or newer (BuildKit is the default builder), and for
-public HTTPS a DNS name pointing at the host with ports 80 and 443 reachable.
+public HTTPS a DNS name pointing at the host with ports 80 and 443 reachable. TLS is required
+everywhere, also locally (Caddy's internal CA for `localhost`); see below for the plain-HTTP
+exception.
 
 ```sh
 # 1. Configuration
@@ -76,7 +82,7 @@ install -d -m 0700 secrets
 # Docker Desktop (macOS/Windows) needs no chown: the private file is readable in the container.
 sudo chown 10001:10001 secrets/master_key && sudo chmod 0400 secrets/master_key
 
-# 3. Build and start (the first build compiles Rust and takes several minutes)
+# 3. Build and start (the first build compiles Rust and the web UI and takes several minutes)
 docker compose up -d --build
 docker compose ps                    # everything "healthy"; "db-roles", "migrate" and "db-grants" exited 0
 
@@ -89,11 +95,23 @@ docker compose exec -T api scanctl setup-token
 
 Open the `PUBLIC_ORIGIN` in a browser and sign in as `admin`. The main admin always needs a
 second factor: at the first login the UI shows a QR code to enrol a TOTP authenticator app and
-then shows one-time recovery codes. Store them safely. Afterwards you can create projects, users
-and project access in the administration.
+then shows one-time recovery codes. Store them safely. Afterwards you can create projects and
+manage project members in the web UI. The administration screens for users, GitHub credentials
+and the audit log are not built in the new UI yet; their operations exist in the WebSocket API
+([`docs/api/ws-protocol.md`](docs/api/ws-protocol.md) § 8).
 
-For a local trial without TLS use `SITE_ADDRESS=:80`, `PUBLIC_ORIGIN=http://localhost:8080`,
-`COOKIE_SECURE=false`, `HTTP_PORT=8080` in `.env`.
+**Local trial with TLS** (recommended; passkeys and password managers behave as in production):
+`SITE_ADDRESS=localhost:8443`, `PUBLIC_ORIGIN=https://localhost:8443`, `HTTPS_PORT=8443`,
+`HTTP_PORT=8080` in `.env` (a port other than 443 must appear in both `SITE_ADDRESS` and
+`HTTPS_PORT`). Caddy issues the certificate from its own internal CA; trust its root once on your
+machine (`docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .` and add it to the
+system keychain or browser), see [`docs/deployment.md`](docs/deployment.md).
+
+**Local trial without TLS** (development only): `ALLOW_UNSECURE_WEB=true`, `SITE_ADDRESS=:80`,
+`PUBLIC_ORIGIN=http://localhost:8080`, `COOKIE_SECURE=false`, `HTTP_PORT=8080`. The API then
+accepts plain `http`/`ws`, logs a warning at startup, and the UI shows a permanent warning bar at
+the top of every page. Without `ALLOW_UNSECURE_WEB=true` the API refuses to start with an `http`
+origin.
 
 More (configuration reference, TLS, backups, key rotation, upgrades): [`docs/deployment.md`](docs/deployment.md).
 
@@ -107,19 +125,25 @@ another proxy or load balancer yet (see the client-IP section in
 - Backend: `cargo build --locked`, `cargo test --locked` (toolchain pinned in
   `rust-toolchain.toml`). Database tests are skipped unless `TEST_DATABASE_URL` points at a
   PostgreSQL 16 database: `TEST_DATABASE_URL=postgres://... cargo test --workspace --locked`.
-- Frontend: `cd frontend && ./scripts/build-web.sh` builds the static bundle (needs `nsh-cli`
-  0.10.1 and a matching `wasm-bindgen-cli` installed into `frontend/.tools`, see
-  [`frontend/README.md`](frontend/README.md)). Frontend unit tests: `cargo test --locked --lib`
-  in `frontend/`. A mock API server for UI work is in `frontend/mock-server/`.
+- Web UI (`web/`, pnpm, Node 22.22 or newer): `pnpm install --frozen-lockfile`, then
+  `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`. `pnpm mock` + `pnpm dev` run the UI
+  against a development mock of the API; `scripts/e2e-stack.mjs` checks a real deployment in
+  headless Chrome. Details: [`web/README.md`](web/README.md) and
+  [`docs/frontend.md`](docs/frontend.md).
+- Deployment tests: `python3 -I deploy/tests/test_deploy.py` (needs Docker).
 - Dependency policy: [`docs/adr/0010-dependency-policy.md`](docs/adr/0010-dependency-policy.md)
-  (versions at least 7 days old, exact pins, committed lockfiles; one documented exception for
-  NSH 0.10.1).
+  (versions at least 7 days old, exact pins, committed lockfiles; for npm enforced by pnpm's
+  `minimumReleaseAge` in `web/pnpm-workspace.yaml`).
 - Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md). Reporting vulnerabilities:
   [`SECURITY.md`](SECURITY.md).
 
 ## Security notes
 
-- The frontend is an untrusted client; every permission is enforced by the API.
+- The web UI is an untrusted client; every permission is enforced by the API, on every WebSocket
+  message (session validity, role, project membership, step-up re-authentication window). A
+  session that ends (logout, revocation, expiry, disabled account, role change) closes its
+  socket.
+- TLS (https/wss) is enforced; `ALLOW_UNSECURE_WEB=true` is a visible, development-only exception.
 - Secrets are encrypted at rest (XChaCha20-Poly1305) with the master key from a file or the
   environment. Losing the master key loses the secrets.
 - None of this has been independently reviewed. See the warning at the top.

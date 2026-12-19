@@ -87,3 +87,18 @@ pub struct UpdateUserRequest {
 pub struct AdminResetPasswordRequest {
     pub new_password: String,
 }
+
+/// `users.update` (WebSocket): the target id plus the unchanged PATCH body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateUserParams {
+    pub id: uuid::Uuid,
+    #[serde(default)]
+    pub patch: UpdateUserRequest,
+}
+
+/// `users.reset_password` (WebSocket).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminResetPasswordParams {
+    pub id: uuid::Uuid,
+    pub new_password: String,
+}

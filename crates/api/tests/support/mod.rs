@@ -1,11 +1,15 @@
-//! Shared fixtures for the HTTP-level integration tests.
+//! Shared fixtures for the API integration tests.
 //!
 //! Every test gets its own freshly migrated database (created next to the one named by
 //! `TEST_DATABASE_URL`, dropped at the end) and its own API server on `127.0.0.1:<random>`,
 //! spawned from the real [`api::router`] with connect info, exactly as `main.rs` serves it.
-//! Requests go over real TCP through a minimal HTTP/1.1 client that keeps the session cookie
-//! like a browser and sends the CSRF headers on writes unless told otherwise. Without
-//! `TEST_DATABASE_URL` the tests return early (as in the other crates).
+//! REST requests go over real TCP through a minimal HTTP/1.1 client that keeps the session cookie
+//! like a browser and sends the CSRF headers on writes unless told otherwise. WebSocket methods
+//! go through [`Client::call`], which keeps one socket per client (opened with the client's
+//! cookie, the same-origin `Origin` and the `css.v1` subprotocol, like the browser) and returns
+//! the response in the same [`Resp`] shape: status `200` with the result as body, or the error
+//! code's HTTP-equivalent status with `{"error": ...}`; a refused handshake returns the HTTP
+//! answer itself. Without `TEST_DATABASE_URL` the tests return early (as in the other crates).
 
 #![allow(dead_code)]
 
@@ -15,8 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use api::github_check::GithubCheckConfig;
 use api::{AppState, router};
-use app_core::config::{ApiConfig, LoginPolicy, SessionPolicy};
+use app_core::config::{ApiConfig, LoginPolicy, SessionPolicy, WsLimits};
 use app_core::crypto::Keyring;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -24,6 +29,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use totp_rs::{Algorithm, Builder, Secret};
 use uuid::Uuid;
 
@@ -49,6 +58,9 @@ pub struct Options {
     pub ip_max_passkey_starts: u32,
     pub ip_max_failures: u32,
     pub max_failures: u32,
+    pub allow_unsecure_web: bool,
+    pub ws: WsLimits,
+    pub idle_timeout: Duration,
 }
 
 impl Default for Options {
@@ -62,6 +74,10 @@ impl Default for Options {
             ip_max_passkey_starts: 100_000,
             ip_max_failures: 100_000,
             max_failures: 100,
+            // The test server speaks plain HTTP; the TLS enforcement has its own tests.
+            allow_unsecure_web: true,
+            ws: WsLimits::default(),
+            idle_timeout: Duration::from_secs(1800),
         }
     }
 }
@@ -87,6 +103,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         public_origin: ORIGIN.parse().unwrap(),
         cookie_secure: false,
+        allow_unsecure_web: opts.allow_unsecure_web,
         trust_proxy_headers: false,
         run_migrations: false,
         mfa_required_for_users: opts.mfa_required_for_users,
@@ -94,7 +111,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         webauthn_rp_name: "Code Security Scan".into(),
         totp_issuer: "Code Security Scan".into(),
         sessions: SessionPolicy {
-            idle_timeout: Duration::from_secs(1800),
+            idle_timeout: opts.idle_timeout,
             absolute_timeout: Duration::from_secs(12 * 3600),
             pending_ttl: Duration::from_secs(600),
         },
@@ -110,6 +127,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         },
         body_limit_bytes: opts.body_limit_bytes,
         request_timeout: opts.request_timeout,
+        ws: opts.ws.clone(),
     }
 }
 
@@ -168,6 +186,9 @@ impl TestApp {
         Client {
             addr: self.addr,
             cookie: None,
+            forwarded_proto: None,
+            ws: None,
+            next_id: 0,
         }
     }
 
@@ -313,16 +334,178 @@ impl Resp {
     }
 }
 
-/// A browser-like client: one cookie jar (the session cookie), same-origin headers.
-#[derive(Debug, Clone)]
+/// A browser-like client: one cookie jar (the session cookie), same-origin headers, and one
+/// WebSocket for [`Client::call`].
 pub struct Client {
     pub addr: SocketAddr,
     pub cookie: Option<String>,
+    /// `X-Forwarded-Proto` to send (as the TLS proxy would), for the TLS enforcement tests.
+    pub forwarded_proto: Option<&'static str>,
+    ws: Option<(Option<String>, Ws)>,
+    next_id: u64,
 }
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("addr", &self.addr)
+            .field("cookie", &self.cookie)
+            .finish()
+    }
+}
+
+/// A clone shares the cookie but opens its own socket.
+impl Clone for Client {
+    fn clone(&self) -> Self {
+        Self {
+            addr: self.addr,
+            cookie: self.cookie.clone(),
+            forwarded_proto: self.forwarded_proto,
+            ws: None,
+            next_id: 0,
+        }
+    }
+}
+
+pub type Ws = WebSocketStream<TcpStream>;
 
 const COOKIE_NAME: &str = "css_session";
 
+/// Opens a WebSocket like the browser does: cookie, `Origin`, subprotocol `css.v1`.
+pub async fn ws_connect(
+    addr: SocketAddr,
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    protocol: Option<&str>,
+    forwarded_proto: Option<&str>,
+) -> Result<Ws, WsError> {
+    let mut req = format!("ws://{addr}/api/v1/ws")
+        .into_client_request()
+        .unwrap();
+    let h = req.headers_mut();
+    if let Some(c) = cookie {
+        h.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("{COOKIE_NAME}={c}")).unwrap(),
+        );
+    }
+    if let Some(o) = origin {
+        h.insert("origin", HeaderValue::from_str(o).unwrap());
+    }
+    if let Some(p) = protocol {
+        h.insert("sec-websocket-protocol", HeaderValue::from_str(p).unwrap());
+    }
+    if let Some(p) = forwarded_proto {
+        h.insert("x-forwarded-proto", HeaderValue::from_str(p).unwrap());
+    }
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    tokio_tungstenite::client_async(req, tcp)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+/// The HTTP answer of a refused handshake as a [`Resp`].
+pub fn handshake_resp(e: WsError) -> Resp {
+    match e {
+        WsError::Http(resp) => Resp {
+            status: resp.status().as_u16(),
+            headers: resp
+                .headers()
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or_default().to_owned()))
+                .collect(),
+            body: resp.body().clone().unwrap_or_default(),
+        },
+        e => panic!("unexpected handshake error: {e}"),
+    }
+}
+
+/// Next JSON text frame; `None` when the socket closed. Panics after 10 s.
+pub async fn ws_next(ws: &mut Ws) -> Option<Value> {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("a WebSocket message within 10 s");
+        match msg {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return None,
+            Some(Ok(Message::Text(t))) => return Some(serde_json::from_str(t.as_str()).unwrap()),
+            Some(Ok(_)) => continue,
+        }
+    }
+}
+
+/// A WebSocket response as a [`Resp`]: `200` + result, or the error's HTTP status + envelope.
+pub fn ws_resp(msg: &Value) -> Resp {
+    if msg["ok"] == true {
+        return Resp {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&msg["result"]).unwrap(),
+        };
+    }
+    let code: api_types::ErrorCode = serde_json::from_value(msg["error"]["code"].clone())
+        .unwrap_or_else(|_| panic!("error response with a known code: {msg}"));
+    Resp {
+        status: code.http_status(),
+        headers: Vec::new(),
+        body: serde_json::to_vec(&json!({ "error": msg["error"] })).unwrap(),
+    }
+}
+
 impl Client {
+    /// Calls a WebSocket method on this client's socket (opened on first use, and again after
+    /// the server closed it or the cookie changed). Events arriving meanwhile are skipped.
+    pub async fn call(&mut self, method: &str, params: Value) -> Resp {
+        for _attempt in 0..2 {
+            if self.ws.as_ref().is_none_or(|(c, _)| *c != self.cookie) {
+                self.ws = None;
+                let mut ws = match ws_connect(
+                    self.addr,
+                    self.cookie.as_deref(),
+                    Some(ORIGIN),
+                    Some("css.v1"),
+                    self.forwarded_proto,
+                )
+                .await
+                {
+                    Ok(ws) => ws,
+                    Err(e) => return handshake_resp(e),
+                };
+                let hello = ws_next(&mut ws).await.expect("hello");
+                assert_eq!(hello["type"], "hello", "{hello}");
+                self.ws = Some((self.cookie.clone(), ws));
+            }
+            self.next_id += 1;
+            let id = format!("t-{}", self.next_id);
+            let frame = json!({"type":"request","id":id,"method":method,"params":params});
+            let (_, ws) = self.ws.as_mut().unwrap();
+            if ws
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                self.ws = None;
+                continue;
+            }
+            loop {
+                let Some(msg) = ws_next(ws).await else {
+                    // Closed by the server (e.g. the session ended): reconnect once.
+                    break;
+                };
+                if msg["type"] == "response" && msg["id"] == id.as_str() {
+                    return ws_resp(&msg);
+                }
+            }
+            self.ws = None;
+        }
+        panic!("{method}: the socket closed twice without a response");
+    }
+
+    /// Drops this client's socket (the next [`Client::call`] opens a new one).
+    pub fn drop_socket(&mut self) {
+        self.ws = None;
+    }
+
     pub async fn get(&mut self, path: &str) -> Resp {
         self.send("GET", path, None, Csrf::Ok).await
     }
@@ -372,6 +555,9 @@ impl Client {
         }
         if client_header {
             headers.push((CLIENT_HEADER.into(), CLIENT_HEADER_VALUE.into()));
+        }
+        if let Some(p) = self.forwarded_proto {
+            headers.push(("X-Forwarded-Proto".into(), p.into()));
         }
         let body = body.map(|b| serde_json::to_vec(&b).unwrap());
         if body.is_some() {
@@ -570,11 +756,11 @@ pub async fn enrol_totp(c: &mut Client) -> (Vec<u8>, Vec<String>) {
     (seed, codes)
 }
 
-/// `POST /users` as `admin`; returns the new user's id.
+/// `users.create` as `admin`; returns the new user's id.
 pub async fn create_user(admin: &mut Client, username: &str, role: &str) -> Uuid {
     let r = admin
-        .post(
-            "/users",
+        .call(
+            "users.create",
             json!({
                 "username": username, "display_name": format!("{username} name"),
                 "email": format!("{username}@example.com"), "role": role, "locale": "en",
@@ -620,11 +806,11 @@ pub async fn login_user_full(app: &TestApp, username: &str, user_id: Uuid) -> Ac
     }
 }
 
-/// `POST /projects` as admin; returns the project id.
+/// `projects.create` as admin; returns the project id.
 pub async fn create_project(admin: &mut Client, name: &str) -> Uuid {
     let r = admin
-        .post(
-            "/projects",
+        .call(
+            "projects.create",
             json!({ "name": name, "repo_url": format!("https://github.com/acme/{}.git", name.to_lowercase()) }),
         )
         .await;
@@ -632,11 +818,12 @@ pub async fn create_project(admin: &mut Client, name: &str) -> Uuid {
     r.json()["id"].as_str().unwrap().parse().unwrap()
 }
 
+/// `projects.members.put` as admin.
 pub async fn set_member(admin: &mut Client, project: Uuid, user: Uuid, level: &str) {
     admin
-        .put(
-            &format!("/projects/{project}/members/{user}"),
-            json!({ "level": level }),
+        .call(
+            "projects.members.put",
+            json!({ "project_id": project, "user_id": user, "level": level }),
         )
         .await
         .expect(200);

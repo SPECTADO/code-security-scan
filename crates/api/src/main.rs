@@ -19,9 +19,17 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         active_key = keyring.active_key_id(),
         origin = %cfg.public_origin,
+        allow_unsecure_web = cfg.allow_unsecure_web,
         github_token_check = github_check.is_some(),
         "configuration loaded"
     );
+
+    if cfg.allow_unsecure_web {
+        tracing::warn!(
+            "ALLOW_UNSECURE_WEB=true: plain HTTP/ws is accepted and TLS is not enforced. \
+             Local development only; never use real credentials."
+        );
+    }
 
     let pool = app_core::db::connect(&db_cfg)
         .await

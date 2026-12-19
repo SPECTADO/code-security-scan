@@ -1,7 +1,8 @@
 //! Regression tests for the stage-1 security review: step-up for voluntary TOTP enrolment,
 //! bootstrap-admin protection on resets, NUL input, client request ids, timeouts and body
 //! limits in the envelope, strict project URLs, HTTP-level throttling headers, health
-//! degradation and the audit-log filters. Run with `TEST_DATABASE_URL=postgres://… cargo test -p
+//! degradation and the audit-log filters. Operations that moved to the WebSocket are driven
+//! through [`Client::call`]. Run with `TEST_DATABASE_URL=postgres://… cargo test -p
 //! api`.
 
 mod support;
@@ -82,7 +83,7 @@ async fn voluntary_totp_enrolment_needs_step_up() {
 /// authz-05: another admin cannot take over the bootstrap admin with reset-password /
 /// reset-mfa; the bootstrap admin can still reset other admins.
 #[tokio::test]
-async fn bootstrap_admin_cannot_be_reset_over_http() {
+async fn bootstrap_admin_cannot_be_reset_over_websocket() {
     let Some(app) = TestApp::start().await else {
         return;
     };
@@ -99,13 +100,13 @@ async fn bootstrap_admin_cannot_be_reset_over_http() {
     assert_eq!(r.json()["status"], "pending_totp_enrolment");
     enrol_totp(&mut a2).await;
 
-    a2.post(
-        &format!("/users/{}/reset-password", root.user_id),
-        json!({"new_password":"attacker known password 1"}),
+    a2.call(
+        "users.reset_password",
+        json!({"id": root.user_id, "new_password":"attacker known password 1"}),
     )
     .await
     .expect_code(409, "bootstrap_admin_protected");
-    a2.post_empty(&format!("/users/{}/reset-mfa", root.user_id))
+    a2.call("users.reset_mfa", json!({"id": root.user_id}))
         .await
         .expect_code(409, "bootstrap_admin_protected");
     // Nothing changed: the bootstrap admin's session and TOTP survive.
@@ -119,13 +120,14 @@ async fn bootstrap_admin_cannot_be_reset_over_http() {
 
     // The other direction is allowed.
     root.client
-        .post_empty(&format!("/users/{admin2_id}/reset-mfa"))
+        .call("users.reset_mfa", json!({"id": admin2_id}))
         .await
         .expect(200);
     app.finish().await;
 }
 
-/// authz-02: U+0000 in any JSON string or query value is a `400 bad_request`, never a `500`.
+/// authz-02: U+0000 in any JSON string (REST body or WebSocket params) is a `400 bad_request`,
+/// never a `500`.
 #[tokio::test]
 async fn nul_characters_are_rejected_with_400() {
     let Some(app) = TestApp::start().await else {
@@ -140,27 +142,29 @@ async fn nul_characters_are_rejected_with_400() {
     .expect_code(400, "bad_request");
     let mut admin = setup_admin(&app).await;
     let c = &mut admin.client;
-    c.post(
-        "/projects",
+    c.call(
+        "projects.create",
         json!({"name":"P","repo_url":"https://github.com/acme/p","description":"x\u{0}y"}),
     )
     .await
     .expect_code(400, "bad_request");
-    c.post(
-        "/users",
+    c.call(
+        "users.create",
         json!({"username":"bob","display_name":"Bob","email":"b\u{0}@x","role":"user",
                "initial_password":INITIAL_PASSWORD}),
     )
     .await
     .expect_code(400, "bad_request");
-    c.get("/projects?q=%00")
+    c.call("projects.list", json!({"q": "\u{0}"}))
         .await
         .expect_code(400, "bad_request");
-    c.get("/users?q=a%00b")
+    c.call("users.list", json!({"q": "a\u{0}b"}))
         .await
         .expect_code(400, "bad_request");
     // Ordinary values still work.
-    c.get("/projects?q=abc").await.expect(200);
+    c.call("projects.list", json!({"q": "abc"}))
+        .await
+        .expect(200);
     app.finish().await;
 }
 
@@ -278,8 +282,8 @@ async fn project_urls_are_strict() {
         "https://stage.example.com\\@evil.test/",
     ] {
         let r = c
-            .post(
-                "/projects",
+            .call(
+                "projects.create",
                 json!({"name":"S","repo_url":"https://github.com/acme/s","stage_url":stage}),
             )
             .await;
@@ -292,14 +296,14 @@ async fn project_urls_are_strict() {
         "https://github.com/acme/..",
     ] {
         let r = c
-            .post("/projects", json!({"name":"R","repo_url":repo}))
+            .call("projects.create", json!({"name":"R","repo_url":repo}))
             .await;
         r.expect_code(400, "validation_failed");
         assert_eq!(r.json()["error"]["fields"][0]["field"], "repo_url");
     }
     let r = c
-        .post(
-            "/projects",
+        .call(
+            "projects.create",
             json!({"name":"Ok","repo_url":"https://github.com/acme/.github",
                    "stage_url":"HTTPS://Stage.Acme.TEST/App"}),
         )
@@ -307,16 +311,16 @@ async fn project_urls_are_strict() {
     r.expect(200);
     assert_eq!(r.json()["stage_url"], "https://stage.acme.test/App");
     let pid = r.json()["id"].as_str().unwrap().to_owned();
-    c.patch(
-        &format!("/projects/{pid}"),
-        json!({"stage_url":"https://stage.acme.test/\r\n"}),
+    c.call(
+        "projects.update",
+        json!({"id": pid, "patch": {"stage_url":"https://stage.acme.test/\r\n"}}),
     )
     .await
     .expect_code(400, "validation_failed");
     let r = c
-        .patch(
-            &format!("/projects/{pid}"),
-            json!({"stage_url":"https://Stage2.acme.test"}),
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"stage_url":"https://Stage2.acme.test"}}),
         )
         .await;
     r.expect(200);
@@ -361,15 +365,19 @@ async fn throttling_over_http() {
     let secs: u64 = r.header("retry-after").unwrap().parse().unwrap();
     assert!(secs > 0 && secs <= 60);
     assert_eq!(r.json()["error"]["retry_after_seconds"], secs);
-    let u = admin.client.get(&format!("/users/{uid}")).await;
+    let u = admin.client.call("users.get", json!({"id": uid})).await;
     assert!(u.json()["locked_until"].is_string(), "{}", u.text());
     admin
         .client
-        .post_empty(&format!("/users/{uid}/unlock"))
+        .call("users.unlock", json!({"id": uid}))
         .await
         .expect(200);
     assert_eq!(
-        admin.client.get(&format!("/users/{uid}")).await.json()["locked_until"],
+        admin
+            .client
+            .call("users.get", json!({"id": uid}))
+            .await
+            .json()["locked_until"],
         Value::Null
     );
 
@@ -394,9 +402,9 @@ async fn throttling_over_http() {
 }
 
 /// quality-tests-missing-behaviours (5): the audit-log filters `actor_id`, `from` and `to`
-/// over HTTP.
+/// over the WebSocket (`audit_log.list`).
 #[tokio::test]
-async fn audit_log_filters_over_http() {
+async fn audit_log_filters_over_websocket() {
     let Some(app) = TestApp::start().await else {
         return;
     };
@@ -404,11 +412,11 @@ async fn audit_log_filters_over_http() {
     let uid = create_user(&mut admin.client, "erin", "user").await;
     let mut erin = login_user_full(&app, "erin", uid).await;
     erin.client
-        .patch("/me", json!({"display_name":"Erin E."}))
+        .call("me.update", json!({"display_name":"Erin E."}))
         .await
         .expect(200);
     let c = &mut admin.client;
-    let r = c.get(&format!("/audit-log?actor_id={uid}")).await;
+    let r = c.call("audit_log.list", json!({"actor_id": uid})).await;
     r.expect(200);
     let items = r.json()["items"].as_array().unwrap().clone();
     assert!(!items.is_empty());
@@ -424,19 +432,14 @@ async fn audit_log_filters_over_http() {
     let past = (time::OffsetDateTime::now_utc() - time::Duration::hours(1))
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap();
-    let enc = |s: &str| s.replace('+', "%2B").replace(':', "%3A");
-    let r = c.get(&format!("/audit-log?from={}", enc(&future))).await;
+    let r = c.call("audit_log.list", json!({"from": future})).await;
     r.expect(200);
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 0);
-    let r = c.get(&format!("/audit-log?to={}", enc(&past))).await;
+    let r = c.call("audit_log.list", json!({"to": past})).await;
     r.expect(200);
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 0);
     let r = c
-        .get(&format!(
-            "/audit-log?from={}&to={}",
-            enc(&past),
-            enc(&future)
-        ))
+        .call("audit_log.list", json!({"from": past, "to": future}))
         .await;
     r.expect(200);
     assert!(!r.json()["items"].as_array().unwrap().is_empty());

@@ -1,19 +1,30 @@
-# Reverse proxy: one public origin, /api/* -> api, everything else -> frontend.
+# Reverse proxy: one public origin, /api/* -> api (REST and the WebSocket at /api/v1/ws),
+# everything else -> frontend (the static React app).
 #
-# SITE_ADDRESS (from .env, see docs/deployment.md):
+# TLS is on by default (ADR 0025). SITE_ADDRESS (from .env, see docs/deployment.md):
 #   scanner.example.com   public host name: Caddy obtains and renews a Let's Encrypt certificate
 #                         automatically, redirects HTTP to HTTPS and HSTS is sent.
-#   :80                   plain HTTP (local development behind COOKIE_SECURE=false, or when a load
-#                         balancer in front terminates TLS). No HSTS is sent in that mode.
+#   localhost:8443        local runs (compose default: localhost:<HTTPS_PORT>): Caddy issues the
+#                         certificate from its own internal CA (root in the caddy_data volume;
+#                         trust it once on the host, see docs/deployment.md) and redirects HTTP
+#                         to HTTPS. A port other than 443 MUST be part of the address and equal
+#                         HTTPS_PORT: compose publishes HTTPS under the same number inside and
+#                         outside the container, and Caddy listens on (and redirects to) the port
+#                         of the site address.
+#   :80                   plain HTTP. Only together with ALLOW_UNSECURE_WEB=true in .env (local
+#                         development; the API refuses requests without X-Forwarded-Proto: https
+#                         otherwise, and the UI shows a permanent warning bar). No HSTS.
 #   scanner.example.com { tls /certs/fullchain.pem /certs/privkey.pem }  -> see docs/deployment.md
 #                         for bringing your own certificate.
 {
 	# The admin endpoint stays inside the container (health check only).
 	admin 127.0.0.1:2019
+	# Caddy cannot (and must not) add its internal root CA to the container's trust store.
+	skip_install_trust
 	{$CADDY_GLOBAL_OPTIONS}
 }
 
-{$SITE_ADDRESS::80} {
+{$SITE_ADDRESS:localhost} {
 	encode zstd gzip
 
 	log {
@@ -23,29 +34,38 @@
 
 	# --- security headers ------------------------------------------------------------------
 	header {
-		# 'wasm-unsafe-eval' is required to compile the NSH WebAssembly bundle; no 'unsafe-eval'
-		# for JavaScript and no inline scripts. Styles: the NSH runtime sets inline style
-		# attributes, hence 'unsafe-inline' for style-src only. connect-src 'self' covers
-		# fetch() and same-origin WebSocket (wss://).
-		Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+		# The React app (web/dist) is plain same-origin files: no inline scripts, no eval, no
+		# WebAssembly. Styles: the stylesheet is a file ('self'); style ATTRIBUTES set by React
+		# and Radix (positions of popovers, avatar colours) need style-src-attr 'unsafe-inline';
+		# Radix dialogs inject a small <style> element (scroll lock), hence 'unsafe-inline' in
+		# style-src-elem. No inline <script> is ever allowed. connect-src 'self' covers fetch()
+		# and the WebSocket of the same origin (wss:// or, with ALLOW_UNSECURE_WEB, ws://) and
+		# nothing else. Trusted Types: the app never assigns HTML strings to the DOM.
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "require-corp"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"
 		-Server
 		-Via
 	}
-	# HSTS only when the connection to the browser really is HTTPS.
-	@https protocol https
-	header @https Strict-Transport-Security "max-age=31536000"
+	# HSTS only when the connection to the browser really is HTTPS, and never for localhost
+	# (browsers would then refuse a later plain-HTTP development run on any localhost port).
+	@hsts {
+		protocol https
+		not host localhost
+	}
+	header @hsts Strict-Transport-Security "max-age=31536000"
 
 	# --- API (REST + WebSocket at /api/v1/ws) ----------------------------------------------
 	# Caddy proxies WebSocket upgrades transparently. The API reads the LAST entry of
-	# X-Forwarded-For (the address Caddy saw). Because no trusted_proxies are configured, Caddy
-	# discards any X-Forwarded-For sent by the client and writes the real peer address, so the
-	# value cannot be spoofed for login throttling.
+	# X-Forwarded-For (the address Caddy saw) and X-Forwarded-Proto (the scheme the browser
+	# used; the API answers 403 tls_required without "https" unless ALLOW_UNSECURE_WEB=true).
+	# Because no trusted_proxies are configured, Caddy discards X-Forwarded-* headers sent by the
+	# client and writes its own, so neither the address nor the scheme can be spoofed.
 	handle /api/* {
 		request_body {
 			max_size 2MB

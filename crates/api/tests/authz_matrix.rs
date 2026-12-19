@@ -1,9 +1,12 @@
-//! Authorisation matrix: every stage-1 endpoint x {anonymous, pending session, reader,
-//! resolver, non-member user, admin}, asserting the HTTP status (and the error code where the
-//! guard decides). Also: every state-changing request without the same-origin `Origin` and the
-//! `x-requested-with` header is rejected, and no response ever contains a secret.
+//! Authorisation matrix: every remaining REST endpoint and every WebSocket method x {anonymous,
+//! pending session, reader, resolver, non-member user, admin}, asserting the status (for WS
+//! methods the HTTP equivalent of the error code, or the HTTP answer of the refused handshake:
+//! anonymous -> `401`, pending -> `403 password_change_required`) and the error code where the
+//! guard decides. Also: every state-changing REST request without the same-origin `Origin` and
+//! the `x-requested-with` header is rejected, every removed REST route answers `404`, and no
+//! response ever contains a secret.
 //!
-//! Admin probes on destructive endpoints use unknown ids (`404` proves the request passed every
+//! Admin probes on destructive methods use unknown ids (`404` proves the request passed every
 //! guard) so the matrix can run in one database; the real effects are covered in
 //! `http_flows.rs`. Run with `TEST_DATABASE_URL=postgres://… cargo test -p api`.
 
@@ -22,27 +25,48 @@ const ACTORS: [&str; 6] = [
     "admin",
 ];
 
+enum Req {
+    Rest {
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    },
+    Ws {
+        method: &'static str,
+        params: Value,
+    },
+}
+
 struct Row {
-    method: &'static str,
-    path: String,
-    body: Option<Value>,
+    req: Req,
     /// Expected status per actor, in [`ACTORS`] order.
     expect: [u16; 6],
-    /// The endpoint sits behind a session guard (anonymous -> `unauthenticated`, the pending
-    /// session -> `password_change_required` when 401/403 is expected).
+    /// Behind a session guard (anonymous -> `unauthenticated`, the pending session ->
+    /// `password_change_required` when 401/403 is expected, members -> `forbidden` on 403).
     guarded: bool,
 }
 
-fn row(
+impl Row {
+    fn label(&self) -> String {
+        match &self.req {
+            Req::Rest { method, path, .. } => format!("{method} {path}"),
+            Req::Ws { method, .. } => format!("ws {method}"),
+        }
+    }
+}
+
+fn rest(
     method: &'static str,
     path: impl Into<String>,
     body: Option<Value>,
     expect: [u16; 6],
 ) -> Row {
     Row {
-        method,
-        path: path.into(),
-        body,
+        req: Req::Rest {
+            method,
+            path: path.into(),
+            body,
+        },
         expect,
         guarded: true,
     }
@@ -56,7 +80,15 @@ fn public(
 ) -> Row {
     Row {
         guarded: false,
-        ..row(method, path, body, expect)
+        ..rest(method, path, body, expect)
+    }
+}
+
+fn ws(method: &'static str, params: Value, expect: [u16; 6]) -> Row {
+    Row {
+        req: Req::Ws { method, params },
+        expect,
+        guarded: true,
     }
 }
 
@@ -70,6 +102,13 @@ fn admin_only(status_for_admin: u16) -> [u16; 6] {
 
 fn full(status: u16) -> [u16; 6] {
     [401, 403, status, status, status, status]
+}
+
+async fn run(client: &mut Client, req: &Req, csrf: Csrf) -> Resp {
+    match req {
+        Req::Rest { method, path, body } => client.send(method, path, body.clone(), csrf).await,
+        Req::Ws { method, params } => client.call(method, params.clone()).await,
+    }
 }
 
 #[tokio::test]
@@ -99,13 +138,18 @@ async fn authorisation_matrix() {
     let token = format!("github_pat_{}", "Mtx0Tok3".repeat(5));
     admin
         .client
-        .post(
-            "/github-credentials",
+        .call(
+            "github_credentials.create",
             json!({"name":"matrix","token":token}),
         )
         .await
         .expect(200);
-    let repo_url = admin.client.get(&format!("/projects/{p}")).await.json()["repo_url"].clone();
+    let repo_url = admin
+        .client
+        .call("projects.get", json!({"id": p}))
+        .await
+        .json()["repo_url"]
+        .clone();
 
     let mut clients: Vec<Client> = vec![
         app.client(),
@@ -121,10 +165,13 @@ async fn authorisation_matrix() {
     let bad_admin = json!({"username":"!bad","display_name":"X","role":"admin","initial_password":INITIAL_PASSWORD});
     let finish = json!({"challenge_id": Uuid::new_v4(), "credential": {}});
     let second_factor = [401, 403, 403, 403, 403, 403];
+    let member_read = [401, 403, 200, 200, 404, 200];
+    let project_admin = [401, 403, 403, 403, 404, 200];
 
     let rows: Vec<Row> = vec![
-        // public
+        // --- REST: public
         public("GET", "/health", None, [200; 6]),
+        public("GET", "/config", None, [200; 6]),
         public("GET", "/setup/status", None, [200; 6]),
         public(
             "POST",
@@ -147,252 +194,237 @@ async fn authorisation_matrix() {
             Some(finish.clone()),
             [401; 6],
         ),
-        // pending-2fa only
-        row(
+        // --- REST: pending-2fa only
+        rest(
             "POST",
             "/auth/login/totp",
             Some(json!({"code":"000000"})),
             second_factor,
         ),
-        row(
+        rest(
             "POST",
             "/auth/login/recovery-code",
             Some(json!({"code":"AAAA-BBBB-CCCC-DDDD"})),
             second_factor,
         ),
-        row("POST", "/auth/login/passkey/start", None, second_factor),
-        row(
+        rest("POST", "/auth/login/passkey/start", None, second_factor),
+        rest(
             "POST",
             "/auth/login/passkey/finish",
             Some(finish.clone()),
             second_factor,
         ),
-        // any session
-        row("GET", "/me", None, [401, 200, 200, 200, 200, 200]),
-        // pwchange (pending password change or full): wrong current password everywhere
-        row(
+        // --- REST: any session (the session bootstrap)
+        rest("GET", "/me", None, [401, 200, 200, 200, 200, 200]),
+        // --- REST: pwchange (pending password change or full): wrong current password
+        rest(
             "POST",
             "/me/password",
             Some(json!({"current_password":"definitely wrong","new_password":PASSWORD})),
             [401; 6],
         ),
-        // enrol (pending TOTP enrolment or full); the admin's TOTP is confirmed
-        row(
+        // --- REST: enrol (pending TOTP enrolment or full); the admin's TOTP is confirmed
+        rest(
             "POST",
             "/me/totp/enrol",
             None,
             [401, 403, 200, 200, 200, 409],
         ),
-        row(
+        rest(
             "POST",
             "/me/totp/verify",
             Some(json!({"code":"000000"})),
             [401, 403, 401, 401, 401, 409],
         ),
-        // user (full)
-        row("PATCH", "/me", Some(json!({"locale":"en"})), full(200)),
-        row("GET", "/me/recovery-codes", None, full(200)),
-        row("GET", "/me/sessions", None, full(200)),
-        row("DELETE", format!("/me/sessions/{r}"), None, full(404)),
-        row("GET", "/me/passkeys", None, full(200)),
-        row(
-            "POST",
-            "/me/passkeys/register/finish",
-            Some(finish.clone()),
-            full(401),
+        // --- WS: user (full)
+        ws("system.ping", json!({"nonce":"n"}), full(200)),
+        ws("me.get", json!({}), full(200)),
+        ws("me.update", json!({"locale":"en"}), full(200)),
+        ws("me.recovery_codes.status", json!({}), full(200)),
+        ws("me.sessions.list", json!({}), full(200)),
+        ws("me.sessions.revoke", json!({"id": r}), full(404)),
+        ws("me.passkeys.list", json!({}), full(200)),
+        ws("me.passkeys.register_finish", finish.clone(), full(401)),
+        ws("events.subscribe", json!({"topic":"projects"}), full(200)),
+        ws("events.subscribe", json!({"topic":"admin"}), ADMIN_ONLY),
+        ws(
+            "events.subscribe",
+            json!({"topic": format!("project:{p}")}),
+            member_read,
         ),
-        row(
+        ws(
+            "events.subscribe",
+            json!({"topic": format!("project:{r}")}),
+            full(404),
+        ),
+        ws(
+            "events.unsubscribe",
+            json!({"subscription_id":"s-999"}),
+            full(404),
+        ),
+        // --- REST: step-up (user)
+        rest(
             "POST",
             "/auth/reauth",
             Some(json!({"method":"password","password":PASSWORD})),
             full(200),
         ),
-        row("POST", "/auth/reauth/passkey/start", None, full(400)),
-        row(
+        rest("POST", "/auth/reauth/passkey/start", None, full(400)),
+        rest(
             "POST",
             "/auth/reauth/passkey/finish",
             Some(finish.clone()),
             full(401),
         ),
-        // user+reauth (everyone re-authenticated just above)
-        row(
-            "POST",
-            "/me/totp/disable",
-            None,
-            [401, 403, 409, 409, 409, 403],
-        ),
-        row(
-            "POST",
-            "/me/recovery-codes/regenerate",
-            None,
+        // --- WS: user+reauth (everyone re-authenticated just above)
+        ws("me.totp.disable", json!({}), [401, 403, 409, 409, 409, 403]),
+        ws(
+            "me.recovery_codes.regenerate",
+            json!({}),
             [401, 403, 409, 409, 409, 200],
         ),
-        row(
-            "POST",
-            "/me/passkeys/register/start",
-            Some(json!({"name":"Key"})),
+        ws(
+            "me.passkeys.register_start",
+            json!({"name":"Key"}),
             full(200),
         ),
-        row(
-            "PATCH",
-            format!("/me/passkeys/{r}"),
-            Some(json!({"name":"Key"})),
+        ws(
+            "me.passkeys.rename",
+            json!({"id": r, "name":"Key"}),
             full(404),
         ),
-        row("DELETE", format!("/me/passkeys/{r}"), None, full(404)),
-        // users (admin)
-        row("GET", "/users", None, ADMIN_ONLY),
-        row("POST", "/users", Some(bad_user), admin_only(400)),
-        row("POST", "/users", Some(bad_admin), admin_only(400)),
-        row("GET", format!("/users/{reader_id}"), None, ADMIN_ONLY),
-        row(
-            "PATCH",
-            format!("/users/{reader_id}"),
-            Some(json!({"role":"user"})),
+        ws("me.passkeys.delete", json!({"id": r}), full(404)),
+        // --- WS: users (admin)
+        ws("users.list", json!({}), ADMIN_ONLY),
+        ws("users.create", bad_user, admin_only(400)),
+        ws("users.create", bad_admin, admin_only(400)),
+        ws("users.get", json!({"id": reader_id}), ADMIN_ONLY),
+        ws(
+            "users.update",
+            json!({"id": reader_id, "patch": {"role":"user"}}),
             ADMIN_ONLY,
         ),
-        row(
-            "PATCH",
-            format!("/users/{r}"),
-            Some(json!({"display_name":"X"})),
+        ws(
+            "users.update",
+            json!({"id": r, "patch": {"display_name":"X"}}),
             admin_only(404),
         ),
-        row(
-            "PATCH",
-            format!("/users/{r}"),
-            Some(json!({"role":"admin"})),
+        ws(
+            "users.update",
+            json!({"id": r, "patch": {"role":"admin"}}),
             admin_only(404),
         ),
-        row("DELETE", format!("/users/{r}"), None, admin_only(404)),
-        row(
-            "POST",
-            format!("/users/{r}/reset-password"),
-            Some(json!({"new_password":PASSWORD})),
+        ws("users.delete", json!({"id": r}), admin_only(404)),
+        ws(
+            "users.reset_password",
+            json!({"id": r, "new_password":PASSWORD}),
             admin_only(404),
         ),
-        row(
-            "POST",
-            format!("/users/{r}/reset-mfa"),
-            None,
-            admin_only(404),
-        ),
-        row("POST", format!("/users/{r}/unlock"), None, admin_only(404)),
-        // audit (admin)
-        row("GET", "/audit-log", None, ADMIN_ONLY),
-        // GitHub credentials (admin)
-        row("GET", "/github-credentials", None, ADMIN_ONLY),
-        row(
-            "POST",
-            "/github-credentials",
-            Some(json!({"name":"x","token":"short"})),
+        ws("users.reset_mfa", json!({"id": r}), admin_only(404)),
+        ws("users.unlock", json!({"id": r}), admin_only(404)),
+        // --- WS: audit (admin)
+        ws("audit_log.list", json!({}), ADMIN_ONLY),
+        // --- WS: GitHub credentials (admin)
+        ws("github_credentials.list", json!({}), ADMIN_ONLY),
+        ws(
+            "github_credentials.create",
+            json!({"name":"x","token":"short"}),
             admin_only(400),
         ),
-        row(
-            "GET",
-            format!("/github-credentials/{r}"),
-            None,
+        ws("github_credentials.get", json!({"id": r}), admin_only(404)),
+        ws(
+            "github_credentials.update",
+            json!({"id": r, "patch": {"name":"x"}}),
             admin_only(404),
         ),
-        row(
-            "PATCH",
-            format!("/github-credentials/{r}"),
-            Some(json!({"name":"x"})),
+        ws(
+            "github_credentials.update",
+            json!({"id": r, "patch": {"token":token}}),
             admin_only(404),
         ),
-        row(
-            "PATCH",
-            format!("/github-credentials/{r}"),
-            Some(json!({"token":token})),
+        ws(
+            "github_credentials.delete",
+            json!({"id": r}),
             admin_only(404),
         ),
-        row(
-            "DELETE",
-            format!("/github-credentials/{r}"),
-            None,
-            admin_only(404),
-        ),
-        // projects: members read, admins write, non-members see nothing
-        row("GET", "/projects", None, full(200)),
-        row(
-            "POST",
-            "/projects",
-            Some(json!({"name":"Q","repo_url":"nope"})),
+        // --- WS: projects: members read, admins write, non-members see nothing
+        ws("projects.list", json!({}), full(200)),
+        ws(
+            "projects.create",
+            json!({"name":"Q","repo_url":"nope"}),
             admin_only(400),
         ),
-        row(
-            "GET",
-            format!("/projects/{p}"),
-            None,
-            [401, 403, 200, 200, 404, 200],
+        ws("projects.get", json!({"id": p}), member_read),
+        ws("projects.get", json!({"id": r}), full(404)),
+        ws(
+            "projects.update",
+            json!({"id": p, "patch": {"repo_url": repo_url}}),
+            project_admin,
         ),
-        row("GET", format!("/projects/{r}"), None, full(404)),
-        row(
-            "PATCH",
-            format!("/projects/{p}"),
-            Some(json!({"repo_url": repo_url})),
-            [401, 403, 403, 403, 404, 200],
+        ws(
+            "projects.update",
+            json!({"id": p, "patch": {"stage_url":"https://stage.example.test"}}),
+            project_admin,
         ),
-        row(
-            "PATCH",
-            format!("/projects/{p}"),
-            Some(json!({"stage_url":"https://stage.example.test"})),
-            [401, 403, 403, 403, 404, 200],
+        ws(
+            "projects.update",
+            json!({"id": p, "patch": {"github_credential_id":null}}),
+            project_admin,
         ),
-        row(
-            "PATCH",
-            format!("/projects/{p}"),
-            Some(json!({"github_credential_id":null})),
-            [401, 403, 403, 403, 404, 200],
-        ),
-        row(
-            "PATCH",
-            format!("/projects/{r}"),
-            Some(json!({"name":"x"})),
+        ws(
+            "projects.update",
+            json!({"id": r, "patch": {"name":"x"}}),
             full(404),
         ),
-        row(
-            "GET",
-            format!("/projects/{p}/members"),
-            None,
-            [401, 403, 200, 200, 404, 200],
+        ws(
+            "projects.members.list",
+            json!({"project_id": p}),
+            member_read,
         ),
-        row(
-            "PUT",
-            format!("/projects/{p}/members/{reader_id}"),
-            Some(json!({"level":"reader"})),
-            [401, 403, 403, 403, 404, 200],
+        ws(
+            "projects.members.put",
+            json!({"project_id": p, "user_id": reader_id, "level":"reader"}),
+            project_admin,
         ),
-        row(
-            "DELETE",
-            format!("/projects/{p}/members/{r}"),
-            None,
+        ws(
+            "projects.members.remove",
+            json!({"project_id": p, "user_id": r}),
             [401, 403, 403, 403, 404, 404],
         ),
-        row(
-            "DELETE",
-            format!("/projects/{d}"),
-            None,
-            [401, 403, 403, 403, 404, 200],
-        ),
+        ws("projects.archive", json!({"id": d}), project_admin),
         // The admin adds the outsider (as the last actor), so in the next row the outsider is a
         // resolver member (403), and that row in turn removes the reader.
-        row(
-            "PUT",
-            format!("/projects/{p}/members/{outsider_id}"),
-            Some(json!({"level":"resolver"})),
-            [401, 403, 403, 403, 404, 200],
+        ws(
+            "projects.members.put",
+            json!({"project_id": p, "user_id": outsider_id, "level":"resolver"}),
+            project_admin,
         ),
-        row(
-            "DELETE",
-            format!("/projects/{p}/members/{reader_id}"),
-            None,
+        ws(
+            "projects.members.remove",
+            json!({"project_id": p, "user_id": reader_id}),
             [401, 403, 403, 403, 403, 200],
         ),
     ];
 
-    // --- CSRF: every write is rejected without both headers (before any guard) -------------
+    // Every catalogue method appears in the matrix.
+    for m in api::ws::methods::all() {
+        assert!(
+            rows.iter()
+                .any(|r| matches!(&r.req, Req::Ws { method, .. } if *method == m.name)),
+            "{} is missing from the matrix",
+            m.name
+        );
+    }
+
+    // --- CSRF: every REST write is rejected without both headers (before any guard) --------
     let mut csrf_checked = 0;
-    for row in rows.iter().filter(|r| r.method != "GET") {
+    for row in &rows {
+        let Req::Rest { method, path, body } = &row.req else {
+            continue;
+        };
+        if *method == "GET" {
+            continue;
+        }
         for (i, client) in clients.iter_mut().enumerate() {
             for csrf in [
                 Csrf::Missing,
@@ -400,15 +432,11 @@ async fn authorisation_matrix() {
                 Csrf::NoOrigin,
                 Csrf::ForeignOrigin,
             ] {
-                let res = client
-                    .send(row.method, &row.path, row.body.clone(), csrf)
-                    .await;
+                let res = client.send(method, path, body.clone(), csrf).await;
                 assert_eq!(
                     (res.status, res.code().as_deref()),
                     (403, Some("csrf_rejected")),
-                    "{} {} as {} with {csrf:?}: {}",
-                    row.method,
-                    row.path,
+                    "{method} {path} as {} with {csrf:?}: {}",
                     ACTORS[i],
                     res.text()
                 );
@@ -434,9 +462,7 @@ async fn authorisation_matrix() {
     let mut failures = Vec::new();
     for row in &rows {
         for (i, client) in clients.iter_mut().enumerate() {
-            let res = client
-                .send(row.method, &row.path, row.body.clone(), Csrf::Ok)
-                .await;
+            let res = run(client, &row.req, Csrf::Ok).await;
             let expected = row.expect[i];
             let code = res.code();
             let mut ok = res.status == expected;
@@ -450,9 +476,8 @@ async fn authorisation_matrix() {
             }
             if !ok {
                 failures.push(format!(
-                    "{} {} as {}: expected {expected}, got {} {}",
-                    row.method,
-                    row.path,
+                    "{} as {}: expected {expected}, got {} {}",
+                    row.label(),
                     ACTORS[i],
                     res.status,
                     res.text()
@@ -462,9 +487,8 @@ async fn authorisation_matrix() {
             for s in secrets {
                 assert!(
                     !body.contains(s),
-                    "{} {} as {} leaked a secret: {body}",
-                    row.method,
-                    row.path,
+                    "{} as {} leaked a secret: {body}",
+                    row.label(),
                     ACTORS[i]
                 );
             }
@@ -478,7 +502,10 @@ async fn authorisation_matrix() {
 
     // Admin-only fields: members never see the GitHub credential reference.
     assert_eq!(
-        clients[2].get(&format!("/projects/{p}")).await.json()["github_credential"],
+        clients[2]
+            .call("projects.get", json!({"id": p}))
+            .await
+            .json()["github_credential"],
         Value::Null
     );
     app.finish().await;
@@ -498,41 +525,106 @@ async fn non_members_cannot_probe_projects() {
     let archived = create_project(&mut admin.client, "Gone").await;
     admin
         .client
-        .delete(&format!("/projects/{archived}"))
+        .call("projects.archive", json!({"id": archived}))
         .await
         .expect(200);
     let unknown = Uuid::new_v4();
     let mut bodies = Vec::new();
     for pid in [live, archived, unknown] {
-        for (m, path, body) in [
-            ("GET", format!("/projects/{pid}"), None),
-            ("GET", format!("/projects/{pid}/members"), None),
+        for (m, params) in [
+            ("projects.get", json!({"id": pid})),
+            ("projects.members.list", json!({"project_id": pid})),
+            ("projects.update", json!({"id": pid, "patch": {"name":"x"}})),
+            ("projects.archive", json!({"id": pid})),
             (
-                "PATCH",
-                format!("/projects/{pid}"),
-                Some(json!({"name":"x"})),
+                "projects.members.put",
+                json!({"project_id": pid, "user_id": uid, "level":"resolver"}),
             ),
-            ("DELETE", format!("/projects/{pid}"), None),
             (
-                "PUT",
-                format!("/projects/{pid}/members/{uid}"),
-                Some(json!({"level":"resolver"})),
+                "projects.members.remove",
+                json!({"project_id": pid, "user_id": uid}),
             ),
-            ("DELETE", format!("/projects/{pid}/members/{uid}"), None),
+            (
+                "events.subscribe",
+                json!({"topic": format!("project:{pid}")}),
+            ),
         ] {
-            let r = user.client.send(m, &path, body, Csrf::Ok).await;
+            let r = user.client.call(m, params).await;
             r.expect_code(404, "not_found");
             let mut j = r.json();
             j["error"]["request_id"] = Value::Null;
             bodies.push(j);
         }
     }
-    assert!(bodies.windows(2).all(|w| w[0] == w[1]));
+    assert!(bodies.windows(2).all(|w| w[0] == w[1]), "{bodies:?}");
     // Archived projects are also invisible to admins.
     admin
         .client
-        .get(&format!("/projects/{archived}"))
+        .call("projects.get", json!({"id": archived}))
         .await
         .expect_code(404, "not_found");
+    app.finish().await;
+}
+
+/// The REST routes replaced by WebSocket methods are gone: `404 not_found` for every actor,
+/// with valid CSRF headers (ADR 0024).
+#[tokio::test]
+async fn removed_rest_routes_answer_404() {
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
+    let admin = setup_admin(&app).await;
+    let id = Uuid::new_v4();
+    let removed: Vec<(&str, String)> = vec![
+        ("PATCH", "/me".into()),
+        ("POST", "/me/totp/disable".into()),
+        ("GET", "/me/recovery-codes".into()),
+        ("POST", "/me/recovery-codes/regenerate".into()),
+        ("GET", "/me/sessions".into()),
+        ("DELETE", format!("/me/sessions/{id}")),
+        ("GET", "/me/passkeys".into()),
+        ("POST", "/me/passkeys/register/start".into()),
+        ("POST", "/me/passkeys/register/finish".into()),
+        ("PATCH", format!("/me/passkeys/{id}")),
+        ("DELETE", format!("/me/passkeys/{id}")),
+        ("GET", "/users".into()),
+        ("POST", "/users".into()),
+        ("GET", format!("/users/{id}")),
+        ("PATCH", format!("/users/{id}")),
+        ("DELETE", format!("/users/{id}")),
+        ("POST", format!("/users/{id}/reset-password")),
+        ("POST", format!("/users/{id}/reset-mfa")),
+        ("POST", format!("/users/{id}/unlock")),
+        ("GET", "/projects".into()),
+        ("POST", "/projects".into()),
+        ("GET", format!("/projects/{id}")),
+        ("PATCH", format!("/projects/{id}")),
+        ("DELETE", format!("/projects/{id}")),
+        ("GET", format!("/projects/{id}/members")),
+        ("PUT", format!("/projects/{id}/members/{id}")),
+        ("DELETE", format!("/projects/{id}/members/{id}")),
+        ("GET", "/github-credentials".into()),
+        ("POST", "/github-credentials".into()),
+        ("GET", format!("/github-credentials/{id}")),
+        ("PATCH", format!("/github-credentials/{id}")),
+        ("DELETE", format!("/github-credentials/{id}")),
+        ("GET", "/audit-log".into()),
+        // Kept paths answer 404 for other methods too.
+        ("DELETE", "/me".into()),
+        ("GET", "/auth/login".into()),
+        ("POST", "/ws".into()),
+    ];
+    for mut client in [app.client(), admin.client.clone()] {
+        for (method, path) in &removed {
+            let body = (*method != "GET" && *method != "DELETE").then(|| json!({}));
+            let r = client.send(method, path, body, Csrf::Ok).await;
+            assert_eq!(
+                (r.status, r.code().as_deref()),
+                (404, Some("not_found")),
+                "{method} {path}: {}",
+                r.text()
+            );
+        }
+    }
     app.finish().await;
 }

@@ -91,3 +91,11 @@ pub struct UpdateProjectRequest {
     )]
     pub github_credential_id: Option<Option<uuid::Uuid>>,
 }
+
+/// `projects.update` (WebSocket): the project id plus the unchanged PATCH body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProjectParams {
+    pub id: uuid::Uuid,
+    #[serde(default)]
+    pub patch: UpdateProjectRequest,
+}

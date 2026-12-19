@@ -1,5 +1,6 @@
-# Static file server for the NSH web bundle. Listens on plain HTTP inside the compose network;
-# TLS and security headers are the job of the reverse proxy in front (deploy/proxy/Caddyfile).
+# Static file server for the React web UI (web/dist). Listens on plain HTTP inside the internal
+# compose network; TLS and the security headers (CSP, ...) are the job of the reverse proxy in
+# front (deploy/proxy/Caddyfile).
 {
 	admin off
 	auto_https off
@@ -14,26 +15,27 @@
 		format json
 	}
 
-	# Deep links: the app owns its routes (/login, /projects/:id, ...). Any path without a file
-	# extension is answered with index.html; real files (js, wasm, ...) are served as they are.
+	# Deep links: the app owns its routes (/sign-in, /projects/:id, ...). Any path without a file
+	# extension is answered with index.html; real files (js, css, woff2, ...) are served as they are.
 	@route {
 		not path_regexp \.[A-Za-z0-9]+$
 		not path /healthz
 	}
-	# Hashed assets can be cached for a long time, the entry document never.
-	@assets path_regexp hashed ^/.+\.[0-9a-fA-F]{6,}\.(js|wasm|css|bin)$
-	@entry path /index.html
+	# Vite writes every build output with a content hash into /assets/ (name-<hash>.js|css|woff2):
+	# those can be cached for a long time. Everything else (index.html, theme-init.js, favicon.svg)
+	# is revalidated on every load, so an upgrade never leaves a stale entry document pointing to
+	# hashed files that no longer exist.
+	@assets path /assets/*
+	@other not path /assets/*
 
 	# A `route` block runs its directives in the order written. Without it Caddy's fixed order
-	# puts `header` before `rewrite`, so @entry would be matched against the ORIGINAL path and
-	# /, /login or /projects/42 would get index.html without "no-cache" (a stale entry document
-	# then points to hashed files that no longer exist after an upgrade).
+	# puts `header` before `rewrite`, and matchers would see the ORIGINAL path.
 	route {
 		# Liveness endpoint for the container health check.
 		respond /healthz 200
 		rewrite @route /index.html
 		header @assets Cache-Control "public, max-age=31536000, immutable"
-		header @entry Cache-Control "no-cache"
+		header @other Cache-Control "no-cache"
 		file_server {
 			precompressed br gzip
 		}

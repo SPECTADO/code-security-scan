@@ -1,4 +1,6 @@
 # Code Security Scan, stage 1 deployment. See docs/deployment.md.
+# TLS (https/wss) is on by default, also for localhost (Caddy's internal CA); plain HTTP only with
+# ALLOW_UNSECURE_WEB=true in .env (ADR 0025).
 #
 #   cp .env.example .env && chmod 0600 .env   # then edit it (PUBLIC_ORIGIN, SITE_ADDRESS, passwords)
 #   install -d -m 0700 secrets && (umask 077 && openssl rand -base64 32 > secrets/master_key)
@@ -7,7 +9,7 @@
 # (README.md and docs/deployment.md explain the key permissions, also for Docker Desktop.)
 #
 # Networks (internal ones have no route to the outside world):
-#   web    internal  proxy <-> frontend
+#   web    internal  proxy <-> frontend (static React app, web/)
 #   app    internal  proxy <-> api
 #   db     internal  postgres, db-roles/db-grants, migrate, api, worker   (never published)
 #   public           proxy only (published ports, ACME)
@@ -49,12 +51,16 @@ services:
     user: "10001:10001"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 80
+    # HTTPS is published under the same port number inside and outside the container: Caddy
+    # listens on the port of SITE_ADDRESS and its HTTP -> HTTPS redirect names that port.
     ports:
       - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
-      - "${HTTPS_PORT:-443}:443/udp"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}/udp"
     environment:
-      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      # TLS by default (ADR 0025): "localhost:<HTTPS_PORT>" uses Caddy's internal CA. ":80" (plain
+      # HTTP) only together with ALLOW_UNSECURE_WEB=true in .env.
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost:${HTTPS_PORT:-443}}
       CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
     volumes:
       - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -110,7 +116,7 @@ services:
       MASTER_KEY_FILE: /run/secrets/master_key
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
       API_BIND_ADDR: 0.0.0.0:8080
-      TRUST_PROXY_HEADERS: "true"   # the bundled proxy always sets X-Forwarded-For
+      TRUST_PROXY_HEADERS: "true"   # the bundled proxy always sets X-Forwarded-For/-Proto
       RUN_MIGRATIONS: "false"       # the one-shot "migrate" service owns schema changes
     secrets: [master_key]
     networks: [app, db]

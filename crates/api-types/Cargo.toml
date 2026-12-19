@@ -1,6 +1,6 @@
 [package]
 name = "api-types"
-description = "Shared REST/WebSocket DTOs and error codes. serde-only; compiles to wasm32 for the frontend."
+description = "Shared REST/WebSocket DTOs and error codes. serde-only."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

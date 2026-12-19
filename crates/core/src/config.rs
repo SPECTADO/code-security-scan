@@ -99,6 +99,99 @@ pub struct SessionPolicy {
     pub pending_ttl: Duration,
 }
 
+/// Per-socket WebSocket limits (`docs/api/ws-protocol.md` § 6).
+#[derive(Debug, Clone)]
+pub struct WsLimits {
+    /// `WS_MAX_MESSAGE_BYTES` (default 64 KiB): larger client messages close the socket (1009).
+    pub max_message_bytes: usize,
+    /// `WS_MAX_SOCKETS_PER_USER` (default 10): further upgrades answer `429`.
+    pub max_sockets_per_user: usize,
+    /// `WS_MAX_IN_FLIGHT` (default 16): concurrent requests per socket.
+    pub max_in_flight: usize,
+    /// `WS_RATE_PER_SEC` (default 20) and `WS_RATE_BURST` (default 40): request token bucket.
+    pub rate_per_sec: u32,
+    pub rate_burst: u32,
+    /// `WS_MAX_SUBSCRIPTIONS` (default 64).
+    pub max_subscriptions: usize,
+}
+
+impl Default for WsLimits {
+    fn default() -> Self {
+        Self {
+            max_message_bytes: 64 * 1024,
+            max_sockets_per_user: 10,
+            max_in_flight: 16,
+            rate_per_sec: 20,
+            rate_burst: 40,
+            max_subscriptions: 64,
+        }
+    }
+}
+
+impl WsLimits {
+    fn from_env() -> AppResult<Self> {
+        let d = Self::default();
+        let l = Self {
+            max_message_bytes: parse_or("WS_MAX_MESSAGE_BYTES", d.max_message_bytes)?,
+            max_sockets_per_user: parse_or("WS_MAX_SOCKETS_PER_USER", d.max_sockets_per_user)?,
+            max_in_flight: parse_or("WS_MAX_IN_FLIGHT", d.max_in_flight)?,
+            rate_per_sec: parse_or("WS_RATE_PER_SEC", d.rate_per_sec)?,
+            rate_burst: parse_or("WS_RATE_BURST", d.rate_burst)?,
+            max_subscriptions: parse_or("WS_MAX_SUBSCRIPTIONS", d.max_subscriptions)?,
+        };
+        if l.max_message_bytes < 1024
+            || l.max_sockets_per_user == 0
+            || l.max_in_flight == 0
+            || l.rate_per_sec == 0
+            || l.rate_burst == 0
+        {
+            return Err(AppError::Config(
+                "WS_* limits must be positive (WS_MAX_MESSAGE_BYTES at least 1024)".into(),
+            ));
+        }
+        Ok(l)
+    }
+}
+
+/// Transport rules of ADR 0025. With `allow_unsecure_web = false` (the default) the API only
+/// runs behind a TLS-terminating proxy: `PUBLIC_ORIGIN` must be `https` (no localhost exception),
+/// `COOKIE_SECURE` and `TRUST_PROXY_HEADERS` must be on. With `true` (local development only)
+/// plain HTTP is accepted; secure cookies over `http` are still refused except on `localhost`.
+pub fn validate_transport(
+    allow_unsecure_web: bool,
+    public_origin: &Url,
+    cookie_secure: bool,
+    trust_proxy_headers: bool,
+) -> AppResult<()> {
+    let https = public_origin.scheme() == "https";
+    if !allow_unsecure_web {
+        if !https {
+            return Err(AppError::Config(
+                "PUBLIC_ORIGIN must be https unless ALLOW_UNSECURE_WEB=true".into(),
+            ));
+        }
+        if !cookie_secure {
+            return Err(AppError::Config(
+                "COOKIE_SECURE=false requires ALLOW_UNSECURE_WEB=true".into(),
+            ));
+        }
+        if !trust_proxy_headers {
+            return Err(AppError::Config(
+                "TRUST_PROXY_HEADERS=false requires ALLOW_UNSECURE_WEB=true (the API needs \
+                 X-Forwarded-Proto from the TLS proxy)"
+                    .into(),
+            ));
+        }
+        return Ok(());
+    }
+    if cookie_secure && !https && public_origin.host_str() != Some("localhost") {
+        return Err(AppError::Config(
+            "COOKIE_SECURE=true requires an https PUBLIC_ORIGIN (or localhost)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// API service configuration.
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
@@ -109,6 +202,10 @@ pub struct ApiConfig {
     pub public_origin: Url,
     /// `COOKIE_SECURE` (default true). Only set false for local HTTP development.
     pub cookie_secure: bool,
+    /// `ALLOW_UNSECURE_WEB` (default false): accept plain HTTP/ws (local development only; the
+    /// UI shows a permanent warning). When false, every request except `/health` and `/config`
+    /// must carry `X-Forwarded-Proto: https` from the proxy (ADR 0025).
+    pub allow_unsecure_web: bool,
     /// `TRUST_PROXY_HEADERS` (default true): take the client IP from `X-Forwarded-For` as set
     /// by the bundled reverse proxy. Set false when the API is reachable directly.
     pub trust_proxy_headers: bool,
@@ -128,6 +225,8 @@ pub struct ApiConfig {
     pub body_limit_bytes: usize,
     /// `REQUEST_TIMEOUT_SECS` (default 30).
     pub request_timeout: Duration,
+    /// `WS_*` limits.
+    pub ws: WsLimits,
 }
 
 impl ApiConfig {
@@ -145,17 +244,21 @@ impl ApiConfig {
             .ok_or_else(|| AppError::Config("PUBLIC_ORIGIN must have a host".into()))?
             .to_owned();
         let cookie_secure = bool_or("COOKIE_SECURE", true)?;
-        if cookie_secure && public_origin.scheme() != "https" && host != "localhost" {
-            return Err(AppError::Config(
-                "COOKIE_SECURE=true requires an https PUBLIC_ORIGIN (or localhost)".into(),
-            ));
-        }
+        let allow_unsecure_web = bool_or("ALLOW_UNSECURE_WEB", false)?;
+        let trust_proxy_headers = bool_or("TRUST_PROXY_HEADERS", true)?;
+        validate_transport(
+            allow_unsecure_web,
+            &public_origin,
+            cookie_secure,
+            trust_proxy_headers,
+        )?;
         Ok(Self {
             bind_addr: parse_or("API_BIND_ADDR", SocketAddr::from(([0, 0, 0, 0], 8080)))?,
             webauthn_rp_id: var("WEBAUTHN_RP_ID").unwrap_or(host),
             public_origin,
             cookie_secure,
-            trust_proxy_headers: bool_or("TRUST_PROXY_HEADERS", true)?,
+            allow_unsecure_web,
+            trust_proxy_headers,
             run_migrations: bool_or("RUN_MIGRATIONS", true)?,
             mfa_required_for_users: bool_or("MFA_REQUIRED_FOR_USERS", false)?,
             webauthn_rp_name: var("WEBAUTHN_RP_NAME")
@@ -176,6 +279,7 @@ impl ApiConfig {
             },
             body_limit_bytes: parse_or("REQUEST_BODY_LIMIT_BYTES", 1024 * 1024)?,
             request_timeout: secs_or("REQUEST_TIMEOUT_SECS", 30)?,
+            ws: WsLimits::from_env()?,
         })
     }
 
@@ -267,6 +371,25 @@ mod tests {
             poll_interval: Duration::from_millis(poll_ms),
             lease: Duration::from_secs(lease_secs),
         }
+    }
+
+    #[test]
+    fn transport_requires_tls_unless_allow_unsecure_web() {
+        let https: Url = "https://scanner.example.com".parse().unwrap();
+        let local_http: Url = "http://localhost:8080".parse().unwrap();
+        let lan_http: Url = "http://scanner.lan".parse().unwrap();
+        // ALLOW_UNSECURE_WEB=false: https + secure cookies + proxy headers, nothing else.
+        assert!(validate_transport(false, &https, true, true).is_ok());
+        assert!(validate_transport(false, &local_http, true, true).is_err());
+        assert!(validate_transport(false, &local_http, false, true).is_err());
+        assert!(validate_transport(false, &https, false, true).is_err());
+        assert!(validate_transport(false, &https, true, false).is_err());
+        // ALLOW_UNSECURE_WEB=true: plain HTTP allowed; secure cookies over http only on localhost.
+        assert!(validate_transport(true, &local_http, false, false).is_ok());
+        assert!(validate_transport(true, &lan_http, false, true).is_ok());
+        assert!(validate_transport(true, &local_http, true, true).is_ok());
+        assert!(validate_transport(true, &lan_http, true, true).is_err());
+        assert!(validate_transport(true, &https, true, true).is_ok());
     }
 
     #[test]

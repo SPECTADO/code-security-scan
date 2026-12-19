@@ -2,25 +2,32 @@
 
 Self-hosted LLM code security scanner (see `BRIEF.md` for goals and the build order). This file
 describes the structure as built; decisions and their reasons are in `docs/adr/`. Current state:
-**stage 1 is implemented** and was verified end to end (HTTP flows and a browser run against the
-Docker Compose deployment): accounts, sessions, TOTP, passkeys, roles, projects, GitHub credentials,
-audit log, encrypted secrets, job queue, web UI. Scans, findings and LLM connectors (stage 2 and
-later) do not exist yet; the worker only runs the job loop.
+**stage 1 backend is implemented** and verified end to end (API tests against PostgreSQL and a
+headless-browser run against the Docker Compose deployment, in TLS and in `ALLOW_UNSECURE_WEB`
+mode): accounts, sessions, TOTP, passkeys, roles, projects, GitHub credentials, audit log,
+encrypted secrets, job queue. The web UI is a React app in `web/` (ADR 0023) with its first
+screens (setup, sign-in flows, project list, project detail); the administration screens are
+placeholders until the look is approved. The browser talks to the API over one WebSocket
+(ADR 0024, `docs/api/ws-protocol.md`); REST is left only for session flows, health and config.
+TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). Scans, findings and LLM connectors
+(stage 2 and later) do not exist yet; the worker only runs the job loop.
 
 ## Components
 
 ```
                  browser (single origin, e.g. https://scanner.example.com)
-                                   │ HTTPS
+                                   │ HTTPS + WSS (plain HTTP/WS only with ALLOW_UNSECURE_WEB)
                           ┌────────▼────────┐
-                          │  reverse proxy  │  TLS, X-Forwarded-For, request size limits
+                          │  reverse proxy  │  TLS (ACME or internal CA), CSP and security headers,
+                          │  (Caddy)        │  X-Forwarded-For/-Proto, request size limits
                           └───┬─────────┬───┘
                    /api/*     │         │   everything else
                  ┌────────────▼──┐   ┌──▼──────────────┐
-                 │  api (axum)   │   │ frontend (NSH   │  static WASM bundle;
-                 │  REST + WS    │   │ Rust/WASM, or   │  untrusted client
-                 └──────┬────────┘   │ React fallback) │
-                        │            └─────────────────┘
+                 │  api (axum)   │   │ frontend        │  static React app (web/dist)
+                 │  WS /api/v1/ws│   │ (Caddy files)   │  served as files; untrusted client
+                 │  + REST: auth,│   └─────────────────┘
+                 │  health,config│
+                 └──────┬────────┘
                         │ SQL (sqlx)
                  ┌──────▼────────┐        ┌──────────────────┐
                  │  PostgreSQL   │◄───────┤ worker           │  job queue consumer
@@ -34,13 +41,13 @@ later) do not exist yet; the worker only runs the job loop.
 
 | component | binary / crate | responsibility |
 |---|---|---|
-| API | `api` (`crates/api`) | library (`lib.rs`: router, guards, handlers, state; also used by the integration tests in `crates/api/tests/`) plus a thin binary (`main.rs`: config, serve). `/api/v1` REST + `/api/v1/ws`; authentication guards, CSRF, RBAC, validation, audit; optional GitHub token live check (`github_check.rs`) |
+| API | `api` (`crates/api`) | library (`lib.rs`: router, state; also used by the integration tests in `crates/api/tests/`) plus a thin binary (`main.rs`: config, serve). `ops/`: one transport-neutral function per operation with its own guards (session state, role, step-up, `rbac::require_project`), validation and audit. `ws/`: the `css.v1` WebSocket (`connection.rs`: handshake, per-message authorisation, limits, subscriptions, session end; `methods.rs`: the method table that dispatches to `ops/`). `routes/`: the remaining REST (health, config, setup, login/re-auth flows, logout, `GET /me`, password change, TOTP enrolment). Middleware: TLS guard, CSRF, request id, timeouts, body limit. Optional GitHub token live check (`github_check.rs`) |
 | Worker | `worker` (`crates/worker`) | claims jobs from `jobs`, runs handlers with leases/heartbeats; stage 2: scans |
 | CLI | `scanctl` (`crates/cli`) | migrations, bootstrap admin, setup token, MFA reset, unlock, session revocation, re-encryption |
-| Shared DTOs | `crates/api-types` | wire types + error codes, serde only, compiles to wasm32 (used by the frontend) |
+| Shared DTOs | `crates/api-types` | wire types, WebSocket envelopes (`ws.rs`) + error codes, serde only; the web UI mirrors them in `web/src/api/types.ts` |
 | Core | `crates/core` (`app-core`) | config, DB pool + migrations, keyring/AEAD, secrets, audit, error model, job queue, repositories |
 | Auth | `crates/auth` | passwords, TOTP, recovery codes, passkeys, sessions, throttling, OIDC trait, `AuthService` |
-| Frontend | `frontend/` | separate service (NSH 0.10.1, Rust/WASM; ADR 0002, ADR 0013). Own URL routing; a `wasm32`-only `web` module wraps browser APIs NSH lacks (WebSocket, WebAuthn) with `web-sys`/`wasm-bindgen`, pinned to `wasm-bindgen =0.2.129` because `nsh-gpu` requires it |
+| Web UI | `web/` | Vite + React + TypeScript (strict) + Tailwind CSS, shadcn/ui components copied into `src/components/ui` (ADR 0023, `docs/frontend.md`). Built into static files by `deploy/frontend.Dockerfile` and served by its own Caddy container. One WebSocket client per tab (`src/api/ws/client.ts`: ids, timeouts, heartbeat, backoff, close codes, re-auth retry), a small REST client for the session flows, React Router, TanStack Query, own typed i18n (en, cs) |
 
 Dependency direction: `api-types` <- `app-core` <- `auth` <- `api`, `cli`; `worker` -> `app-core`.
 `api-types` depends on nothing internal.
@@ -69,13 +76,22 @@ Stage 2+ adds scans, findings, LLM connectors and agent configuration.
 
 ## Data flows
 
-**Request through the API.** proxy -> `SetRequestId` -> trace -> timeout -> security headers ->
-body limit -> `csrf_guard` (Origin + `x-requested-with` on writes) -> extractor guards
-(`AnySession`/`FullSession`/`AdminSession`/…: cookie -> `sessions` lookup -> user re-read;
-`RecentAuthSession`/`RecentAuthAdminSession` or `Authenticated::require_recent_auth` add the
-10-minute step-up check for sensitive actions, ADR 0012) ->
-handler -> validation (`validate.rs`) -> RBAC (`rbac::require_project`) -> repository + audit in
-one transaction -> DTO (`dto.rs`) -> JSON. Errors become the envelope in `error.rs`.
+**REST request through the API.** proxy (sets `X-Forwarded-Proto`, `X-Forwarded-For`,
+`X-Request-Id`) -> request id -> trace -> security headers -> `tls_guard` (`403 tls_required`
+without `X-Forwarded-Proto: https`, except `/health` and `/config`, unless `ALLOW_UNSECURE_WEB`)
+-> timeout -> body limit -> `csrf_guard` (Origin + `x-requested-with` on writes;
+Origin on the WebSocket upgrade) -> extractor guards (`AnySession`/`FullSession`: cookie ->
+`sessions` lookup -> user re-read) -> handler -> repository + audit in one transaction -> JSON.
+Unknown paths and methods answer `404`. Errors become the envelope in `error.rs`.
+
+**WebSocket message through the API.** `GET /api/v1/ws` (cookie, `Origin`, subprotocol `css.v1`,
+full session, per-user socket limit) -> `hello` -> for every `request` frame: size and rate
+limits -> session re-validated by id (refreshes `last_seen_at`, re-reads user and role) ->
+`ws::methods::dispatch` -> the operation in `ops/` with the same guards as before (role,
+`require_recent_auth` for the 10-minute step-up window, ADR 0012; `rbac::require_project`, which
+answers `not_found` to non-members) -> repository + audit (fresh request id per message; IP and
+user agent from the upgrade) -> `response` frame with the same id. Details:
+`docs/api/ws-protocol.md`.
 
 **Login.** First factor (`POST /auth/login` password, or passwordless `/auth/passkey/start|finish`)
 -> throttle checks -> verify -> session in a pending state or `full` -> pending steps in fixed
@@ -98,15 +114,24 @@ server-side (`secrets::read`). Rotation: `scanctl reencrypt-secrets`. See ADR 00
 (`FOR UPDATE SKIP LOCKED`, sets lease) -> handler with heartbeats -> `complete` or `fail`
 (exponential backoff, `max_attempts`) -> `requeue_expired` reclaims crashed jobs.
 
-**Realtime.** `/api/v1/ws` authenticates via the cookie and `Origin`, then forwards in-process
-`BroadcastEvent`s whose `Audience` matches the user; re-checks the session (by its id, so a cookie rotation does not drop the socket) every 60 s (`ws_revalidate`) and closes the socket when it is gone, expired or the user is disabled.
-Stage 2 will feed events from Postgres `LISTEN/NOTIFY` so worker events reach all API replicas.
+**Realtime.** The same socket streams `event` frames: in-process `BroadcastEvent`s whose
+`Audience` matches the user (implicit `user` topic) or a subscribed project topic, authorised again
+for every event at delivery time. The session is re-checked by its id (so a cookie rotation does
+not drop the socket) on every request, every 60 s and immediately on the user's own access events;
+logout, revocation, expiry, idle timeout, a disabled account or a role change send
+`session.ended` and close the socket with `4001`. Stage 2 will feed events from Postgres
+`LISTEN/NOTIFY` so worker events reach all API replicas.
 
 ## Trust boundaries
 
-1. **Browser -> proxy -> API.** The frontend is untrusted. All authorisation, validation and
-   state transitions are enforced in the API. Session cookie is `HttpOnly; Secure;
-   SameSite=Strict`; writes need same-origin `Origin` and the custom header.
+1. **Browser -> proxy -> API.** The web UI is untrusted. All authorisation, validation and
+   state transitions are enforced in the API, per REST request and per WebSocket message.
+   Transport is TLS only (ADR 0025): the API refuses to start with an `http` origin and refuses
+   requests the proxy did not receive over HTTPS, unless `ALLOW_UNSECURE_WEB=true` (development;
+   permanent warning bar in the UI). Session cookie is `__Host-css_session`, `HttpOnly; Secure;
+   SameSite=Strict`; REST writes need same-origin `Origin` and the custom header; the WebSocket
+   upgrade needs the same-origin `Origin`. The proxy sets a strict CSP (`script-src 'self'`,
+   `connect-src 'self'`, Trusted Types).
 2. **API/worker -> PostgreSQL.** The database holds no plaintext secrets and no session tokens
    (hashes only). No service connects as a superuser (ADR 0017): `migrate` as the schema owner,
    API/CLI as `scanner_app` (DML only; `audit_log` is `INSERT, SELECT`, so it is append-only by
@@ -129,23 +154,26 @@ Stage 2 will feed events from Postgres `LISTEN/NOTIFY` so worker events reach al
 ├── ARCHITECTURE.md          this file
 ├── README.md / LICENSE / NOTICE / SECURITY.md
 ├── Cargo.toml / Cargo.lock  workspace, exact pins (ADR 0010)
-├── rust-toolchain.toml      pinned toolchain + wasm32 target
+├── rust-toolchain.toml      pinned toolchain
 ├── .env.example             every configuration variable
 ├── migrations/              SQL migrations (embedded via sqlx::migrate!)
 ├── docs/
-│   ├── api/stage1.md        REST/WS contract for stage 1
+│   ├── api/stage1.md        REST contract and DTOs of stage 1 (removed endpoints point to WS methods)
+│   ├── api/ws-protocol.md   the css.v1 WebSocket protocol and method table
 │   ├── deployment.md        Docker Compose deployment
+│   ├── frontend.md          structure of the web UI
 │   └── adr/                 architecture decision records
+├── deploy/                  Dockerfiles, Caddyfiles (proxy, frontend), db-roles.sh, tests/test_deploy.py
 ├── crates/
-│   ├── api-types/           DTOs + error codes (wasm-compatible)
+│   ├── api-types/           DTOs, WebSocket envelopes, error codes
 │   ├── core/                app-core: config, db, crypto, secrets, audit, jobs, repo/
 │   │   └── tests/db.rs      integration tests (TEST_DATABASE_URL)
 │   ├── auth/                password, totp, recovery, passkey, session, throttle, oidc, service
 │   │   └── tests/           session store integration test
-│   ├── api/                 lib, main, state, error, extract, middleware, rbac, validate, dto, github_check, routes/, tests/
+│   ├── api/                 lib, main, state, error, extract, middleware, rbac, validate, dto, github_check, ops/, ws/, routes/, tests/
 │   ├── worker/              main loop + handlers
 │   └── cli/                 scanctl
-└── frontend/                separate frontend service (ADR 0002): src/, src/web/ (browser glue), mock-server/, scripts/
+└── web/                     React web UI (ADR 0023): src/, tests/ (Vitest), mock/ (dev mock API), scripts/ (headless-Chrome e2e)
 ```
 
 ## Testing
@@ -153,5 +181,10 @@ Stage 2 will feed events from Postgres `LISTEN/NOTIFY` so worker events reach al
 - `cargo test --workspace` — unit tests; database tests skip without `TEST_DATABASE_URL`.
 - `TEST_DATABASE_URL=postgres://… cargo test --workspace` — also runs migrations, secrets,
   audit append-only, job queue and session store tests against a real PostgreSQL.
-- `cargo check -p api-types --target wasm32-unknown-unknown` — the shared types must stay
-  wasm-compatible.
+- `cd web && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — the web UI (Vitest covers
+  the WS client, the password-manager markup of every credential form, and that the UI's method
+  list equals `ws-protocol.md` § 8, as a Rust unit test does for the API's method table).
+- `python3 -I deploy/tests/test_deploy.py` — compose invariants, proxy/TLS/CSP and image checks,
+  database roles (needs Docker).
+- `node web/scripts/e2e-stack.mjs` — headless Chrome against a fresh deployment (setup, TOTP,
+  sign-in, projects, non-member 404, session revocation, removed REST endpoints).

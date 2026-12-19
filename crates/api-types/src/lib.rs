@@ -1,8 +1,9 @@
 //! Shared request/response types for the `/api/v1` REST and WebSocket API.
 //!
 //! This crate is the single Rust source of truth for the wire contract described in
-//! `docs/api/stage1.md`. It depends on serde only (plus `uuid`/`time` for typed fields) so that
-//! the WASM frontend can reuse it unchanged. Keep it free of server-side logic.
+//! `docs/api/stage1.md` (operations) and `docs/api/ws-protocol.md` (WebSocket transport). It
+//! depends on serde only (plus `uuid`/`time` for typed fields); keep it free of server-side
+//! logic. The web UI's TypeScript types are kept in sync with it (`docs/frontend.md`).
 //!
 //! Conventions:
 //! - JSON field names are `snake_case`; enum values are `snake_case` strings.
@@ -14,6 +15,7 @@
 pub mod audit;
 pub mod auth;
 pub mod common;
+pub mod config;
 pub mod error;
 pub mod github;
 pub mod me;

@@ -1,11 +1,8 @@
 # Build output
 target/
 **/target/
-/frontend/.tools/
-/frontend/.nsh/
-/frontend/mock-server/target/
-/frontend/scripts/.crate-dates.json
-*.wasm.map
+/web/dist/
+/web/coverage/
 
 # Secrets and local configuration: never commit
 .env

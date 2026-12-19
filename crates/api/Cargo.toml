@@ -1,6 +1,6 @@
 [package]
 name = "api"
-description = "HTTP API server (axum): routes, middleware, RBAC."
+description = "API server (axum): REST session flows, WebSocket RPC, operations, RBAC."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

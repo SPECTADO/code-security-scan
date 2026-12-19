@@ -103,3 +103,11 @@ mod opt_opt_rfc3339 {
         W::deserialize(d).map(|w| Some(w.0))
     }
 }
+
+/// `github_credentials.update` (WebSocket): the credential id plus the unchanged PATCH body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateGithubCredentialParams {
+    pub id: uuid::Uuid,
+    #[serde(default)]
+    pub patch: UpdateGithubCredentialRequest,
+}

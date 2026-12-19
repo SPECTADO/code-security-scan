@@ -197,6 +197,79 @@ pub async fn find_valid(
     row.map(Session::try_from).transpose()
 }
 
+/// Resolves a socket's session by id (WebSocket transport, `docs/api/ws-protocol.md` § 4).
+///
+/// Same rules as [`find_valid`] plus: the session must belong to `user_id` and be `full` (a
+/// socket is only opened for full sessions). With `touch` the same statement refreshes
+/// `last_seen_at` (a request counts as activity, exactly like a REST request); without it the
+/// session is only checked (heartbeats, subscription management, the periodic re-validation),
+/// so an open but unused tab still reaches the idle timeout.
+pub async fn find_valid_by_id(
+    pool: &PgPool,
+    policy: &SessionPolicy,
+    session_id: Uuid,
+    user_id: Uuid,
+    touch: bool,
+) -> AppResult<Option<Session>> {
+    let sql = if touch {
+        format!(
+            "UPDATE sessions s SET last_seen_at = now()
+             FROM users u
+             WHERE s.id = $1 AND s.user_id = $2 AND s.state = 'full'
+               AND u.id = s.user_id AND u.deleted_at IS NULL AND u.disabled_at IS NULL
+               AND s.revoked_at IS NULL
+               AND s.expires_at > now()
+               AND s.last_seen_at > now() - make_interval(secs => $3)
+             RETURNING {SESSION_COLUMNS_S}"
+        )
+    } else {
+        format!(
+            "SELECT {SESSION_COLUMNS_S} FROM sessions s
+             JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.disabled_at IS NULL
+             WHERE s.id = $1 AND s.user_id = $2 AND s.state = 'full'
+               AND s.revoked_at IS NULL
+               AND s.expires_at > now()
+               AND s.last_seen_at > now() - make_interval(secs => $3)"
+        )
+    };
+    let row: Option<SessionRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(session_id)
+        .bind(user_id)
+        .bind(policy.idle_timeout.as_secs_f64())
+        .fetch_optional(pool)
+        .await?;
+    row.map(Session::try_from).transpose()
+}
+
+/// Why a session is no longer usable (informational, for the WebSocket `session.ended` event):
+/// `account_disabled`, `revoked`, `expired` or `idle`; `None` while it is still live.
+pub async fn end_reason(
+    pool: &PgPool,
+    policy: &SessionPolicy,
+    session_id: Uuid,
+) -> AppResult<Option<&'static str>> {
+    let row: Option<(bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT (u.id IS NULL OR u.deleted_at IS NOT NULL OR u.disabled_at IS NOT NULL),
+                s.revoked_at IS NOT NULL,
+                s.expires_at <= now(),
+                s.last_seen_at <= now() - make_interval(secs => $2)
+         FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+         WHERE s.id = $1",
+    )
+    .bind(session_id)
+    .bind(policy.idle_timeout.as_secs_f64())
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        None => Some("revoked"),
+        Some((true, _, _, _)) => Some("account_disabled"),
+        Some((_, true, _, _)) => Some("revoked"),
+        Some((_, _, true, _)) => Some("expired"),
+        Some((_, _, _, true)) => Some("idle"),
+        Some(_) => None,
+    })
+}
+
 /// Moves a session to a new state and **rotates its token** (anti-fixation). Appends
 /// `add_method` to `auth_methods`.
 ///

@@ -1750,3 +1750,146 @@ async fn nul_in_login_name_is_invalid_credentials() {
     );
     env.finish().await;
 }
+
+/// WebSocket transport: a socket's session is resolved by id. `resolve_session_by_id` applies
+/// the cookie rules (live, `full`, not idle, own user enabled) and refreshes `last_seen_at`;
+/// `check_session_by_id` checks without refreshing, so only real requests keep a session alive.
+#[tokio::test]
+async fn session_by_id_checks_and_refreshes_like_the_cookie_lookup() {
+    let Some(env) = Env::new().await else { return };
+    let id = env.user("wes", false, false).await;
+    let other = env.user("wanda", false, false).await;
+    let s = env.full("wes").await;
+    let idle = |secs: i64| {
+        let pool = env.pool.clone();
+        let sid = s.id;
+        async move {
+            sqlx::query(
+                "UPDATE sessions SET last_seen_at = now() - make_interval(secs => $2) WHERE id = $1",
+            )
+            .bind(sid)
+            .bind(secs as f64)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let last_seen = || {
+        let pool = env.pool.clone();
+        let sid = s.id;
+        async move {
+            sqlx::query_scalar::<_, time::OffsetDateTime>(
+                "SELECT last_seen_at FROM sessions WHERE id = $1",
+            )
+            .bind(sid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // Live: both answer; only resolve refreshes last_seen_at.
+    idle(600).await;
+    let before = last_seen().await;
+    assert!(
+        env.svc
+            .check_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(last_seen().await, before, "a check is not activity");
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(last_seen().await > before, "a request is activity");
+    // Bound to its user.
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, other)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(env.svc.session_end_reason(s.id).await.unwrap(), None);
+
+    // Idle beyond SESSION_IDLE_TIMEOUT_SECS (30 min in the test config).
+    idle(31 * 60).await;
+    assert!(
+        env.svc
+            .check_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        env.svc.session_end_reason(s.id).await.unwrap(),
+        Some("idle")
+    );
+
+    // Disabled user, revoked session.
+    idle(0).await;
+    sqlx::query("UPDATE users SET disabled_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        env.svc.session_end_reason(s.id).await.unwrap(),
+        Some("account_disabled")
+    );
+    sqlx::query("UPDATE users SET disabled_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    env.svc.logout(&s, &ctx()).await.unwrap();
+    assert!(
+        env.svc
+            .resolve_session_by_id(s.id, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        env.svc.session_end_reason(s.id).await.unwrap(),
+        Some("revoked")
+    );
+
+    // Pending sessions never resolve by id (sockets are for full sessions only).
+    let pending_user = env.user("wynn", false, true).await;
+    let p = env.login("wynn").await;
+    assert!(
+        env.svc
+            .check_session_by_id(p.issued.session.id, pending_user)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    env.finish().await;
+}
