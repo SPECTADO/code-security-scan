@@ -9,16 +9,16 @@ checked by the API. The UI only hides what a user cannot do.
 
 ## Commands
 
-| Command                                                    | What it does                                                                                                                 |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm install --frozen-lockfile`                           | Installs the locked dependencies.                                                                                            |
-| `pnpm mock`                                                | Starts the dev mock (WS protocol + auth REST) on `http://localhost:18788`.                                                   |
-| `pnpm dev`                                                 | Starts Vite. `/api` is proxied to `API_TARGET` (default: the mock).                                                          |
-| `pnpm format`                                              | Biome: apply formatting, safe lint fixes and import order (`pnpm lint` only checks).                                         |
-| `pnpm typecheck` / `pnpm lint` / `pnpm test`               | Type check, Biome, Vitest.                                                                                                   |
-| `pnpm build`                                               | Production build into `dist/`.                                                                                               |
-| `pnpm e2e -- --base … --shots <dir>`                       | Headless Chrome (CDP) run that saves screenshots. See the header of `scripts/e2e-cdp.mjs`.                                   |
-| `node scripts/e2e-stack.mjs --base … --mode tls\|insecure` | Headless Chrome (CDP) run against a REAL, fresh deployment (needs `SETUP_TOKEN`). See the header of `scripts/e2e-stack.mjs`. |
+| Command                                                    | What it does                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile`                           | Installs the locked dependencies.                                                                                                                                                                               |
+| `pnpm mock`                                                | Starts the dev mock (WS protocol + auth REST) on `http://localhost:18788`.                                                                                                                                      |
+| `pnpm dev`                                                 | Starts Vite. `/api` is proxied to `API_TARGET` (default: the mock).                                                                                                                                             |
+| `pnpm format`                                              | Biome: apply formatting, safe lint fixes and import order (`pnpm lint` only checks).                                                                                                                            |
+| `pnpm typecheck` / `pnpm lint` / `pnpm test`               | Type check, Biome, Vitest.                                                                                                                                                                                      |
+| `pnpm build`                                               | Production build into `dist/`.                                                                                                                                                                                  |
+| `pnpm e2e -- --base … --shots <dir>`                       | Headless Chrome (CDP) run that saves screenshots. See the header of `scripts/e2e-cdp.mjs`.                                                                                                                      |
+| `node scripts/e2e-stack.mjs --base … --mode tls\|insecure` | Headless Chrome (CDP) run against a REAL, fresh, throwaway deployment (needs `SETUP_TOKEN`; creates users and credentials; `--db-container` for the re-auth checks). See the header of `scripts/e2e-stack.mjs`. |
 
 ## Dev mock
 
@@ -52,8 +52,16 @@ Credential forms are real `<form>`s with stable `id`/`name`, `<label for>`, and 
 ## Types
 
 `src/api/types.ts` mirrors `crates/api-types` by hand. Change both together. The method list is
-locked by a test against `docs/api/ws-protocol.md` § 8; field-level drift is not checked yet
-(`docs/frontend.md`, "Types shared with `crates/api-types`").
+locked by a test against `docs/api/ws-protocol.md` § 8. Field-level drift is caught by the wire
+contract (`docs/frontend.md`, "Types shared with `crates/api-types`"):
+
+1. After changing a DTO in Rust, run
+   `UPDATE_WIRE_CONTRACT=1 cargo test -p api --test wire_contract` to regenerate
+   `tests/fixtures/wire-contract.json` (`cargo test` fails while it is stale; Biome ignores it).
+2. Update `src/api/types.ts` and its runtime description in `src/api/schema.ts`; `pnpm typecheck`
+   fails while the two disagree.
+3. `pnpm test` (`tests/wire-contract.test.ts`) checks the descriptions against the fixture: field
+   names, optional vs nullable, enum values, WS method names and types, audit action labels.
 
 ## Dependencies
 

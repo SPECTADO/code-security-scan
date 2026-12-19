@@ -9,6 +9,7 @@
 // Usage:
 //   node mock/server.mjs [--port 18788] [--setup-token dev-setup-token] [--seed-admin]
 //                        [--insecure] [--static dist] [--tls-cert f --tls-key f] [--latency ms]
+//                        [--mfa-required]   (MFA_REQUIRED_FOR_USERS: users cannot turn TOTP off)
 //
 // Accounts (password / TOTP code `123456` for every account with TOTP):
 //   admin / admin-password-1    created by the setup flow, or pre-seeded with --seed-admin
@@ -35,6 +36,7 @@ const SETUP_TOKEN = opt("setup-token", "dev-setup-token");
 const STATIC_DIR = opt("static", null) ? resolve(opt("static")) : null;
 const LATENCY = Number(opt("latency", "0"));
 const INSECURE = flag("insecure");
+const MFA_REQUIRED = flag("mfa-required");
 const TLS = opt("tls-cert", null)
   ? { cert: readFileSync(opt("tls-cert")), key: readFileSync(opt("tls-key")) }
   : null;
@@ -224,6 +226,43 @@ function seedAdmin() {
 
 seed();
 if (flag("seed-admin")) seedAdmin();
+seedAccountSessions();
+
+// Two older sessions of alice on other devices, so the account screens show a realistic list.
+function seedAccountSessions() {
+  const alice = users.find((u) => u.username === "alice");
+  const fake = (ua, ip, seenHoursAgo, createdDaysAgo, methods) => {
+    const token = b64url(randomBytes(24));
+    sessions.set(token, {
+      id: randomUUID(),
+      token,
+      user_id: alice.id,
+      state: "full",
+      auth_methods: methods,
+      created_at: ago(createdDaysAgo),
+      expires_at: new Date(Date.now() + 6 * 3600000).toISOString(),
+      reauth_at: 0,
+      revoked: false,
+      last_seen_at: new Date(Date.now() - seenHoursAgo * 3600000).toISOString(),
+      ip,
+      user_agent: ua,
+    });
+  };
+  fake(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "192.0.2.44",
+    3,
+    2,
+    ["password", "passkey"],
+  );
+  fake(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+    "198.51.100.7",
+    30,
+    5,
+    ["passkey"],
+  );
+}
 
 // --- helpers ------------------------------------------------------------------------------------
 
@@ -377,6 +416,10 @@ function newSession(res, user, state, methods) {
     expires_at: new Date(Date.now() + 12 * 3600000).toISOString(),
     reauth_at: state === "full" ? Date.now() : 0,
     revoked: false,
+    // Client context captured at sign-in (account screens: active sessions).
+    last_seen_at: now(),
+    ip: res.req?.socket?.remoteAddress?.replace(/^::ffff:/, "") ?? null,
+    user_agent: res.req?.headers["user-agent"] ?? null,
   };
   sessions.set(token, s);
   setCookie(res, token);
@@ -623,10 +666,16 @@ const REST = {
     u.password_change_required = false;
     if (s.state === "pending_password_change") s.state = afterSecondFactor(u);
     rotate(res, s);
+    // stage1.md: a password change revokes every other session of the user.
+    for (const x of [...sessions.values()]) {
+      if (x.user_id !== u.id || x.id === s.id || x.revoked) continue;
+      revokeSession(x, "revoked");
+    }
     return loginResponse(s);
   },
   "POST /me/totp/enrol": (req) => {
     const s = requireSession(req, ["pending_totp_enrolment", "full"]);
+    if (s.state === "full") requireReauth(s); // voluntary enrolment: +reauth
     const u = findUser(s.user_id);
     if (u.totp_enabled) throw err(409, "conflict");
     u.totp_pending = true;
@@ -642,15 +691,24 @@ const REST = {
   },
   "POST /me/totp/verify": (req, res, b) => {
     const s = requireSession(req, ["pending_totp_enrolment", "full"]);
+    if (s.state === "full") requireReauth(s);
     const u = findUser(s.user_id);
     if (!u.totp_pending) throw err(409, "conflict");
     if (String(b.code ?? "").replace(/\s/g, "") !== TOTP_CODE) throw err(401, "invalid_totp");
     u.totp_enabled = true;
     u.totp_pending = false;
     u.recovery_codes = recoveryCodes();
+    u.recovery_generated_at = now();
     if (s.state === "pending_totp_enrolment") s.state = "full";
     rotate(res, s);
     return { recovery_codes: [...u.recovery_codes], login: loginResponse(s) };
+  },
+  // MOCK ONLY (no such endpoint in the product): closes the caller's step-up window, so the
+  // headless walk can exercise the re-authentication dialog.
+  "POST /mock/expire-reauth": (req) => {
+    const s = requireSession(req, ["full"]);
+    s.reauth_at = 0;
+    return { ok: true };
   },
 };
 
@@ -841,6 +899,7 @@ function wsUpgrade(req, socket) {
     frag: [],
     closed: false,
     subSeq: 0,
+    rpId: hostOf(req),
   };
   sockets.add(sock);
   socket.on("data", (chunk) => onData(sock, chunk));
@@ -930,6 +989,8 @@ async function onMessage(sock, text) {
     });
     return wsClose(sock, 4001);
   }
+  // Requests count as activity; heartbeats and subscription management do not (§ 4).
+  if (!/^(system\.ping|events\.)/.test(String(msg.method))) s.last_seen_at = now();
   try {
     if (LATENCY) await new Promise((r) => setTimeout(r, LATENCY));
     const fn = METHODS[msg.method];
@@ -975,9 +1036,467 @@ function memberView(m) {
   };
 }
 
-const NOT_IMPLEMENTED = () => {
-  throw err(501, "not_implemented");
+// --- own account (account screens) ---
+function revokeSession(x, reason) {
+  x.revoked = true;
+  sessions.delete(x.token);
+  publish("session.revoked", null, { session_id: x.id }, (sock) => sock.userId === x.user_id);
+  endSockets((sock) => sock.sessionId === x.id, reason);
+}
+function passkeyView({ id, name, backed_up, created_at, last_used_at }) {
+  return { id, name, backed_up, created_at, last_used_at };
+}
+function passkeyName(name) {
+  const n = String(name ?? "").trim();
+  if (!n || [...n].length > 64 || /\p{Cc}/u.test(n))
+    throw err(400, "validation_failed", { fields: [{ field: "name", reason: "invalid_format" }] });
+  return n;
+}
+function ownPasskey(u, id) {
+  const pk = u.passkeys.find((x) => x.id === id);
+  if (!pk) throw err(404, "not_found");
+  return pk;
+}
+
+// --- administration (users, GitHub credentials, audit log) ---------------------------------------
+// Rules as in stage1.md § Users / § GitHub credentials / § Audit log, checked in the documented
+// order: role -> step-up -> guards (bootstrap admin, self, last admin) -> validation -> write.
+
+const auditLog = []; // newest last; ids increase
+let auditSeq = 0;
+
+function recordAudit(actorUser, action, target, summary, outcome = "success", extra = {}) {
+  auditLog.push({
+    id: ++auditSeq,
+    occurred_at: extra.at ?? now(),
+    actor: actorUser
+      ? { kind: "user", user_id: actorUser.id, label: actorUser.username }
+      : (extra.actor ?? { kind: "system", user_id: null, label: null }),
+    action,
+    target_type: target?.[0] ?? null,
+    target_id: target?.[1] ?? null,
+    outcome,
+    summary: summary ?? null,
+    ip: extra.ip ?? "127.0.0.1",
+    user_agent: extra.ua ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) mock",
+    request_id: randomUUID(),
+  });
+}
+
+function publishAdmin(event, data) {
+  publish(event, "admin", data, (sock) => findUser(sock.userId)?.role === "admin");
+}
+
+function revokeUserSessions(userId, reason) {
+  for (const x of [...sessions.values()]) {
+    if (x.user_id !== userId || x.revoked) continue;
+    x.revoked = true;
+    sessions.delete(x.token);
+  }
+  endSockets((sock) => sock.userId === userId, reason);
+}
+
+const isActiveAdmin = (x) => x.role === "admin" && !x.disabled && !x.deleted && x.totp_enabled;
+function requireNotLastAdmin(target) {
+  if (isActiveAdmin(target) && users.filter(isActiveAdmin).length <= 1)
+    throw err(409, "last_admin");
+}
+function adminTarget(id) {
+  const x = findUser(id);
+  if (!x || x.deleted) throw err(404, "not_found");
+  return x;
+}
+function passwordPolicy(password, username, field) {
+  const pw = String(password ?? "");
+  const reason =
+    pw.length < 12
+      ? "too_short"
+      : pw.length > 1024
+        ? "too_long"
+        : pw.toLowerCase() === String(username).toLowerCase()
+          ? "same_as_username"
+          : null;
+  if (reason) throw err(400, "password_policy", { fields: [{ field, reason }] });
+}
+function withExpiryWarning(c) {
+  c.expiry_warning =
+    !!c.expires_at && new Date(c.expires_at).getTime() - Date.now() < 14 * 86400000;
+  return c;
+}
+const TOKEN_RE = /^(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})$/;
+
+function seedAdminScreens() {
+  const by = (name) => users.find((x) => x.username === name);
+  const frank = by("frank");
+  if (frank) frank.locked_until = new Date(Date.now() + 25 * 60000).toISOString();
+  mkUser("gina", "Gina Veselá", "user", "gina-password-1", { disabled: true, updated_at: ago(6) });
+  for (const name of ["alice", "carol", "dave"]) {
+    const x = by(name);
+    if (x) x.last_login_at = ago(name === "alice" ? 0.1 : name === "carol" ? 1.4 : 6);
+  }
+
+  // Two weeks of plausible history (oldest first, so ids grow with time).
+  const anon = (label) => ({ kind: "anonymous", user_id: null, label });
+  const cli = { kind: "cli", user_id: null, label: "ops" };
+  const plan = [];
+  for (let d = 13; d >= 0; d--) {
+    const n = [3, 1, 4, 2, 5, 0, 1, 6, 3, 2, 7, 4, 3, 5][13 - d];
+    for (let i = 0; i < n; i++) {
+      const who = ["alice", "carol", "dave", "erin"][(d + i) % 4];
+      plan.push({ d: d + (i * 2.3 + 1) / 30, who, kind: (d * 7 + i) % 9 });
+    }
+  }
+  plan.sort((a, b) => b.d - a.d);
+  const p0 = projects[0];
+  const c1 = credentials[0];
+  for (const { d, who, kind } of plan) {
+    const u = by(who);
+    const at = ago(d);
+    if (kind <= 3)
+      recordAudit(u, "auth.login.password", ["user", u.id], { method: "password" }, "success", {
+        at,
+      });
+    else if (kind === 4)
+      recordAudit(null, "auth.login.password", null, { reason: "invalid_credentials" }, "failure", {
+        at,
+        actor: anon(`unknown:${randomBytes(6).toString("hex")}`),
+        ip: "203.0.113.9",
+      });
+    else if (kind === 5)
+      recordAudit(u, "auth.login.totp", ["user", u.id], { method: "totp" }, "success", { at });
+    else if (kind === 6)
+      recordAudit(
+        u,
+        "project.updated",
+        ["project", p0.id],
+        {
+          name: p0.name,
+          before: { stage_url: null },
+          after: { stage_url: p0.stage_url },
+        },
+        "denied",
+        { at },
+      );
+    else if (kind === 7)
+      recordAudit(u, "auth.reauth", ["user", u.id], { method: "password" }, "success", { at });
+    else recordAudit(u, "auth.logout", ["session", randomUUID()], null, "success", { at });
+  }
+  recordAudit(
+    null,
+    "github_credential.created",
+    ["github_credential", c1.id],
+    {
+      name: c1.name,
+      token_hint: c1.token_hint,
+      expires_at: c1.expires_at,
+      check_status: c1.check_status,
+    },
+    "success",
+    { at: ago(12.5), actor: cli, ua: "scanctl/0.1.0 host=scanner reason=initial import" },
+  );
+  recordAudit(
+    null,
+    "secrets.reencrypted",
+    null,
+    { count: 4, from_key_ids: ["k1"], key_id: "k2" },
+    "success",
+    {
+      at: ago(3.2),
+      actor: cli,
+      ua: "scanctl/0.1.0 host=scanner reason=key rotation",
+    },
+  );
+  if (frank)
+    recordAudit(
+      null,
+      "auth.lockout",
+      ["user", frank.id],
+      { username: frank.username, failures: 10 },
+      "failure",
+      {
+        at: new Date(Date.now() - 5 * 60000).toISOString(),
+        actor: anon(frank.username),
+        ip: "203.0.113.24",
+      },
+    );
+  // Ids follow time, as in the real table.
+  auditLog.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  auditLog.forEach((e, i) => {
+    e.id = i + 1;
+  });
+  auditSeq = auditLog.length;
+}
+seedAdminScreens();
+
+const ADMIN_METHODS = {
+  "users.create": ({ s, u, p }) => {
+    requireAdmin(u);
+    const role = p.role === "admin" ? "admin" : "user";
+    if (role === "admin") requireReauth(s);
+    const username = String(p.username ?? "").trim();
+    const fields = [];
+    if (!/^[a-z0-9][a-z0-9._-]{1,62}$/i.test(username))
+      fields.push({ field: "username", reason: username ? "invalid_format" : "required" });
+    else if (users.some((x) => !x.deleted && x.username.toLowerCase() === username.toLowerCase()))
+      fields.push({ field: "username", reason: "taken" });
+    if (!String(p.display_name ?? "").trim())
+      fields.push({ field: "display_name", reason: "required" });
+    if (p.email && !/^[^\s@]+@[^\s@]+$/.test(p.email))
+      fields.push({ field: "email", reason: "invalid_format" });
+    else if (p.email && users.some((x) => !x.deleted && x.email === p.email))
+      fields.push({ field: "email", reason: "taken" });
+    if (fields.length) throw err(400, "validation_failed", { fields });
+    passwordPolicy(p.initial_password, username, "initial_password");
+    const x = mkUser(username, String(p.display_name).trim(), role, String(p.initial_password), {
+      email: p.email || null,
+      locale: p.locale === "cs" ? "cs" : "en",
+      password_change_required: true,
+      created_at: now(),
+      updated_at: now(),
+    });
+    recordAudit(u, "user.created", ["user", x.id], { username, role });
+    publishAdmin("user.created", { user_id: x.id });
+    return publicUser(x);
+  },
+  "users.update": ({ s, u, p }) => {
+    requireAdmin(u);
+    const x = adminTarget(p.id);
+    const patch = p.patch ?? {};
+    const roleChange = patch.role !== undefined && patch.role !== x.role;
+    const disabling = patch.disabled === true && !x.disabled;
+    if (roleChange || (patch.disabled === true && x.role === "admin")) requireReauth(s);
+    if (x.is_bootstrap_admin && ((roleChange && patch.role !== "admin") || disabling))
+      throw err(409, "bootstrap_admin_protected");
+    if (x.id === u.id && ((roleChange && patch.role !== "admin") || disabling))
+      throw err(403, "forbidden");
+    if ((roleChange && patch.role !== "admin") || disabling) requireNotLastAdmin(x);
+    const fields = [];
+    if (patch.display_name !== undefined && !String(patch.display_name).trim())
+      fields.push({ field: "display_name", reason: "required" });
+    if (patch.email && !/^[^\s@]+@[^\s@]+$/.test(patch.email))
+      fields.push({ field: "email", reason: "invalid_format" });
+    if (patch.role !== undefined && !["admin", "user"].includes(patch.role))
+      fields.push({ field: "role", reason: "invalid_format" });
+    if (fields.length) throw err(400, "validation_failed", { fields });
+    const before = { display_name: x.display_name, email: x.email, locale: x.locale };
+    if (patch.display_name !== undefined) x.display_name = String(patch.display_name).trim();
+    if (patch.email !== undefined) x.email = patch.email || null;
+    if (patch.locale === "en" || patch.locale === "cs") x.locale = patch.locale;
+    if (roleChange) {
+      recordAudit(u, "user.role.changed", ["user", x.id], {
+        username: x.username,
+        before: x.role,
+        after: patch.role,
+      });
+      x.role = patch.role;
+      if (x.role === "admin")
+        for (const [pid, list] of members) {
+          const i = list.findIndex((m) => m.user_id === x.id);
+          if (i >= 0) {
+            list.splice(i, 1);
+            recordAudit(u, "project.member.removed", ["project", pid], {
+              user_id: x.id,
+              reason: "promoted_to_admin",
+            });
+          }
+        }
+    }
+    if (patch.disabled !== undefined && patch.disabled !== x.disabled) {
+      x.disabled = !!patch.disabled;
+      recordAudit(u, x.disabled ? "user.disabled" : "user.enabled", ["user", x.id], {
+        username: x.username,
+      });
+    }
+    const after = { display_name: x.display_name, email: x.email, locale: x.locale };
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      recordAudit(u, "user.updated", ["user", x.id], { username: x.username, before, after });
+    x.updated_at = now();
+    publishAdmin("user.updated", { user_id: x.id });
+    if (disabling) revokeUserSessions(x.id, "account_disabled");
+    else if (roleChange) revokeUserSessions(x.id, "revoked");
+    return publicUser(x);
+  },
+  "users.delete": ({ s, u, p }) => {
+    requireAdmin(u);
+    const x = adminTarget(p.id);
+    if (x.role === "admin") requireReauth(s);
+    if (x.is_bootstrap_admin) throw err(409, "bootstrap_admin_protected");
+    if (x.id === u.id) throw err(403, "forbidden");
+    requireNotLastAdmin(x);
+    recordAudit(u, "user.deleted", ["user", x.id], { username: x.username });
+    x.deleted = true;
+    x.disabled = true;
+    x.username = `~deleted-${x.id}`;
+    x.email = null;
+    x.password = null;
+    x.passkeys = [];
+    x.recovery_codes = [];
+    for (const list of members.values()) {
+      const i = list.findIndex((m) => m.user_id === x.id);
+      if (i >= 0) list.splice(i, 1);
+    }
+    publishAdmin("user.deleted", { user_id: x.id });
+    revokeUserSessions(x.id, "account_disabled");
+    return { ok: true };
+  },
+  "users.reset_password": ({ s, u, p }) => {
+    requireAdmin(u);
+    requireReauth(s);
+    const x = adminTarget(p.id);
+    if (x.id === u.id) throw err(403, "forbidden");
+    if (x.is_bootstrap_admin) throw err(409, "bootstrap_admin_protected");
+    passwordPolicy(p.new_password, x.username, "new_password");
+    x.password = String(p.new_password);
+    x.password_change_required = true;
+    x.updated_at = now();
+    recordAudit(u, "user.password.reset", ["user", x.id], { username: x.username });
+    revokeUserSessions(x.id, "revoked");
+    return { ok: true };
+  },
+  "users.reset_mfa": ({ s, u, p }) => {
+    requireAdmin(u);
+    requireReauth(s);
+    const x = adminTarget(p.id);
+    if (x.id === u.id) throw err(403, "forbidden");
+    if (x.is_bootstrap_admin) throw err(409, "bootstrap_admin_protected");
+    requireNotLastAdmin(x);
+    x.totp_enabled = false;
+    x.recovery_codes = [];
+    x.passkeys = [];
+    x.updated_at = now();
+    recordAudit(u, "user.mfa.reset", ["user", x.id], { username: x.username });
+    revokeUserSessions(x.id, "revoked");
+    return { ok: true };
+  },
+  "users.unlock": ({ u, p }) => {
+    requireAdmin(u);
+    const x = adminTarget(p.id);
+    x.locked_until = null;
+    recordAudit(u, "user.unlocked", ["user", x.id], { username: x.username });
+    return { ok: true };
+  },
+  "github_credentials.create": ({ s, u, p }) => {
+    requireAdmin(u);
+    requireReauth(s);
+    const name = String(p.name ?? "").trim();
+    const token = String(p.token ?? "").trim();
+    const fields = [];
+    if (!name) fields.push({ field: "name", reason: "required" });
+    else if (credentials.some((c) => c.name === name))
+      fields.push({ field: "name", reason: "taken" });
+    if (!TOKEN_RE.test(token))
+      fields.push({ field: "token", reason: token ? "invalid_format" : "required" });
+    if (p.expires_at && Number.isNaN(Date.parse(p.expires_at)))
+      fields.push({ field: "expires_at", reason: "invalid_format" });
+    if (fields.length) throw err(400, "validation_failed", { fields });
+    const c = withExpiryWarning({
+      id: randomUUID(),
+      name,
+      description: String(p.description ?? ""),
+      token_hint: token.slice(-4),
+      expires_at: p.expires_at ?? null,
+      expiry_warning: false,
+      check_status: "unchecked",
+      last_checked_at: null,
+      project_count: 0,
+      created_by: userRef(u),
+      created_at: now(),
+      updated_at: now(),
+    });
+    credentials.push(c);
+    recordAudit(u, "github_credential.created", ["github_credential", c.id], {
+      name,
+      token_hint: c.token_hint,
+      expires_at: c.expires_at,
+      check_status: c.check_status,
+    });
+    publishAdmin("github_credential.created", { github_credential_id: c.id });
+    return credentialView(c);
+  },
+  "github_credentials.update": ({ s, u, p }) => {
+    requireAdmin(u);
+    const c = credentials.find((x) => x.id === p.id);
+    if (!c) throw err(404, "not_found");
+    const patch = p.patch ?? {};
+    if (patch.token !== undefined) requireReauth(s);
+    const fields = [];
+    if (patch.name !== undefined) {
+      const name = String(patch.name).trim();
+      if (!name) fields.push({ field: "name", reason: "required" });
+      else if (credentials.some((x) => x !== c && x.name === name))
+        fields.push({ field: "name", reason: "taken" });
+    }
+    if (patch.token !== undefined && !TOKEN_RE.test(String(patch.token).trim()))
+      fields.push({ field: "token", reason: "invalid_format" });
+    if (patch.expires_at && Number.isNaN(Date.parse(patch.expires_at)))
+      fields.push({ field: "expires_at", reason: "invalid_format" });
+    if (fields.length) throw err(400, "validation_failed", { fields });
+    const before = { name: c.name, description: c.description, expires_at: c.expires_at };
+    if (patch.name !== undefined) c.name = String(patch.name).trim();
+    if (patch.description !== undefined) c.description = String(patch.description);
+    if (patch.expires_at !== undefined) c.expires_at = patch.expires_at;
+    const after = { name: c.name, description: c.description, expires_at: c.expires_at };
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      recordAudit(u, "github_credential.updated", ["github_credential", c.id], { before, after });
+    if (patch.token !== undefined) {
+      const hint = String(patch.token).trim().slice(-4);
+      recordAudit(u, "github_credential.token_replaced", ["github_credential", c.id], {
+        name: c.name,
+        before: { token_hint: c.token_hint },
+        after: { token_hint: hint },
+        check_status: "unchecked",
+      });
+      c.token_hint = hint;
+      c.check_status = "unchecked";
+      c.last_checked_at = null;
+    }
+    withExpiryWarning(c);
+    c.updated_at = now();
+    publishAdmin("github_credential.updated", { github_credential_id: c.id });
+    return credentialView(c);
+  },
+  "github_credentials.delete": ({ s, u, p }) => {
+    requireAdmin(u);
+    requireReauth(s);
+    const i = credentials.findIndex((x) => x.id === p.id);
+    if (i < 0) throw err(404, "not_found");
+    const c = credentials[i];
+    if (projects.some((x) => !x.archived && x.credential_id === c.id)) throw err(409, "conflict");
+    credentials.splice(i, 1);
+    recordAudit(u, "github_credential.deleted", ["github_credential", c.id], {
+      name: c.name,
+      token_hint: c.token_hint,
+    });
+    publishAdmin("github_credential.deleted", { github_credential_id: c.id });
+    return { ok: true };
+  },
+  "audit_log.list": ({ u, p }) => {
+    requireAdmin(u);
+    const limit = Math.min(200, Math.max(1, Number(p.limit ?? 50) || 50));
+    const from = p.from ? Date.parse(p.from) : null;
+    const to = p.to ? Date.parse(p.to) : null;
+    if ((p.from && Number.isNaN(from)) || (p.to && Number.isNaN(to))) throw err(400, "bad_request");
+    const action = p.action ? String(p.action) : null;
+    const items = auditLog
+      .filter((e) => (p.before_id ? e.id < Number(p.before_id) : true))
+      .filter((e) => !p.actor_id || e.actor.user_id === p.actor_id)
+      .filter(
+        (e) =>
+          !action || (action.endsWith(".") ? e.action.startsWith(action) : e.action === action),
+      )
+      .filter((e) => !p.target_type || e.target_type === p.target_type)
+      .filter((e) => !p.target_id || e.target_id === p.target_id)
+      .filter((e) => from === null || Date.parse(e.occurred_at) >= from)
+      .filter((e) => to === null || Date.parse(e.occurred_at) <= to)
+      .sort((a, b) => b.id - a.id);
+    const pageItems = items.slice(0, limit);
+    return {
+      items: pageItems,
+      next_before_id: items.length > limit ? (pageItems[pageItems.length - 1]?.id ?? null) : null,
+    };
+  },
 };
+// --- end administration ---------------------------------------------------------------------------
 
 const METHODS = {
   "system.ping": ({ p }) => ({ nonce: p.nonce ?? null, server_time: now() }),
@@ -996,52 +1515,137 @@ const METHODS = {
   },
   "me.get": ({ s }) => meResponse(s),
   "me.update": ({ s, u, p }) => {
-    if (p.display_name !== undefined) u.display_name = String(p.display_name);
-    if (p.locale === "en" || p.locale === "cs") u.locale = p.locale;
-    u.updated_at = now();
+    const changed = [];
+    if (p.display_name !== undefined) {
+      const name = String(p.display_name).trim();
+      if (!name || [...name].length > 128 || /\p{Cc}/u.test(name))
+        throw err(400, "validation_failed", {
+          fields: [{ field: "display_name", reason: "invalid_format" }],
+        });
+      if (name !== u.display_name) changed.push("display_name");
+      u.display_name = name;
+    }
+    if (p.locale !== undefined) {
+      if (p.locale !== "en" && p.locale !== "cs") throw err(400, "bad_request");
+      if (p.locale !== u.locale) changed.push("locale");
+      u.locale = p.locale;
+    }
+    if (changed.length) {
+      u.updated_at = now();
+      publish("me.updated", null, { changed }, (sock) => sock.userId === u.id);
+    }
     return meResponse(s);
   },
   "me.recovery_codes.status": ({ u }) => ({
     remaining: u.recovery_codes.length,
-    generated_at: u.totp_enabled ? u.updated_at : null,
+    generated_at: u.recovery_codes.length ? (u.recovery_generated_at ?? u.created_at) : null,
   }),
   "me.recovery_codes.regenerate": ({ s, u }) => {
     requireReauth(s);
+    if (!u.totp_enabled) throw err(409, "conflict");
     u.recovery_codes = recoveryCodes();
+    u.recovery_generated_at = now();
     return { codes: [...u.recovery_codes] };
   },
-  "me.totp.disable": NOT_IMPLEMENTED,
+  "me.totp.disable": ({ s, u }) => {
+    requireReauth(s);
+    if (u.role === "admin" || MFA_REQUIRED) throw err(403, "forbidden");
+    if (!u.totp_enabled) throw err(409, "conflict");
+    u.totp_enabled = false;
+    u.recovery_codes = [];
+    u.recovery_generated_at = null;
+    return { ok: true };
+  },
   "me.sessions.list": ({ s, u }) =>
     [...sessions.values()]
-      .filter((x) => x.user_id === u.id && !x.revoked)
+      .filter((x) => x.user_id === u.id && !x.revoked && new Date(x.expires_at) > new Date())
       .map((x) => ({
         id: x.id,
         current: x.id === s.id,
         state: x.state,
         auth_methods: x.auth_methods,
         created_at: x.created_at,
-        last_seen_at: now(),
+        last_seen_at: x.last_seen_at ?? x.created_at,
         expires_at: x.expires_at,
-        ip: "127.0.0.1",
-        user_agent: "mock",
+        ip: x.ip ?? null,
+        user_agent: x.user_agent ?? null,
       })),
-  "me.sessions.revoke": NOT_IMPLEMENTED,
-  "me.passkeys.list": ({ u }) =>
-    u.passkeys.map(({ id, name, backed_up, created_at, last_used_at }) => ({
-      id,
-      name,
-      backed_up,
-      created_at,
-      last_used_at,
-    })),
-  "me.passkeys.register_start": NOT_IMPLEMENTED,
-  "me.passkeys.register_finish": NOT_IMPLEMENTED,
-  "me.passkeys.rename": NOT_IMPLEMENTED,
-  "me.passkeys.delete": NOT_IMPLEMENTED,
+  "me.sessions.revoke": ({ s, u, p }) => {
+    const x = [...sessions.values()].find((y) => y.id === p.id && y.user_id === u.id && !y.revoked);
+    if (!x) throw err(404, "not_found");
+    // The current session's socket closes with 4001 only after this response is sent.
+    if (x.id === s.id) setTimeout(() => revokeSession(x, "revoked"), 50);
+    else revokeSession(x, "revoked");
+    return { ok: true };
+  },
+  "me.passkeys.list": ({ u }) => u.passkeys.map(passkeyView),
+  "me.passkeys.register_start": ({ sock, s, u, p }) => {
+    requireReauth(s);
+    const name = passkeyName(p.name);
+    const challenge = b64url(randomBytes(32));
+    const id = randomUUID();
+    challenges.set(id, { kind: "register", challenge, session: s.id, name });
+    return {
+      challenge_id: id,
+      options: {
+        publicKey: {
+          challenge,
+          rp: { id: sock.rpId, name: "Code Security Scan" },
+          user: { id: b64url(Buffer.from(u.id)), name: u.username, displayName: u.display_name },
+          pubKeyCredParams: [
+            { type: "public-key", alg: -7 },
+            { type: "public-key", alg: -257 },
+          ],
+          timeout: 60000,
+          authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+          excludeCredentials: u.passkeys.map((x) => ({ type: "public-key", id: x.credential_id })),
+        },
+      },
+    };
+  },
+  "me.passkeys.register_finish": ({ s, u, p }) => {
+    const ch = challenges.get(p.challenge_id);
+    challenges.delete(p.challenge_id);
+    const cred = p.credential;
+    if (ch?.kind !== "register" || ch.session !== s.id || !cred || typeof cred !== "object")
+      throw err(401, "passkey_failed");
+    try {
+      const client = JSON.parse(Buffer.from(cred.response.clientDataJSON, "base64url").toString());
+      if (client.challenge !== ch.challenge || client.type !== "webauthn.create")
+        throw new Error("challenge");
+    } catch {
+      throw err(401, "passkey_failed");
+    }
+    if (users.some((x) => x.passkeys.some((k) => k.credential_id === cred.id)))
+      throw err(409, "conflict");
+    const pk = {
+      id: randomUUID(),
+      name: ch.name,
+      credential_id: cred.id,
+      backed_up: false,
+      created_at: now(),
+      last_used_at: null,
+    };
+    u.passkeys.push(pk);
+    return passkeyView(pk);
+  },
+  "me.passkeys.rename": ({ s, u, p }) => {
+    requireReauth(s);
+    const pk = ownPasskey(u, p.id);
+    pk.name = passkeyName(p.name);
+    return passkeyView(pk);
+  },
+  "me.passkeys.delete": ({ s, u, p }) => {
+    requireReauth(s);
+    const pk = ownPasskey(u, p.id);
+    u.passkeys = u.passkeys.filter((x) => x !== pk);
+    return { ok: true };
+  },
   "users.list": ({ u, p }) => {
     requireAdmin(u);
     const q = String(p.q ?? "").toLowerCase();
     const list = users
+      .filter((x) => !x.deleted)
       .filter((x) => (p.include_disabled || !x.disabled) && (!p.role || x.role === p.role))
       .filter(
         (x) =>
@@ -1056,15 +1660,9 @@ const METHODS = {
   "users.get": ({ u, p }) => {
     requireAdmin(u);
     const x = findUser(p.id);
-    if (!x) throw err(404, "not_found");
+    if (!x || x.deleted) throw err(404, "not_found");
     return publicUser(x);
   },
-  "users.create": NOT_IMPLEMENTED,
-  "users.update": NOT_IMPLEMENTED,
-  "users.delete": NOT_IMPLEMENTED,
-  "users.reset_password": NOT_IMPLEMENTED,
-  "users.reset_mfa": NOT_IMPLEMENTED,
-  "users.unlock": NOT_IMPLEMENTED,
   "projects.list": ({ u, p }) => {
     const q = String(p.q ?? "").toLowerCase();
     const list = projects
@@ -1205,13 +1803,8 @@ const METHODS = {
     if (!c) throw err(404, "not_found");
     return credentialView(c);
   },
-  "github_credentials.create": NOT_IMPLEMENTED,
-  "github_credentials.update": NOT_IMPLEMENTED,
-  "github_credentials.delete": NOT_IMPLEMENTED,
-  "audit_log.list": ({ u }) => {
-    requireAdmin(u);
-    return { items: [], next_before_id: null };
-  },
+  // Users (writes), GitHub credentials (writes) and the audit log: see the administration block.
+  ...ADMIN_METHODS,
 };
 
 // --- server -------------------------------------------------------------------------------------

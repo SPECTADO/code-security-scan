@@ -13,7 +13,8 @@
       "!**/dist",
       "!**/coverage",
       "!pnpm-lock.yaml",
-      "!**/*.tsbuildinfo"
+      "!**/*.tsbuildinfo",
+      "!tests/fixtures/wire-contract.json"
     ]
   },
   "formatter": {

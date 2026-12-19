@@ -1,8 +1,8 @@
 // Typed map of the `css.v1` WebSocket methods: name -> params and result.
 //
-// Mirrors the method catalogue in docs/api/ws-protocol.md § 8. Planned to be generated from the
-// backend's method table; hand-written until then. tests/methods.test.ts checks that this list
-// and the catalogue in the document name the same methods.
+// Mirrors the method catalogue in docs/api/ws-protocol.md § 8 (hand-written).
+// tests/wire-contract.test.ts checks that these names, params and results equal the backend's
+// method table (crates/api/src/ws/methods.rs, via the generated fixture).
 
 import type * as T from "./types";
 

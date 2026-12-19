@@ -32,12 +32,13 @@ export interface EventMessage {
   topic?: string;
   subscription_id?: string;
   data: unknown;
-  occurred_at?: Timestamp;
+  occurred_at: Timestamp;
 }
 
+/** A frame the server could not attribute to a request (invalid JSON, binary frame). */
 export interface ProtocolErrorMessage {
   type: "error";
-  error: { code: string; message: string };
+  error: ApiErrorBody;
 }
 
 export type ServerMessage = HelloMessage | ResponseMessage | EventMessage | ProtocolErrorMessage;

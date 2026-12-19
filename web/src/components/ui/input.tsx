@@ -27,7 +27,12 @@ export function NativeSelect({ className, children, ...props }: ComponentProps<"
     <div className="relative">
       <select
         data-slot="select"
-        className={cn(inputClass, "appearance-none pr-9", className)}
+        // A <select> always matches :read-only, so undo the read-only look of inputClass.
+        className={cn(
+          inputClass,
+          "appearance-none pr-9 read-only:bg-card read-only:text-foreground",
+          className,
+        )}
         {...props}
       >
         {children}

@@ -39,10 +39,21 @@ export function AuthStep({
   return <Navigate to={current ?? peekNext()} replace />;
 }
 
-export function RequireAdmin({ children }: { children: ReactNode }) {
+/**
+ * Global role `admin` required. `fallback` replaces the "not allowed" card; the administration
+ * screens pass the not-found page so a user learns nothing about routes they cannot use.
+ */
+export function RequireAdmin({
+  children,
+  fallback,
+}: {
+  children: ReactNode;
+  fallback?: ReactNode;
+}) {
   const { t } = useI18n();
   const { me } = useSession();
   if (me?.user.role !== "admin") {
+    if (fallback !== undefined) return <>{fallback}</>;
     return (
       <Card>
         <EmptyState icon={ShieldOffIcon} title={t("forbidden.title")} text={t("forbidden.text")} />

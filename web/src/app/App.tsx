@@ -8,6 +8,7 @@ import { BrandMark } from "@/components/layout/Brand";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ReauthProvider } from "@/features/auth/ReauthDialog";
+import { ErrorBoundary } from "@/features/system/ErrorBoundary";
 import { I18nProvider, useI18n } from "@/i18n";
 import { ThemeProvider } from "@/lib/theme";
 import { AppRoutes } from "./routes";
@@ -43,9 +44,11 @@ function Boot() {
     );
   }
   return (
-    <ReauthProvider>
-      <AppRoutes />
-    </ReauthProvider>
+    <ErrorBoundary variant="page">
+      <ReauthProvider>
+        <AppRoutes />
+      </ReauthProvider>
+    </ErrorBoundary>
   );
 }
 

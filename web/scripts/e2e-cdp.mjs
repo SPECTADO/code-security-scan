@@ -7,7 +7,7 @@
 //
 // Usage:
 //   node scripts/e2e-cdp.mjs --base https://localhost:18790 --shots <dir>
-//        [--insecure-base http://localhost:18791] [--chrome <path>]
+//        [--insecure-base http://localhost:18791] [--chrome <path>] [--cdp-port 19223]
 // The mock at --base must be FRESH (not initialised) with setup token "e2e-setup-token" and
 // serve the production build: node mock/server.mjs --static dist --setup-token e2e-setup-token ...
 // Use "localhost", not an IP: WebAuthn needs a domain as RP id.
@@ -26,7 +26,7 @@ const BASE = arg("base", "https://localhost:18790");
 const INSECURE_BASE = arg("insecure-base", null);
 const SHOTS = arg("shots", null);
 const CHROME = arg("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-const PORT = 19223;
+const PORT = Number(arg("cdp-port", "19223"));
 const SETUP_TOKEN = "e2e-setup-token";
 const ADMIN = { username: "admin", name: "Main Admin", password: "admin-password-1" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -614,6 +614,15 @@ try {
 
   await shots("13-project-overview-user");
 
+  await step("admin screens: a user gets the not-found page on a direct URL", async () => {
+    for (const path of ["/admin/users", "/admin/github", "/admin/audit"]) {
+      await navigate(`${BASE}${path}`, "Page not found");
+      if (await evaluate("!!document.querySelector(\"aside a[href='/admin/users']\")"))
+        throw new Error("user sees the administration navigation");
+    }
+    await navigate(`${BASE}/projects`, "Payments API");
+  });
+
   await step("passkey autofill (conditional UI) signs alice in without a password", async () => {
     await clickSelector("button[aria-label='User menu']");
     await clickText("Sign out");
@@ -622,6 +631,438 @@ try {
     if (me.session.state !== "full" || me.session.auth_methods.join(",") !== "passkey")
       throw new Error(JSON.stringify(me.session));
     await removeAuthenticator();
+  });
+
+  // --- account screens (/account, /account/security) -----------------------------------------
+  // alice is signed in by the passkey step above (password alice-password-1, no TOTP yet).
+  const expireReauth = () =>
+    evaluate(
+      "fetch('/api/v1/mock/expire-reauth', { method: 'POST', headers: { 'x-requested-with': 'code-security-scan' } }).then(r => r.status)",
+    );
+  const confirmReauth = async (password) => {
+    await waitFor("reauth dialog", () => evaluate("!!document.querySelector('#reauth-form')"));
+    await typeInto("#reauth-password", password);
+    await clickSelector("#reauth-form button[type=submit]");
+  };
+
+  await step("account: reachable from the user menu, profile and password form", async () => {
+    await clickSelector("button[aria-label='User menu']");
+    await clickText("Account settings");
+    await waitFor("account", atPath("/account"));
+    await waitFor("profile", hasText("Display name"));
+    const info = await checkCredentialForm("#account-password-form", {
+      "pw-username": "username",
+      "current-password": "current-password",
+      "new-password": "new-password",
+      "new-password-confirm": "new-password",
+    });
+    void info;
+    const u = await evaluate("document.querySelector('#pw-username').value");
+    if (u !== "alice") throw new Error(`username field value ${u}`);
+  });
+
+  await shots("20-account-profile");
+
+  await step("account: display name saved through me.update", async () => {
+    await typeInto("#p-display-name", "Alice N.");
+    await clickText("Save changes");
+    await waitFor("saved", hasText("Your profile was saved."));
+    await waitFor("header", hasText("Alice N."));
+  });
+
+  await step("account: wrong current password, then a real change", async () => {
+    await typeInto("#current-password", "wrong-password-1");
+    await typeInto("#new-password", "alice-password-2");
+    await typeInto("#new-password-confirm", "alice-password-2");
+    await clickText("Change password");
+    await waitFor("field error", hasText("The current password is wrong."));
+    await shots("20b-account-password-error", {
+      beforePhone: async () =>
+        evaluate("document.querySelector('#current-password').scrollIntoView({block:'center'})"),
+    });
+    await typeInto("#current-password", "alice-password-1");
+    await clickText("Change password");
+    await waitFor("changed", hasText("Your password was changed."));
+  });
+
+  await step("security: sidebar entry, cards and sessions (current first)", async () => {
+    await clickSelector("aside a[href='/account/security']");
+    await waitFor("security", atPath("/account/security"));
+    await waitFor("sessions", hasText("This device"));
+    await waitFor("passkeys", hasText("MacBook Touch ID"));
+    // The password change revoked alice's other (seeded) sessions.
+    if ((await bodyText()).includes("192.0.2.44")) throw new Error("old session still listed");
+  });
+
+  await shots("21-security", {
+    beforePhone: async () => {},
+  });
+
+  await step("security (phone): scrolled to the bottom", async () => {
+    await setViewport("phone");
+    await evaluate("document.querySelector('main').scrollTo(0, 99999)");
+    for (const theme of ["light", "dark"]) {
+      await setTheme(theme);
+      await shot(`21b-security-bottom-phone-${theme}`);
+    }
+    await evaluate("document.querySelector('main').scrollTo(0, 0)");
+    await setViewport("desktop");
+    await setTheme("light");
+  });
+
+  await step(
+    "security: enable TOTP through the re-auth dialog (REST reauth_required)",
+    async () => {
+      await expireReauth();
+      await clickText("Set up");
+      await waitFor("reauth dialog", () => evaluate("!!document.querySelector('#reauth-form')"));
+      await shots("22-reauth-dialog");
+      await confirmReauth("alice-password-2");
+      await waitFor("qr", () =>
+        evaluate("!!document.querySelector('#totp-setup-form svg[role=img] path')"),
+      );
+      await checkCredentialForm("#totp-setup-form", {
+        "totp-setup-code": "one-time-code",
+      });
+    },
+  );
+
+  await shots("23-totp-setup-dialog");
+
+  await step("security: TOTP code confirmed -> recovery codes in a non-wrapping grid", async () => {
+    await typeInto("#totp-setup-code", "123456");
+    await clickText("Confirm code");
+    await waitFor("codes", hasText("RC00-"));
+    const wraps = await evaluate(
+      "[...document.querySelectorAll('[role=dialog] ul li')].some(li => li.getBoundingClientRect().height > 30)",
+    );
+    if (wraps) throw new Error("a recovery code wraps");
+  });
+
+  await shots("24-recovery-codes-dialog");
+
+  await step("security: codes confirmed, status on, recovery count shown", async () => {
+    await clickSelector("#codes-saved");
+    await clickText("I have saved the codes");
+    await waitFor("on", hasText("10 left"));
+  });
+
+  await step("security: add a passkey (virtual authenticator)", async () => {
+    await send("WebAuthn.enable");
+    ({ authenticatorId } = await send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    }));
+    await clickText("Add passkey");
+    await waitFor("name dialog", () => evaluate("!!document.querySelector('#passkey-name')"));
+    await shots("25-add-passkey");
+    await typeInto("#passkey-name", "Headless Chrome");
+    await clickText("Continue");
+    await waitFor("added", hasText("Passkey “Headless Chrome” was added."));
+  });
+
+  await step("security: rename a passkey (re-auth over WS)", async () => {
+    await expireReauth();
+    await clickSelector("button[aria-label='Rename: Headless Chrome']");
+    await typeInto("#passkey-name", "CI laptop");
+    await clickText("Save changes");
+    await confirmReauth("alice-password-2");
+    await waitFor("renamed", hasText("Passkey renamed to “CI laptop”."));
+  });
+
+  await step("security: delete a passkey", async () => {
+    await clickSelector("button[aria-label='Delete: CI laptop']");
+    await waitFor("confirm", hasText("Remove “CI laptop”?"));
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("deleted", hasText("Passkey “CI laptop” was removed."));
+  });
+
+  await step("security: regenerate recovery codes", async () => {
+    await clickText("Generate new codes");
+    await waitFor("confirm", hasText("Generate new recovery codes?"));
+    await clickSelector("[role=dialog] button.bg-primary");
+    await waitFor("codes", hasText("RC00-"));
+    await clickSelector("#codes-saved");
+    await clickText("I have saved the codes");
+  });
+
+  await step("security: revoke another session (live list)", async () => {
+    // A second session of alice, signed in through REST from this browser (cookie-less fetch).
+    await evaluate(
+      "fetch('/api/v1/auth/login', { method: 'POST', credentials: 'omit', headers: { 'content-type': 'application/json', 'x-requested-with': 'code-security-scan' }, body: JSON.stringify({ username: 'alice', password: 'alice-password-2' }) }).then(r => r.status)",
+    );
+    // No event announces a new sign-in (the list refetches every minute): reload to see it.
+    await navigate(`${BASE}/account/security`, "Sign-in not finished");
+    await evaluate("document.querySelector('main').scrollTo(0, 99999)");
+    await clickText("Sign out other sessions");
+    await waitFor("confirm", hasText("Sign out all other sessions?"));
+    await shots("26-revoke-others-dialog");
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("revoked", hasText("All other sessions were signed out."));
+    await waitFor("only this", hasText("No other active sessions."));
+  });
+
+  await step("security: turn TOTP off (user, policy off)", async () => {
+    await clickText("Turn off");
+    await waitFor("confirm", hasText("Turn off two-step verification?"));
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("off", hasText("Two-step verification is off."));
+  });
+
+  await step("not-found page inside the shell", async () => {
+    await navigate(`${BASE}/no-such-page`, "Page not found");
+  });
+
+  await shots("27-not-found");
+
+  await step("security (admin): TOTP cannot be turned off", async () => {
+    await removeAuthenticator();
+    await clickSelector("button[aria-label='User menu']");
+    await clickText("Sign out");
+    await waitFor("sign-in", hasText("Welcome back"));
+    await typeInto("#username", ADMIN.username);
+    await typeInto("#password", ADMIN.password);
+    await clickText("Sign in");
+    await waitFor("second factor", atPath("/sign-in/second-factor"));
+    await typeInto("#totp", "123456");
+    await clickText("Verify");
+    await waitFor("projects", atPath("/projects"), 15000);
+    await navigate(`${BASE}/account/security`, "Active sessions");
+    await waitFor("required", hasText("Required for administrators."));
+    if ((await bodyText()).includes("Turn off")) throw new Error("admin is offered Turn off");
+  });
+
+  await shots("28-security-admin");
+
+  await step("account (cs): Czech texts", async () => {
+    await clickSelector("header button[aria-label^='Language']");
+    await clickSelector("[role=menuitemradio][lang=cs]");
+    await waitFor("czech", hasText("Dvoufázové ověření"));
+    await shots("29-security-admin-cs");
+    await clickSelector("header button[aria-label^='Jazyk']");
+    await clickSelector("[role=menuitemradio][lang=en]");
+    await waitFor("english", hasText("Two-step verification"));
+  });
+
+  // --- administration screens (/admin/users, /admin/github, /admin/audit) ---------------------
+  // The admin is signed in (password + TOTP) by the "security (admin)" step above.
+  const dialogOpen = () => evaluate("!!document.querySelector('[role=dialog]')");
+  const dialogClosed = async () => !(await dialogOpen());
+
+  await step("admin: users list with search, filters and the admin navigation", async () => {
+    await clickSelector("aside a[href='/admin/users']");
+    await waitFor("users", atPath("/admin/users"));
+    await waitFor("list", hasText("Carol Svobodová"));
+    const t = await bodyText();
+    if (!t.includes("Main admin")) throw new Error("bootstrap admin not marked");
+    if (!t.includes("Locked")) throw new Error("locked status missing");
+    if (t.includes("Gina Veselá")) throw new Error("disabled user shown without the filter");
+    await clickText("Show disabled");
+    await waitFor("disabled user", hasText("Gina Veselá"));
+  });
+
+  await shots("40-admin-users");
+
+  await step("admin: search without results, then cleared", async () => {
+    await typeInto("input[name=q]", "zzz-nobody");
+    await waitFor("no results", hasText("No matching users"));
+    await shots("40b-admin-users-no-results");
+    await clickText("Clear filters");
+    await waitFor("list back", hasText("Carol Svobodová"));
+  });
+
+  await step("admin: create user (form attributes, generated password shown once)", async () => {
+    await clickText("New user");
+    await waitFor("dialog", () => evaluate("!!document.querySelector('#create-user-form')"));
+    await checkCredentialForm("#create-user-form", {
+      "cu-username": "off",
+      "cu-password": "off",
+    });
+    await typeInto("#cu-username", "tereza");
+    await typeInto("#cu-display-name", "Tereza Malá");
+    await typeInto("#cu-email", "tereza@example.com");
+    await clickText("Generate");
+    const pw = await evaluate("document.querySelector('#cu-password').value");
+    if (!pw || pw.length < 12) throw new Error(`generated password length ${pw?.length}`);
+    await shots("41-admin-create-user");
+    await clickSelector("#create-user-form button[type=submit]");
+    await waitFor("created", hasText("User created"));
+    if (!(await bodyText()).includes(pw)) throw new Error("initial password not shown");
+    const url = await evaluate("location.href");
+    if (url.includes(pw)) throw new Error("password in the URL");
+  });
+
+  await shots("42-admin-user-created");
+
+  await step("admin: user detail opens from the created dialog", async () => {
+    await clickText("Open user");
+    await waitFor("detail", hasText("Sign-in security"));
+    await waitFor("name", hasText("Tereza Malá"));
+    if (!(await pathname()).startsWith("/admin/users/")) throw new Error(await pathname());
+  });
+
+  await shots("43-admin-user-detail", {
+    beforePhone: async () => evaluate("window.scrollTo(0, 0)"),
+  });
+
+  await step("admin: user detail (phone) scrolled to the bottom", async () => {
+    await setViewport("phone");
+    await evaluate(
+      "[...document.querySelectorAll('h2')].find(h => h.innerText === 'Sign-in security').scrollIntoView()",
+    );
+    for (const theme of ["light", "dark"]) {
+      await setTheme(theme);
+      await shot(`43b-admin-user-detail-security-phone-${theme}`);
+    }
+    await evaluate("document.querySelector('main').scrollTo(0, 99999)");
+    for (const theme of ["light", "dark"]) {
+      await setTheme(theme);
+      await shot(`43c-admin-user-detail-bottom-phone-${theme}`);
+    }
+    await evaluate("document.querySelector('main').scrollTo(0, 0)");
+    await setViewport("desktop");
+    await setTheme("light");
+  });
+
+  await step("admin: disable needs a confirmation naming the user", async () => {
+    await clickText("Disable account");
+    await waitFor("confirm", hasText("Disable Tereza Malá?"));
+    await shots("44-admin-confirm-disable");
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("disabled", hasText("Tereza Malá was disabled."));
+    await waitFor("enable offered", hasText("Enable account"));
+  });
+
+  await step("admin: reset password goes through re-auth and shows the password once", async () => {
+    await expireReauth();
+    await clickText("Reset password");
+    await waitFor("form", () => evaluate("!!document.querySelector('#reset-password-form')"));
+    await checkCredentialForm("#reset-password-form", { "rp-password": "off" });
+    await clickText("Generate");
+    const pw = await evaluate("document.querySelector('#rp-password').value");
+    await clickSelector("#reset-password-form button[type=submit]");
+    await confirmReauth(ADMIN.password);
+    await waitFor("done", hasText("Password reset"), 15000);
+    if (!(await bodyText()).includes(pw)) throw new Error("new password not shown");
+    await shots("45-admin-reset-password-done");
+    await evaluate(
+      "[...document.querySelectorAll('[role=dialog] button:not([aria-label])')].find(b => b.innerText.trim() === 'Close').click()",
+    );
+    await waitFor("closed", dialogClosed);
+  });
+
+  await step("admin: the main administrator cannot be deleted, disabled or reset", async () => {
+    await navigate(`${BASE}/admin/users`, "Carol Svobodová");
+    await clickText("Main Admin");
+    await waitFor("detail", hasText("This is the main administrator."));
+    const disabled = await evaluate(
+      `[...document.querySelectorAll('button')].filter(b => ['Delete user','Disable account','Reset password','Reset second factors'].includes(b.innerText.trim())).map(b => b.disabled)`,
+    );
+    if (disabled.length !== 4 || disabled.some((d) => !d))
+      throw new Error(`protected actions enabled: ${JSON.stringify(disabled)}`);
+  });
+
+  await step("admin: deleting a user (re-auth not needed for a user) leaves the list", async () => {
+    // Tereza was disabled above: only listed with "Show disabled".
+    await navigate(`${BASE}/admin/users?disabled=1`, "Tereza Malá");
+    await clickText("Tereza Malá");
+    await waitFor("detail", hasText("Sign-in security"));
+    await clickText("Delete user");
+    await waitFor("confirm", hasText("Delete Tereza Malá?"));
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("back on list", atPath("/admin/users"));
+    await waitFor("toast", hasText("Tereza Malá was deleted."));
+  });
+
+  await step("admin: GitHub credentials list with status, expiry and projects", async () => {
+    await clickSelector("aside a[href='/admin/github']");
+    await waitFor("list", hasText("acme-readonly"));
+    const t = await bodyText();
+    if (!t.includes("legacy-bot")) throw new Error("second credential missing");
+    if (!t.includes("expire within 14 days")) throw new Error("expiry banner missing");
+  });
+
+  await shots("46-admin-github");
+
+  await step("admin: add a credential (token write-only, re-auth)", async () => {
+    await expireReauth();
+    await clickText("Add credential");
+    await waitFor("form", () => evaluate("!!document.querySelector('#create-credential-form')"));
+    await checkCredentialForm("#create-credential-form", { "gc-token": "off" });
+    const type = await evaluate("document.querySelector('#gc-token').type");
+    if (type !== "password") throw new Error(`token input type ${type}`);
+    await typeInto("#gc-name", "ci-readonly");
+    await typeInto("#gc-token", "github_pat_e2eTOKENabcdefghij1234567890");
+    await shots("47-admin-github-create");
+    await clickSelector("#create-credential-form button[type=submit]");
+    await confirmReauth(ADMIN.password);
+    await waitFor("saved", hasText("Credential “ci-readonly” was saved."), 15000);
+    await waitFor("hint", hasText("••••7890"));
+    if ((await bodyText()).includes("e2eTOKEN")) throw new Error("token shown after saving");
+  });
+
+  await step("admin: deleting a credential in use is refused with the projects named", async () => {
+    await clickSelector("button[aria-label='Actions for acme-readonly']");
+    await clickText("Delete");
+    await waitFor("confirm", hasText("Delete “acme-readonly”?"));
+    await clickSelector("[role=dialog] button.bg-destructive");
+    await waitFor("refusal", hasText("still used by projects"), 15000);
+    if (!(await dialogOpen())) throw new Error("dialog closed on refusal");
+    await shots("48-admin-github-delete-refused");
+    await clickText("Cancel");
+    await waitFor("closed", dialogClosed);
+  });
+
+  await step("admin: audit log, newest first, with the per-day chart", async () => {
+    await clickSelector("aside a[href='/admin/audit']");
+    await waitFor("log", hasText("Entries shown"));
+    await waitFor("own action", hasText("ci-readonly"));
+    const svg = await evaluate("!!document.querySelector('svg[role=img]')");
+    if (!svg) throw new Error("per-day chart missing");
+  });
+
+  await shots("49-admin-audit");
+
+  await step("admin: audit entry expands into the recorded details as text", async () => {
+    await clickSelector("ul[aria-label='Audit log'] li button[aria-expanded=false]");
+    await waitFor("details", hasText("Details recorded"));
+    await shots("50-admin-audit-expanded");
+  });
+
+  await step("admin: audit filters (action area) and the filtered empty state", async () => {
+    await clickSelector("button[aria-controls=audit-filters]");
+    await waitFor("filters", () => evaluate("!!document.querySelector('#af-action')"));
+    await evaluate(
+      "(() => { const s = document.querySelector('#af-action'); s.value = 'github_credential.'; s.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    );
+    await waitFor("filtered", async () => (await evaluate("location.search")).includes("action="));
+    await waitFor("only credential actions", async () => {
+      const t = await bodyText();
+      return t.includes("github_credential.created") && !t.includes("auth.login.password");
+    });
+    await shots("51-admin-audit-filtered");
+    await typeInto("#af-target-id", "00000000-0000-4000-8000-000000000000");
+    await waitFor("empty", hasText("No matching entries"));
+    await clickText("Clear filters");
+    await waitFor("cleared", async () => (await evaluate("location.search")) === "");
+  });
+
+  await step("admin (cs): Czech texts on the users screen", async () => {
+    await clickSelector("aside a[href='/admin/users']");
+    await waitFor("users", hasText("Carol Svobodová"));
+    await clickSelector("header button[aria-label^='Language']");
+    await clickSelector("[role=menuitemradio][lang=cs]");
+    await waitFor("czech", hasText("Nový uživatel"));
+    await shots("52-admin-users-cs");
+    await clickSelector("header button[aria-label^='Jazyk']");
+    await clickSelector("[role=menuitemradio][lang=en]");
+    await waitFor("english", hasText("New user"));
   });
 
   if (INSECURE_BASE) {

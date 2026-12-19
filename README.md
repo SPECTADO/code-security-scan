@@ -26,7 +26,7 @@ The plan has four stages (details in [`BRIEF.md`](BRIEF.md)).
 
 | stage | scope | status |
 |---|---|---|
-| 1 | Foundation: local accounts with password, TOTP and passkeys; roles and per-project access; projects and GitHub credentials; audit log; encrypted secrets; job queue; Docker Compose deployment; web UI in English and Czech | backend implemented and verified end to end; the new React web UI has its first screens (setup, sign-in flows, project list, project detail with members and settings) awaiting approval of the look, the remaining screens (users, GitHub credentials, audit log, account) are placeholders |
+| 1 | Foundation: local accounts with password, TOTP and passkeys; roles and per-project access; projects and GitHub credentials; audit log; encrypted secrets; job queue; Docker Compose deployment; web UI in English and Czech | backend implemented and verified end to end; the React web UI covers every stage 1 screen (setup, sign-in flows, project list, project detail with members and settings, account and security, and for administrators users, GitHub credentials and the audit log), checked end to end against a real deployment |
 | 2 | Scanning: repository mapping, LLM agents, findings, LLM connectors, scan containers | NOT implemented |
 | 3 | Pull request scans and live verification against a stage environment | NOT implemented |
 | 4 | SSO (OIDC) and further integrations | NOT implemented |

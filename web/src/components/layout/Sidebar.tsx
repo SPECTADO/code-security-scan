@@ -5,6 +5,8 @@ import {
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   ScrollTextIcon,
+  ShieldCheckIcon,
+  UserRoundIcon,
   UsersIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -20,6 +22,8 @@ interface NavItem {
   to: string;
   label: MessageKey;
   icon: LucideIcon;
+  /** Active only on this exact path (not on its sub-paths). */
+  end?: boolean;
 }
 
 const MAIN: NavItem[] = [{ to: "/projects", label: "nav.projects", icon: FolderGit2Icon }];
@@ -28,6 +32,11 @@ const ADMIN: NavItem[] = [
   { to: "/admin/users", label: "nav.users", icon: UsersIcon },
   { to: "/admin/github", label: "nav.github_credentials", icon: KeyRoundIcon },
   { to: "/admin/audit", label: "nav.audit_log", icon: ScrollTextIcon },
+];
+// The signed-in user's own account (every user).
+const ACCOUNT: NavItem[] = [
+  { to: "/account", label: "account.tab_profile", icon: UserRoundIcon, end: true },
+  { to: "/account/security", label: "account.tab_security", icon: ShieldCheckIcon },
 ];
 
 function Item({
@@ -44,6 +53,7 @@ function Item({
   const link = (
     <NavLink
       to={item.to}
+      end={item.end}
       onClick={onNavigate}
       aria-label={collapsed ? label : undefined}
       className={({ isActive }) =>
@@ -115,6 +125,22 @@ export function SidebarContent({
             </ul>
           </div>
         ) : null}
+        <div>
+          {collapsed ? (
+            <div className="mx-2 mb-2 h-px bg-border" />
+          ) : (
+            <p className="mb-1.5 px-2.5 text-[0.6875rem] font-semibold tracking-wider text-subtle-foreground uppercase">
+              {t("nav.account")}
+            </p>
+          )}
+          <ul className="flex flex-col gap-0.5">
+            {ACCOUNT.map((i) => (
+              <li key={i.to}>
+                <Item item={i} collapsed={collapsed} onNavigate={onNavigate} />
+              </li>
+            ))}
+          </ul>
+        </div>
       </nav>
       {footer}
       <div

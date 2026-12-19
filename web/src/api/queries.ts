@@ -81,11 +81,27 @@ export function invalidateForEvent(qc: QueryClient, e: EventMessage): void {
     case "user.updated":
     case "user.deleted":
       void qc.invalidateQueries({ queryKey: ["users.list"] });
+      {
+        const userId = dataField(e, "user_id");
+        if (userId) void qc.invalidateQueries({ queryKey: ["users.get", { id: userId }] });
+      }
       return;
     case "github_credential.created":
     case "github_credential.updated":
     case "github_credential.deleted":
       void qc.invalidateQueries({ queryKey: ["github_credentials.list"] });
+      {
+        const credId = dataField(e, "github_credential_id");
+        if (credId)
+          void qc.invalidateQueries({ queryKey: ["github_credentials.get", { id: credId }] });
+      }
+      return;
+    // Own account (implicit `user` topic). `me.updated` also refreshes the session's `me`.
+    case "session.revoked":
+      void qc.invalidateQueries({ queryKey: ["me.sessions.list"] });
+      return;
+    case "me.updated":
+      void qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("me.") });
       return;
     case "events.lagged":
       void qc.invalidateQueries();

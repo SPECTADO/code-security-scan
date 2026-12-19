@@ -15,8 +15,12 @@ const TotpEnrolPage = lazy(() => auth().then((m) => ({ default: m.TotpEnrolPage 
 const AppShell = lazy(() => app().then((m) => ({ default: m.AppShell })));
 const ProjectListPage = lazy(() => app().then((m) => ({ default: m.ProjectListPage })));
 const ProjectDetailPage = lazy(() => app().then((m) => ({ default: m.ProjectDetailPage })));
-const PlaceholderPage = lazy(() => app().then((m) => ({ default: m.PlaceholderPage })));
 const NotFoundPage = lazy(() => app().then((m) => ({ default: m.NotFoundPage })));
+const AccountPage = lazy(() => app().then((m) => ({ default: m.AccountPage })));
+const UsersPage = lazy(() => app().then((m) => ({ default: m.UsersPage })));
+const UserDetailPage = lazy(() => app().then((m) => ({ default: m.UserDetailPage })));
+const GithubCredentialsPage = lazy(() => app().then((m) => ({ default: m.GithubCredentialsPage })));
+const AuditLogPage = lazy(() => app().then((m) => ({ default: m.AuditLogPage })));
 
 function Loading() {
   return (
@@ -80,28 +84,37 @@ export function AppRoutes() {
           <Route index element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectListPage />} />
           <Route path="/projects/:id/*" element={<ProjectDetailPage />} />
-          <Route path="/account" element={<PlaceholderPage titleKey="nav.account" />} />
+          <Route path="/account/*" element={<AccountPage />} />
+          {/* Administration: non-admins get the not-found page (the API refuses them anyway). */}
           <Route
             path="/admin/users"
             element={
-              <RequireAdmin>
-                <PlaceholderPage titleKey="nav.users" />
+              <RequireAdmin fallback={<NotFoundPage />}>
+                <UsersPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/admin/users/:id"
+            element={
+              <RequireAdmin fallback={<NotFoundPage />}>
+                <UserDetailPage />
               </RequireAdmin>
             }
           />
           <Route
             path="/admin/github"
             element={
-              <RequireAdmin>
-                <PlaceholderPage titleKey="nav.github_credentials" />
+              <RequireAdmin fallback={<NotFoundPage />}>
+                <GithubCredentialsPage />
               </RequireAdmin>
             }
           />
           <Route
             path="/admin/audit"
             element={
-              <RequireAdmin>
-                <PlaceholderPage titleKey="nav.audit_log" />
+              <RequireAdmin fallback={<NotFoundPage />}>
+                <AuditLogPage />
               </RequireAdmin>
             }
           />

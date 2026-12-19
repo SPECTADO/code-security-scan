@@ -5,10 +5,10 @@ describes the structure as built; decisions and their reasons are in `docs/adr/`
 **stage 1 backend is implemented** and verified end to end (API tests against PostgreSQL and a
 headless-browser run against the Docker Compose deployment, in TLS and in `ALLOW_UNSECURE_WEB`
 mode): accounts, sessions, TOTP, passkeys, roles, projects, GitHub credentials, audit log,
-encrypted secrets, job queue. The web UI is a React app in `web/` (ADR 0023) with its first
-screens (setup, sign-in flows, project list, project detail); the administration screens are
-placeholders until the look is approved. The browser talks to the API over one WebSocket
-(ADR 0024, `docs/api/ws-protocol.md`); REST is left only for session flows, health and config.
+encrypted secrets, job queue. The web UI is a React app in `web/` (ADR 0023) covering every
+stage 1 screen (setup, sign-in flows, projects with members and settings, account and security,
+and for administrators users, GitHub credentials and the audit log). The browser talks to the
+API over one WebSocket (ADR 0024, `docs/api/ws-protocol.md`); REST is left only for session flows, health and config.
 TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). Scans, findings and LLM connectors
 (stage 2 and later) do not exist yet; the worker only runs the job loop.
 
@@ -182,9 +182,13 @@ logout, revocation, expiry, idle timeout, a disabled account or a role change se
 - `TEST_DATABASE_URL=postgres://… cargo test --workspace` — also runs migrations, secrets,
   audit append-only, job queue and session store tests against a real PostgreSQL.
 - `cd web && pnpm typecheck && pnpm lint && pnpm test && pnpm build` — the web UI (Vitest covers
-  the WS client, the password-manager markup of every credential form, and that the UI's method
-  list equals `ws-protocol.md` § 8, as a Rust unit test does for the API's method table).
+  the WS client, the password-manager markup of every credential form, that the UI's method
+  list equals `ws-protocol.md` § 8, as a Rust unit test does for the API's method table, and the
+  wire contract: `web/src/api/types.ts` against `web/tests/fixtures/wire-contract.json`, which
+  `crates/api/tests/wire_contract.rs` writes from the real Rust DTOs and keeps current).
 - `python3 -I deploy/tests/test_deploy.py` — compose invariants, proxy/TLS/CSP and image checks,
   database roles (needs Docker).
-- `node web/scripts/e2e-stack.mjs` — headless Chrome against a fresh deployment (setup, TOTP,
-  sign-in, projects, non-member 404, session revocation, removed REST endpoints).
+- `node web/scripts/e2e-stack.mjs` — headless Chrome against a fresh, throwaway deployment
+  (setup, TOTP, sign-in, projects with members, settings and archiving, every admin screen,
+  every account screen including passkeys through a virtual authenticator, re-auth prompts,
+  non-member and non-admin refusals, session revocation, removed REST endpoints).

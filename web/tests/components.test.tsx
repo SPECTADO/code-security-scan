@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "@/app/App";
+import { ToastProvider } from "@/components/feedback/Toaster";
 import { Donut } from "@/components/viz/Donut";
 import { ProgressRing } from "@/components/viz/ProgressRing";
 
@@ -85,5 +86,19 @@ describe("insecure transport warning", () => {
     render(<App />);
     await waitFor(() => expect(document.getElementById("sign-in-form")).not.toBeNull());
     expect(screen.getByTestId("insecure-transport-bar").textContent).toMatch(/http/i);
+  });
+});
+
+describe("Toaster placement", () => {
+  it("sits at the top on phones (bottom sheets keep their buttons) and bottom right from sm", () => {
+    render(
+      <ToastProvider closeLabel="Close">
+        <span />
+      </ToastProvider>,
+    );
+    const classes = screen.getByTestId("toaster").className.split(/\s+/);
+    expect(classes).toContain("top-0");
+    expect(classes).not.toContain("bottom-0");
+    expect(classes).toEqual(expect.arrayContaining(["sm:top-auto", "sm:bottom-0", "sm:items-end"]));
   });
 });

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { ErrorBoundary } from "@/features/system/ErrorBoundary";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { InsecureTransportBar } from "./InsecureTransportBar";
@@ -90,7 +91,10 @@ export function AppShell() {
           </header>
           <main id="main" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="mx-auto w-full max-w-6xl px-4 pt-5 pb-16 sm:px-6 sm:pt-7 lg:px-8">
-              <Outlet />
+              {/* A crash of one page keeps the shell usable; navigating away clears it. */}
+              <ErrorBoundary variant="panel" resetKey={location.pathname}>
+                <Outlet />
+              </ErrorBoundary>
             </div>
           </main>
         </div>

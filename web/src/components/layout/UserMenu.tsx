@@ -1,4 +1,4 @@
-import { LogOutIcon, UserRoundCogIcon } from "lucide-react";
+import { LogOutIcon, ShieldCheckIcon, UserRoundCogIcon } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useMe, useSession } from "@/app/session";
 import { Avatar } from "@/components/ui/avatar";
@@ -45,6 +45,9 @@ export function UserMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => navigate("/account")}>
           <UserRoundCogIcon /> {t("user_menu.account")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => navigate("/account/security")}>
+          <ShieldCheckIcon /> {t("account.tab_security")}
         </DropdownMenuItem>
         <div className="md:hidden">
           <DropdownMenuSeparator />

@@ -1,9 +1,10 @@
 // Wire types of the `/api/v1` REST endpoints and the `css.v1` WebSocket protocol.
 //
-// HAND-WRITTEN MIRROR of `crates/api-types` (fallback mechanism of docs/frontend.md § Types).
-// The planned generator (`ts-rs` behind a `ts` feature of `crates/api-types`) needs a change to
-// the Rust crate and is not in place yet; until it is, every change here must match the Rust type
-// of the same name, `docs/api/stage1.md` and `docs/api/ws-protocol.md`. Never invent a field.
+// HAND-WRITTEN MIRROR of `crates/api-types` (docs/frontend.md § Types). Every change here must
+// match the Rust type of the same name; never invent a field. The contract test keeps them in
+// step: `src/api/schema.ts` describes each type as data (tied to these types at compile time),
+// and `tests/wire-contract.test.ts` checks it against examples the backend writes to
+// `tests/fixtures/wire-contract.json` (`crates/api/tests/wire_contract.rs`).
 //
 // Conventions: UUIDs and RFC 3339 timestamps are `string`; `serde_json::Value` is `unknown`;
 // a Rust `Option<T>` that is always serialised is `T | null`; one that is skipped when `None` is
@@ -74,7 +75,6 @@ export type ErrorCode =
   | "internal"
   | "not_implemented"
   | "service_unavailable"
-  // New in ws-protocol.md § 3 (to be added to api_types::ErrorCode).
   | "unknown_method"
   | "tls_required";
 

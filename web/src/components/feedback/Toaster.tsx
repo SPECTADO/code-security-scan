@@ -41,9 +41,12 @@ export function ToastProvider({
   return (
     <ToastContext.Provider value={value}>
       {children}
+      {/* Phones: at the top, so a toast never covers the action buttons of a bottom sheet.
+          From `sm`: bottom right. */}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-[60] flex flex-col items-center gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-end"
+        data-testid="toaster"
+        className="pointer-events-none fixed inset-x-0 top-0 z-[60] flex flex-col items-center gap-2 p-4 pt-[max(1rem,env(safe-area-inset-top))] sm:top-auto sm:bottom-0 sm:items-end sm:pt-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))]"
       >
         {toasts.map((x) => (
           <div

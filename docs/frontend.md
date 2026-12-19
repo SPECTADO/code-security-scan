@@ -1,8 +1,9 @@
 # Frontend structure (`web/`)
 
-Status: **implemented 2026-12-19: the first screens** (setup, sign-in with second factor,
-password change, TOTP enrolment, project list, project detail with members and settings); the
-account and administration screens are placeholders until the look is approved. Deviations from
+Status: **implemented 2026-12-19: all stage 1 screens**: setup, sign-in with second factor,
+password change, TOTP enrolment, project list, project detail with members and settings, account
+(profile, password, two-step verification, recovery codes, passkeys, sessions), and for
+administrators users, GitHub credentials and the audit log, plus not-found and error screens. Deviations from
 the design below are marked "As built". Decisions: ADR 0023 (React frontend),
 ADR 0024 (WebSocket-first transport), ADR 0025 (TLS and `ALLOW_UNSECURE_WEB`). Wire protocol:
 [`docs/api/ws-protocol.md`](api/ws-protocol.md).
@@ -48,8 +49,9 @@ web/
       routes.tsx                route table (React Router, declarative mode)
       guards.tsx                RequireSession / RequireFull / RequireAdmin (UI only)
     api/
-      generated/                TS types generated from crates/api-types (never edited by hand)
-      methods.ts                typed WS method map: name -> { params, result } (generated)
+      types.ts                  DTO types, hand-written mirror of crates/api-types (see Types)
+      schema.ts                 runtime description of the same types for the wire contract test
+      methods.ts                typed WS method map: name -> { params, result }
       rest.ts                   fetch wrapper for the remaining REST endpoints
       ws/client.ts              connection manager (one per tab, outside React)
       ws/protocol.ts            envelope types: request, response, event, hello, error
@@ -68,13 +70,19 @@ web/
                                 LanguageSwitcher, ThemeToggle, UserMenu, InsecureTransportBar,
                                 ConnectionStatus
       viz/                      Sparkline (SVG), Donut (SVG), SeverityBar (SVG), TrendChart (canvas)
-      feedback/                 EmptyState, ErrorState, Skeleton, Toasts
+      feedback/                 EmptyState, ErrorState, Skeleton, Toasts (top on phones, bottom
+                                right from `sm`, so they never cover a sheet's buttons),
+                                ConfirmDialog
     features/
       auth/                     SignIn, SecondFactor, PasswordChange, TotpEnrol, Setup, ReauthDialog
       projects/                 ProjectList, ProjectDetail (first three sample screens with SignIn)
-      account/, admin/          later screens (after the look is approved)
+      account/                  Profile and Security (password, TOTP, recovery codes, passkeys,
+                                sessions)
+      system/                   NotFound, ErrorBoundary
+      admin/                    Users (list, create, detail), GitHub credentials, audit log (admin only)
     lib/                        formatting, severity/state helpers, useMediaQuery
-  tests/                        Vitest unit tests (ws client, i18n parity, guards, viz)
+  tests/                        Vitest unit tests (ws client, i18n parity, guards, viz, wire
+                                contract against fixtures/wire-contract.json)
 ```
 
 ## Routing
@@ -127,12 +135,30 @@ REST calls (`api/rest.ts`) use `credentials: "same-origin"` and send
 
 Chosen: **generated TypeScript from the Rust types**, with a drift check.
 
-**As built (interim):** the types are hand-written in `web/src/api/types.ts`. What is locked
-today is the method list: a Vitest test checks `web/src/api/methods.ts` against
-`ws-protocol.md` § 8, and a Rust unit test checks the API's method table against the same
-section, so a method added or renamed on one side fails a test. Field-level drift between the DTOs
-and `types.ts` is **not** checked yet; the generator (or the golden-fixture fallback below) is
-still to be added, and until then every DTO change must update `types.ts` in the same change.
+**As built: the golden-fixture fallback** (no generator added). The types are hand-written in
+`web/src/api/types.ts` and `web/src/api/ws/protocol.ts`; drift is caught by a contract test in
+three parts:
+
+- `crates/api/tests/wire_contract.rs` serialises a full example of every DTO the UI uses and
+  records, per field, whether serde may omit it and whether it may be `null` (found by trying
+  serde, so `skip_serializing_if`, `default` and `Option` are all reflected), the values of every
+  enum (an exhaustive `match`, so a new variant fails to compile until listed), the WS method
+  table with each method's params and result type (bound to the real operation functions at
+  compile time and compared with the dispatcher's list), and the audit action names. It writes
+  `web/tests/fixtures/wire-contract.json` and fails when the committed file is stale; regenerate
+  with `UPDATE_WIRE_CONTRACT=1 cargo test -p api --test wire_contract`.
+- `web/src/api/schema.ts` describes the same types as runtime checks; compile-time equality checks
+  make `pnpm typecheck` fail when a description and its TS type differ.
+- `web/tests/wire-contract.test.ts` checks the fixture against the descriptions: same type set,
+  every field present with the right optional / nullable shape, enum values, method names and
+  types, and one Czech and English label per audit action.
+
+So a DTO change in Rust fails `cargo test` until the fixture is regenerated, and then fails
+`pnpm test` until `types.ts` and `schema.ts` follow. Separately, a Vitest test checks
+`web/src/api/methods.ts` against `ws-protocol.md`, and a Rust unit test checks the API's method
+table against the same document.
+
+The original plan, kept for reference:
 
 - `crates/api-types` gets an optional `ts` feature that derives TypeScript definitions (`ts-rs`,
   if it meets the 7-day rule at the time of adding; otherwise an equivalent generator). Timestamps
@@ -202,6 +228,12 @@ failed in the NSH UI during setup):
   TLS stack, because managers and passkeys behave differently without a trusted certificate.
   As built: the markup is enforced by `web/tests/credential-forms.test.tsx`; the manual check with
   real password managers has not been done yet.
+- credentials an administrator types for **someone else** (a new user's initial password, a reset
+  password, a GitHub token) use `autocomplete="off"`, not `new-password`: a manager would offer to
+  save them as the administrator's own login and overwrite it. The token field is `type=password`
+  and never prefilled; generated passwords are shown once, in the dialog that created them, and are
+  not kept in the query cache (`gcTime: 0` on those mutations). As built: enforced by
+  `web/tests/admin.test.tsx` and the headless walk.
 
 ## Deployment
 
@@ -220,6 +252,13 @@ serves `dist/` with Caddy as uid 10001.
   `PUBLIC_ORIGIN=http://localhost:5173` and `ALLOW_UNSECURE_WEB=true` (warning bar visible), or the
   full Docker stack over `https://localhost:<port>` with Caddy's internal CA.
 - End to end: `web/scripts/e2e-stack.mjs` drives headless Chrome through a fresh deployment
-  (setup, TOTP enrolment, sign-in, project list and detail, non-member `not_found` over WS,
-  session revocation closing the socket, removed REST endpoints `404`, TLS redirect, no CSP
-  violations) and saves screenshots.
+  (setup, TOTP enrolment, sign-in, project list and detail, members and settings and archiving,
+  users (create, reset password, reset two-step, lock and unlock, disable, delete), GitHub
+  credentials (create, edit, replace token, refused and allowed delete), the audit log (list,
+  details, filter), the account screens as a plain user (password, TOTP, recovery codes,
+  passkeys through the CDP virtual authenticator, sessions), re-authentication prompts,
+  admin URLs `not found` and admin methods `forbidden` for a plain user, session revocation
+  closing the socket, removed REST endpoints `404`, TLS redirect, no CSP violations) and saves
+  screenshots in both themes at desktop and phone sizes. Run it against a throwaway Compose
+  project: it creates users and credentials. `--db-container` lets it end a re-authentication
+  window early through `psql` in that container.
