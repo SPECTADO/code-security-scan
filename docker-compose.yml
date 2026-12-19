@@ -1,0 +1,305 @@
+# Code Security Scan, stage 1 deployment. See docs/deployment.md.
+#
+#   cp .env.example .env && chmod 0600 .env   # then edit it (PUBLIC_ORIGIN, SITE_ADDRESS, passwords)
+#   install -d -m 0700 secrets && (umask 077 && openssl rand -base64 32 > secrets/master_key)
+#   sudo chown 10001:10001 secrets/master_key && sudo chmod 0400 secrets/master_key   # Linux hosts
+#   docker compose up -d --build
+# (README.md and docs/deployment.md explain the key permissions, also for Docker Desktop.)
+#
+# Networks (internal ones have no route to the outside world):
+#   web    internal  proxy <-> frontend
+#   app    internal  proxy <-> api
+#   db     internal  postgres, db-roles/db-grants, migrate, api, worker   (never published)
+#   public           proxy only (published ports, ACME)
+#
+# Database roles (deploy/postgres/db-roles.sh, docs/deployment.md "Database roles"): the image's
+# superuser (POSTGRES_ADMIN_USER) is used only by the one-shot db-roles/db-grants services (the same
+# script before and after the migrations). migrate connects as
+# scanner_owner (owns the schema), api and scanctl as scanner_app (data only; audit_log is
+# INSERT/SELECT), the worker as scanner_worker (the jobs table only). None of them is a superuser.
+
+name: code-security-scan
+
+x-backend-build: &backend-build
+  context: .
+  dockerfile: deploy/backend.Dockerfile
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+
+# .env is passed to api and worker as env_file (application settings), but it also holds the
+# compose-level database passwords. Each service gets only the one password inside its own
+# DATABASE_URL: these blank the rest.
+x-no-db-passwords: &no-db-passwords
+  POSTGRES_PASSWORD: ""
+  DB_OWNER_PASSWORD: ""
+  DB_APP_PASSWORD: ""
+  DB_WORKER_PASSWORD: ""
+
+services:
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    # Not root: the image's /data/caddy and /config/caddy are world-writable (sticky), so uid 10001
+    # can keep certificates there. Binding 80/443 needs no capability: unprivileged ports start
+    # at 80 in this container's network namespace (Docker's default is 0; set explicitly).
+    user: "10001:10001"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 80
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    volumes:
+      - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data       # certificates and ACME account: back this up
+      - caddy_config:/config
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    networks: [public, web, app]
+    depends_on:
+      frontend: {condition: service_healthy}
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256m, pids: 256}
+
+  frontend:
+    build:
+      context: .
+      dockerfile: deploy/frontend.Dockerfile
+    image: code-security-scan/frontend:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128m, pids: 128}
+
+  api:
+    build: *backend-build
+    image: code-security-scan/backend:local
+    command: ["api"]
+    restart: unless-stopped
+    <<: *hardening
+    env_file: [.env]
+    environment:
+      <<: *no-db-passwords
+      DATABASE_URL: postgres://scanner_app:${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}@postgres:5432/scanner
+      MASTER_KEY_FILE: /run/secrets/master_key
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
+      API_BIND_ADDR: 0.0.0.0:8080
+      TRUST_PROXY_HEADERS: "true"   # the bundled proxy always sets X-Forwarded-For
+      RUN_MIGRATIONS: "false"       # the one-shot "migrate" service owns schema changes
+    secrets: [master_key]
+    networks: [app, db]
+    depends_on:
+      db-grants: {condition: service_completed_successfully}
+    healthcheck:
+      # No curl in the image: a plain HTTP request over bash's /dev/tcp. Healthy only when the
+      # API reports "ok": /health answers "degraded" (database unreachable) too, which must count
+      # as unhealthy whatever the status code.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"status":"ok"' <&3
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512m, pids: 256}
+
+  worker:
+    build: *backend-build
+    image: code-security-scan/backend:local
+    command: ["worker"]
+    restart: unless-stopped
+    <<: *hardening
+    env_file: [.env]
+    environment:
+      <<: *no-db-passwords
+      DATABASE_URL: postgres://scanner_worker:${DB_WORKER_PASSWORD:?set DB_WORKER_PASSWORD in .env}@postgres:5432/scanner
+      # Stage 1 handlers never decrypt secrets: no master key in this container (even if .env
+      # sets one). Stage 2 adds the secret and MASTER_KEY_FILE together with the first handler
+      # that needs them.
+      MASTER_KEY: ""
+      MASTER_KEYS_RETIRED: ""
+      # Stage 2 (scans): uncomment together with the docker-socket-proxy service below.
+      # DOCKER_HOST: tcp://docker-socket-proxy:2375
+    # Stage 1 jobs need only the database: no route to the internet. Stage 2 adds a dedicated
+    # egress network (ideally behind an allow-listing egress proxy) for LLM providers and GitHub,
+    # never the proxy's "public" network.
+    networks: [db]
+    depends_on:
+      db-grants: {condition: service_completed_successfully}
+      # docker-socket-proxy: {condition: service_started}   # stage 2
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512m, pids: 256}
+
+  # One-shot: creates or updates the database roles and their privileges (idempotent, runs on
+  # every "up"; also moves objects of an older single-role install to scanner_owner). With
+  # db-grants below, the only services that know the superuser password.
+  db-roles: &db-roles
+    image: postgres:16.16-alpine3.24@sha256:39c81b2e7ff2cfdfbe6397eb75bffe03963fe596e17cfe73c0836fc6a8a79ca3
+    command: ["sh", "/db-roles.sh"]
+    restart: "no"
+    <<: *hardening
+    user: "70:70"   # the image's postgres user; psql needs no privileges
+    environment:
+      PGHOST: postgres
+      PGDATABASE: scanner
+      PGUSER: ${POSTGRES_ADMIN_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?set DB_WORKER_PASSWORD in .env}
+    volumes:
+      - ./deploy/postgres/db-roles.sh:/db-roles.sh:ro
+    networks: [db]
+    depends_on:
+      postgres: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64m, pids: 32}
+
+  # The same script again once the migrations have run, so every table they created has exactly
+  # the privileges db-roles.sh defines before api and worker start.
+  db-grants:
+    <<: *db-roles
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  # One-shot: applies pending migrations (idempotent, takes a database advisory lock) and exits.
+  migrate:
+    build: *backend-build
+    image: code-security-scan/backend:local
+    command: ["scanctl", "migrate"]
+    restart: "no"
+    <<: *hardening
+    environment:
+      DATABASE_URL: postgres://scanner_owner:${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}@postgres:5432/scanner
+      LOG_FORMAT: json
+    networks: [db]
+    depends_on:
+      db-roles: {condition: service_completed_successfully}
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256m, pids: 128}
+
+  postgres:
+    image: postgres:16.16-alpine3.24@sha256:39c81b2e7ff2cfdfbe6397eb75bffe03963fe596e17cfe73c0836fc6a8a79ca3
+    restart: unless-stopped
+    environment:
+      # The superuser, for administration and the db-roles service only. Installs created before
+      # the role split used "scanner": set POSTGRES_ADMIN_USER=scanner in .env for those.
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_DB: scanner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # The entrypoint starts as root, fixes the ownership of the data and socket directories and
+    # drops to the postgres user: these five capabilities are all it needs. The data volume is
+    # the only writable path besides the socket directory and /tmp.
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m,mode=1777
+    networks: [db]       # no ports: reachable only from the db network
+    shm_size: 128mb
+    healthcheck:
+      # Over TCP: during the first initialisation the entrypoint's temporary server listens on
+      # the Unix socket only, and must not count as ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d scanner"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1g, pids: 256}
+
+  # --- stage 2: Docker socket proxy for the worker (disabled in stage 1) -------------------------
+  # Scans run in disposable containers that the worker starts through the Docker API. The worker
+  # never gets the raw /var/run/docker.sock (that would be root on the host): it talks to this
+  # filtered proxy, which only allows the calls needed to create, run, inspect and remove
+  # containers. Stage 1 has no scans, so nothing here is needed yet. To enable in stage 2:
+  #   1. uncomment this service, the "docker-socket-proxy" network below and the worker lines
+  #      marked "stage 2" (DOCKER_HOST, depends_on, and add the network to the worker),
+  #   2. read docs/deployment.md, section "Stage 2: scan containers".
+  #
+  # docker-socket-proxy:
+  #   image: tecnativa/docker-socket-proxy:v0.4.2@sha256:1f3a6f303320723d199d2316a3e82b2e2685d86c275d5e3deeaf182573b47476
+  #   restart: unless-stopped
+  #   environment:
+  #     CONTAINERS: 1      # create/start/stop/inspect/remove containers
+  #     POST: 1            # allow write methods (needed for CONTAINERS)
+  #     IMAGES: 1          # pull the scan image
+  #     NETWORKS: 1        # scan containers get their own network
+  #     VOLUMES: 0
+  #     EXEC: 0
+  #     BUILD: 0
+  #     SERVICES: 0
+  #     SWARM: 0
+  #     SECRETS: 0
+  #     CONFIGS: 0
+  #     PLUGINS: 0
+  #     SYSTEM: 0
+  #     AUTH: 0
+  #     INFO: 0
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock:ro
+  #   networks: [docker_socket]
+  #   read_only: true
+  #   security_opt: ["no-new-privileges:true"]
+  #   tmpfs: ["/run"]
+  #   deploy:
+  #     resources:
+  #       limits: {cpus: "0.25", memory: 64m}
+
+networks:
+  web: {internal: true}
+  app: {internal: true}
+  db: {internal: true}
+  public: {}
+  # docker_socket: {internal: true}   # stage 2: worker <-> docker-socket-proxy
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+secrets:
+  master_key:
+    file: ./secrets/master_key

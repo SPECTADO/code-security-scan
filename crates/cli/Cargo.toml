@@ -1,0 +1,31 @@
+[package]
+name = "cli"
+description = "scanctl: admin bootstrap and maintenance commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scanctl"
+path = "src/main.rs"
+
+[dependencies]
+api-types = { workspace = true }
+app-core = { workspace = true }
+auth = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+sqlx = { workspace = true }
+base64 = { workspace = true }
+getrandom = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true, features = ["v4"] }

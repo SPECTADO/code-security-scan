@@ -1,0 +1,75 @@
+# Reverse proxy: one public origin, /api/* -> api, everything else -> frontend.
+#
+# SITE_ADDRESS (from .env, see docs/deployment.md):
+#   scanner.example.com   public host name: Caddy obtains and renews a Let's Encrypt certificate
+#                         automatically, redirects HTTP to HTTPS and HSTS is sent.
+#   :80                   plain HTTP (local development behind COOKIE_SECURE=false, or when a load
+#                         balancer in front terminates TLS). No HSTS is sent in that mode.
+#   scanner.example.com { tls /certs/fullchain.pem /certs/privkey.pem }  -> see docs/deployment.md
+#                         for bringing your own certificate.
+{
+	# The admin endpoint stays inside the container (health check only).
+	admin 127.0.0.1:2019
+	{$CADDY_GLOBAL_OPTIONS}
+}
+
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	log {
+		output stdout
+		format json
+	}
+
+	# --- security headers ------------------------------------------------------------------
+	header {
+		# 'wasm-unsafe-eval' is required to compile the NSH WebAssembly bundle; no 'unsafe-eval'
+		# for JavaScript and no inline scripts. Styles: the NSH runtime sets inline style
+		# attributes, hence 'unsafe-inline' for style-src only. connect-src 'self' covers
+		# fetch() and same-origin WebSocket (wss://).
+		Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)"
+		-Server
+		-Via
+	}
+	# HSTS only when the connection to the browser really is HTTPS.
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000"
+
+	# --- API (REST + WebSocket at /api/v1/ws) ----------------------------------------------
+	# Caddy proxies WebSocket upgrades transparently. The API reads the LAST entry of
+	# X-Forwarded-For (the address Caddy saw). Because no trusted_proxies are configured, Caddy
+	# discards any X-Forwarded-For sent by the client and writes the real peer address, so the
+	# value cannot be spoofed for login throttling.
+	handle /api/* {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy api:8080 {
+			header_up X-Real-IP {remote_host}
+			# The request id the API logs and writes to the audit log is always the proxy's own:
+			# a client-sent X-Request-Id is replaced, so it cannot be forged or reused.
+			header_up X-Request-Id {http.request.uuid}
+			health_uri /api/v1/health
+			health_interval 10s
+			# Long-lived sockets must not be cut when a config reload happens.
+			stream_close_delay 5m
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+			}
+		}
+	}
+
+	# --- everything else: the static frontend ----------------------------------------------
+	# Extension-less paths (deep links like /projects/42) are rewritten to index.html by the
+	# frontend container (deploy/frontend/Caddyfile).
+	handle {
+		reverse_proxy frontend:8080
+	}
+}

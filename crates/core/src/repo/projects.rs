@@ -1,0 +1,308 @@
+//! `projects` table. Archived projects are invisible to every function here.
+
+use sqlx::{Connection, FromRow, PgConnection, PgPool, QueryBuilder};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::error::{self, AppError, AppResult};
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ProjectRow {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub repo_url: String,
+    pub default_branch: String,
+    pub stage_url: Option<String>,
+    pub output_language: String,
+    pub github_credential_id: Option<Uuid>,
+    pub created_by: Option<Uuid>,
+    pub archived_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+/// A project joined with display data for list/detail responses.
+#[derive(Debug, Clone)]
+pub struct ProjectView {
+    pub project: ProjectRow,
+    pub github_credential_name: Option<String>,
+    /// Caller's membership level (`None` for admins without membership).
+    pub member_level: Option<api_types::MemberLevel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewProject {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub repo_url: String,
+    pub default_branch: String,
+    pub stage_url: Option<String>,
+    pub output_language: String,
+    pub github_credential_id: Option<Uuid>,
+    pub created_by: Uuid,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub repo_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub stage_url: Option<Option<String>>,
+    pub output_language: Option<String>,
+    pub github_credential_id: Option<Option<Uuid>>,
+}
+
+/// Which projects a caller may list.
+#[derive(Debug, Clone, Copy)]
+pub enum ProjectScope {
+    /// Admins: every non-archived project.
+    All,
+    /// Users: only projects where they are a member.
+    MemberOf(Uuid),
+}
+
+pub async fn find_active(pool: &PgPool, id: Uuid) -> AppResult<Option<ProjectRow>> {
+    Ok(sqlx::query_as::<_, ProjectRow>(
+        "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
+                github_credential_id, created_by, archived_at, created_at, updated_at
+         FROM projects WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Column list matching [`ProjectRow`], qualified with the alias `p`.
+const PROJECT_COLUMNS_P: &str = "p.id, p.slug, p.name, p.description, p.repo_url, \
+    p.default_branch, p.stage_url, p.output_language, p.github_credential_id, p.created_by, \
+    p.archived_at, p.created_at, p.updated_at";
+
+#[derive(FromRow)]
+struct ProjectViewRow {
+    #[sqlx(flatten)]
+    project: ProjectRow,
+    github_credential_name: Option<String>,
+    member_level: Option<String>,
+}
+
+impl ProjectViewRow {
+    fn into_view(self) -> AppResult<ProjectView> {
+        Ok(ProjectView {
+            project: self.project,
+            github_credential_name: self.github_credential_name,
+            member_level: self
+                .member_level
+                .as_deref()
+                .map(super::level_from_db)
+                .transpose()?,
+        })
+    }
+}
+
+/// `FROM` clause with joins for a scope; the membership join is an inner join for users, so
+/// projects they are not a member of are never returned.
+fn push_from(qb: &mut QueryBuilder<sqlx::Postgres>, scope: ProjectScope) {
+    qb.push(" FROM projects p LEFT JOIN github_credentials gc ON gc.id = p.github_credential_id");
+    match scope {
+        ProjectScope::All => {}
+        ProjectScope::MemberOf(user_id) => {
+            qb.push(" JOIN project_members m ON m.project_id = p.id AND m.user_id = ")
+                .push_bind(user_id)
+                .push(
+                    " JOIN users mu ON mu.id = m.user_id AND mu.deleted_at IS NULL \
+                     AND mu.disabled_at IS NULL",
+                );
+        }
+    }
+    qb.push(" WHERE p.archived_at IS NULL");
+}
+
+fn select_view(scope: ProjectScope) -> QueryBuilder<sqlx::Postgres> {
+    let level = match scope {
+        ProjectScope::All => "NULL::text",
+        ProjectScope::MemberOf(_) => "m.level",
+    };
+    let mut qb = QueryBuilder::new(format!(
+        "SELECT {PROJECT_COLUMNS_P}, gc.name AS github_credential_name, {level} AS member_level"
+    ));
+    push_from(&mut qb, scope);
+    qb
+}
+
+fn push_search(qb: &mut QueryBuilder<sqlx::Postgres>, q: Option<&str>) {
+    if let Some(q) = q.map(str::trim).filter(|q| !q.is_empty()) {
+        let pattern = super::contains_pattern(q);
+        qb.push(" AND (p.name ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '\\' OR p.slug ILIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '\\')");
+    }
+}
+
+/// Non-archived projects visible in `scope`, ordered by name, filtered by `q` (case-insensitive
+/// substring of name or slug), with the total for the filter. `page`/`per_page` are clamped.
+pub async fn list(
+    pool: &PgPool,
+    scope: ProjectScope,
+    q: Option<&str>,
+    page: u32,
+    per_page: u32,
+) -> AppResult<(Vec<ProjectView>, u64)> {
+    let (page, per_page) = super::clamp_page(Some(page), Some(per_page));
+
+    let mut count_qb = QueryBuilder::new("SELECT count(*)");
+    push_from(&mut count_qb, scope);
+    push_search(&mut count_qb, q);
+    let total: i64 = count_qb.build_query_scalar().fetch_one(pool).await?;
+
+    let mut qb = select_view(scope);
+    push_search(&mut qb, q);
+    qb.push(" ORDER BY lower(p.name), p.id LIMIT ")
+        .push_bind(i64::from(per_page))
+        .push(" OFFSET ")
+        .push_bind(super::offset(page, per_page));
+    let rows: Vec<ProjectViewRow> = qb.build_query_as().fetch_all(pool).await?;
+    let views = rows
+        .into_iter()
+        .map(ProjectViewRow::into_view)
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok((views, u64::try_from(total).unwrap_or(0)))
+}
+
+/// One non-archived project if it is visible in `scope` (users: only as a member), else `None`.
+pub async fn get(pool: &PgPool, id: Uuid, scope: ProjectScope) -> AppResult<Option<ProjectView>> {
+    let mut qb = select_view(scope);
+    qb.push(" AND p.id = ").push_bind(id);
+    let row: Option<ProjectViewRow> = qb.build_query_as().fetch_optional(pool).await?;
+    row.map(ProjectViewRow::into_view).transpose()
+}
+
+fn map_project_write_error(err: sqlx::Error) -> AppError {
+    if error::is_unique_violation(&err, Some("projects_slug_uq")) {
+        AppError::invalid_field("slug", "taken")
+    } else if error::is_foreign_key_violation(&err)
+        && error::constraint_name(&err) == Some("projects_github_credential_id_fkey")
+    {
+        AppError::invalid_field("github_credential_id", "not_found")
+    } else {
+        AppError::Database(err)
+    }
+}
+
+/// Inserts a project. Errors: `400 validation_failed` (`slug` `taken`,
+/// `github_credential_id` `not_found`). Values are validated and normalised by the caller.
+pub async fn insert(conn: &mut PgConnection, new: &NewProject) -> AppResult<ProjectRow> {
+    sqlx::query_as::<_, ProjectRow>(
+        "INSERT INTO projects (slug, name, description, repo_url, default_branch, stage_url,
+                               output_language, github_credential_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
+                   output_language, github_credential_id, created_by, archived_at, created_at,
+                   updated_at",
+    )
+    .bind(&new.slug)
+    .bind(&new.name)
+    .bind(&new.description)
+    .bind(&new.repo_url)
+    .bind(&new.default_branch)
+    .bind(new.stage_url.as_deref())
+    .bind(&new.output_language)
+    .bind(new.github_credential_id)
+    .bind(new.created_by)
+    .fetch_one(conn)
+    .await
+    .map_err(map_project_write_error)
+}
+
+async fn lock_active(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ProjectRow>> {
+    Ok(sqlx::query_as::<_, ProjectRow>(
+        "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
+                github_credential_id, created_by, archived_at, created_at, updated_at
+         FROM projects WHERE id = $1 AND archived_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Applies `patch` (the slug is immutable) and returns the row before and after, for the
+/// `project.updated` audit summary. Errors: `404` (missing or archived), `400 validation_failed`
+/// (`github_credential_id` `not_found`).
+pub async fn update(
+    conn: &mut PgConnection,
+    id: Uuid,
+    patch: &ProjectPatch,
+) -> AppResult<super::Changed<ProjectRow>> {
+    let mut tx = conn.begin().await?;
+    let before = lock_active(&mut tx, id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let mut qb = QueryBuilder::new("UPDATE projects SET ");
+    let mut set = qb.separated(", ");
+    let mut any = false;
+    if let Some(v) = &patch.name {
+        set.push("name = ").push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = &patch.description {
+        set.push("description = ").push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = &patch.repo_url {
+        set.push("repo_url = ").push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = &patch.default_branch {
+        set.push("default_branch = ")
+            .push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = &patch.stage_url {
+        set.push("stage_url = ").push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = &patch.output_language {
+        set.push("output_language = ")
+            .push_bind_unseparated(v.clone());
+        any = true;
+    }
+    if let Some(v) = patch.github_credential_id {
+        set.push("github_credential_id = ").push_bind_unseparated(v);
+        any = true;
+    }
+    let after = if any {
+        qb.push(" WHERE id = ").push_bind(id).push(
+            " RETURNING id, slug, name, description, repo_url, default_branch, stage_url, \
+             output_language, github_credential_id, created_by, archived_at, created_at, \
+             updated_at",
+        );
+        qb.build_query_as::<ProjectRow>()
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(map_project_write_error)?
+    } else {
+        before.clone()
+    };
+    tx.commit().await?;
+    Ok(super::Changed { before, after })
+}
+
+/// Soft delete (sets `archived_at`); the project disappears from every list and lookup.
+/// Errors: `404` (missing or already archived).
+pub async fn archive(conn: &mut PgConnection, id: Uuid) -> AppResult<ProjectRow> {
+    sqlx::query_as::<_, ProjectRow>(
+        "UPDATE projects SET archived_at = now() WHERE id = $1 AND archived_at IS NULL
+         RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
+                   output_language, github_credential_id, created_by, archived_at, created_at,
+                   updated_at",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(AppError::not_found)
+}

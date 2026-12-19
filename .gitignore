@@ -1,0 +1,32 @@
+# Build output
+target/
+**/target/
+/frontend/.tools/
+/frontend/.nsh/
+/frontend/mock-server/target/
+/frontend/scripts/.crate-dates.json
+*.wasm.map
+
+# Secrets and local configuration: never commit
+.env
+.env.*
+!.env.example
+/secrets/
+secrets/
+*.key
+*.pem
+master_key
+**/master_key
+
+# Dependencies
+node_modules/
+
+# Tool, editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.claude/
+.codegraph/

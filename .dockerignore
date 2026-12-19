@@ -1,0 +1,18 @@
+# Keep build contexts small and keep secrets out of every image.
+.git
+.gitignore
+**/target
+**/.tools
+**/.nsh
+**/node_modules
+.env
+.env.*
+!.env.example
+*.key
+secrets/
+.DS_Store
+frontend/mock-server
+docs
+deploy/proxy
+docker-compose.yml
+README.md

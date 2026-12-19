@@ -1,0 +1,41 @@
+# Static file server for the NSH web bundle. Listens on plain HTTP inside the compose network;
+# TLS and security headers are the job of the reverse proxy in front (deploy/proxy/Caddyfile).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+	log {
+		output stdout
+		format json
+	}
+
+	# Deep links: the app owns its routes (/login, /projects/:id, ...). Any path without a file
+	# extension is answered with index.html; real files (js, wasm, ...) are served as they are.
+	@route {
+		not path_regexp \.[A-Za-z0-9]+$
+		not path /healthz
+	}
+	# Hashed assets can be cached for a long time, the entry document never.
+	@assets path_regexp hashed ^/.+\.[0-9a-fA-F]{6,}\.(js|wasm|css|bin)$
+	@entry path /index.html
+
+	# A `route` block runs its directives in the order written. Without it Caddy's fixed order
+	# puts `header` before `rewrite`, so @entry would be matched against the ORIGINAL path and
+	# /, /login or /projects/42 would get index.html without "no-cache" (a stale entry document
+	# then points to hashed files that no longer exist after an upgrade).
+	route {
+		# Liveness endpoint for the container health check.
+		respond /healthz 200
+		rewrite @route /index.html
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		header @entry Cache-Control "no-cache"
+		file_server {
+			precompressed br gzip
+		}
+	}
+}
