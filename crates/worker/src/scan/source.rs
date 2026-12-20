@@ -349,17 +349,14 @@ fn assert_no_key_files(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The body of `scan.source`.
-pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
-    let Some(project) = projects::find_active(&env.pool, scan.project_id).await? else {
-        return Ok(Outcome::fail(
-            ScanErrorCode::Internal,
-            "the project was archived or deleted",
-        ));
-    };
-
-    // Models (D6): resolved once, recorded, checked before anything is cloned.
-    let mut snapshot = env.models.snapshot(&env.pool, project.id).await?;
+/// Models (D6): resolved once, recorded, checked before anything is cloned. `Some` is the
+/// failure outcome (`no_usable_models`).
+async fn resolve_models(
+    env: &Arc<ScanEnv>,
+    scan: &ScanRow,
+    project_id: uuid::Uuid,
+) -> anyhow::Result<Option<Outcome>> {
+    let mut snapshot = env.models.snapshot(&env.pool, project_id).await?;
     // Decision layer (§ 18): with mode `off` the `decision` group is not used at all, so no
     // question is asked (and paid for). `active` runs as `shadow`: the worker records the
     // answers in the first-pass task results but does not reorder yet (§ 29.1 item 26).
@@ -381,12 +378,13 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         ScanKind::Reverify => &[AgentGroup::Critic],
         // A quick scan verifies analyser hits and reports (§ 6.8): no hunters.
         ScanKind::Quick => &[AgentGroup::Critic, AgentGroup::Reporter],
+        ScanKind::ToolsOnly => &[],
     };
     if let Some(g) = needed.iter().find(|g| !snapshot.has(**g)) {
-        return Ok(Outcome::fail(
+        return Ok(Some(Outcome::fail(
             ScanErrorCode::NoUsableModels,
             &format!("no usable model is configured for the {g} group"),
-        ));
+        )));
     }
     {
         let mut conn = env.pool.acquire().await?;
@@ -403,6 +401,35 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             }),
         )
         .await?;
+    }
+    Ok(None)
+}
+
+/// The body of `scan.source`.
+pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
+    let Some(project) = projects::find_active(&env.pool, scan.project_id).await? else {
+        return Ok(Outcome::fail(
+            ScanErrorCode::Internal,
+            "the project was archived or deleted",
+        ));
+    };
+
+    // A tools-only scan (§ 6.9, ADR 0042) calls no model: no model is resolved, required or
+    // recorded, and it starts without any LLM provider configured.
+    if scan.kind == ScanKind::ToolsOnly {
+        let mut conn = env.pool.acquire().await?;
+        scans::merge_config_snapshot(
+            &mut conn,
+            scan.id,
+            &json!({
+                "decision_mode_applied": DecisionMode::Off,
+                "indexer_version": indexer::INDEXER_VERSION,
+                "severity_rule_version": app_core::findings::severity::SEVERITY_RULE_VERSION,
+            }),
+        )
+        .await?;
+    } else if let Some(failed) = resolve_models(env, scan, project.id).await? {
+        return Ok(failed);
     }
 
     if project.source_kind == ProjectSourceKind::BenchLocal.as_str() {

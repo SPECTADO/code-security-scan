@@ -17,6 +17,7 @@
 //! | [`events`]  | stage-2 event schema, `pg_notify` publishing and validation        |
 //! | [`net_policy`] | outbound address and base-URL policy (SSRF protection)          |
 //! | [`findings`] | findings engine signatures (severity, CVSS, fingerprints, ...)    |
+//! | [`availability`] | which scan types can run: required agent groups, usable models |
 //! | [`not_implemented`] | the typed error of stage-2 skeletons                       |
 //!
 //! Authentication tables (credentials, sessions, challenges, setup tokens, login attempts) are
@@ -25,6 +26,7 @@
 //! and [`repo::users::soft_delete`] (which also revokes the user's sessions).
 
 pub mod audit;
+pub mod availability;
 pub mod config;
 pub mod crypto;
 pub mod db;

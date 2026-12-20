@@ -84,7 +84,7 @@ function Harness({ onPick }: { onPick: (k: ChoosableKind) => void }) {
 }
 
 describe("scan type choice", () => {
-  it("explains both types in one line and says a quick scan skips logic and access control", () => {
+  it("explains every type in one line and says a quick scan skips logic and access control", () => {
     const pick = vi.fn();
     render(
       <Providers>
@@ -95,12 +95,13 @@ describe("scan type choice", () => {
     expect(screen.getByText(en["scans.kind.quick_text"])).toBeTruthy();
     expect(en["scans.kind.quick_text"]).toContain("logic or access-control flaws");
     const radios = screen.getAllByRole("radio") as HTMLInputElement[];
-    expect(radios.map((r) => r.checked)).toEqual([true, false]);
+    expect(radios.map((r) => r.checked)).toEqual([true, false, false]);
     fireEvent.click(radios[1] as HTMLInputElement);
     expect(pick).toHaveBeenCalledWith("quick");
     expect((screen.getAllByRole("radio") as HTMLInputElement[]).map((r) => r.checked)).toEqual([
       false,
       true,
+      false,
     ]);
   });
 

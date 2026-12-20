@@ -26,6 +26,7 @@ export interface ScanConfigForm {
   token_ceiling: string;
   wall_clock_minutes: string;
   manual_scans_per_day: string;
+  tools_only_scans_per_day: string;
   reverify_per_day: string;
   isolated_tests: TriState;
   decision_mode: ProjectDecisionMode;
@@ -49,6 +50,8 @@ export function configForm(c: ProjectScanConfig): ScanConfigForm {
     wall_clock_minutes:
       c.wall_clock_limit_secs === null ? "" : String(Math.round(c.wall_clock_limit_secs / 60)),
     manual_scans_per_day: c.manual_scans_per_day === null ? "" : String(c.manual_scans_per_day),
+    tools_only_scans_per_day:
+      c.tools_only_scans_per_day === null ? "" : String(c.tools_only_scans_per_day),
     reverify_per_day: c.reverify_per_day === null ? "" : String(c.reverify_per_day),
     isolated_tests: tri(c.isolated_tests),
     decision_mode: c.decision_mode,
@@ -69,6 +72,7 @@ export type ConfigField =
   | "token_ceiling"
   | "wall_clock_minutes"
   | "manual_scans_per_day"
+  | "tools_only_scans_per_day"
   | "reverify_per_day"
   | "install_command"
   | "build_command";
@@ -86,6 +90,7 @@ export function validateConfig(f: ScanConfigForm): Partial<Record<ConfigField, s
   int("token_ceiling", 1, 1_000_000_000_000);
   int("wall_clock_minutes", 1, 10080);
   int("manual_scans_per_day", 0, 1000);
+  int("tools_only_scans_per_day", 0, 1000);
   int("reverify_per_day", 0, 1000);
   if (f.branch.length > 255 || /\s/.test(f.branch.trim())) e.branch = "invalid_format";
   if (f.install_mode === "custom" && !f.install_command.trim()) e.install_command = "required";
@@ -123,6 +128,8 @@ export function buildConfigPatch(
   }
   if (f.manual_scans_per_day.trim() !== b.manual_scans_per_day)
     p.manual_scans_per_day = optInt(f.manual_scans_per_day);
+  if (f.tools_only_scans_per_day.trim() !== b.tools_only_scans_per_day)
+    p.tools_only_scans_per_day = optInt(f.tools_only_scans_per_day);
   if (f.reverify_per_day.trim() !== b.reverify_per_day)
     p.reverify_per_day = optInt(f.reverify_per_day);
   if (f.isolated_tests !== b.isolated_tests)

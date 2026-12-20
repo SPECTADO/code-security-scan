@@ -229,6 +229,7 @@ export const AUDIT_ACTIONS = [
   "finding.created",
   "finding.fixed",
   "finding.regression",
+  "finding.dismissed",
   "threat_model.propose",
   "threat_model.approve",
   "threat_model.reject",

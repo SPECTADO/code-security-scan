@@ -59,11 +59,20 @@ struct TempDb {
     pool: PgPool,
     /// The worker's pool: every connection runs as `scanner_worker`.
     worker: PgPool,
+    /// One of [`DB_SLOTS`]: held for the test's lifetime.
+    _slot: tokio::sync::SemaphorePermit<'static>,
 }
+
+/// Tests that may hold a database at once. Each opens up to [`WORKER_CONNECTIONS`] worker and
+/// five superuser connections; unbounded, the test threads together exceed the server's
+/// `max_connections` (100 by default) and fail with `PoolTimedOut`.
+static DB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+const WORKER_CONNECTIONS: u32 = 20;
 
 impl TempDb {
     async fn create() -> Option<Self> {
         let admin_url = app_core::db::test_database_url()?;
+        let slot = DB_SLOTS.acquire().await.expect("semaphore open");
         let mut admin = PgConnection::connect(&admin_url).await.expect("connect");
         for role in ROLES {
             let sql = format!(
@@ -79,10 +88,14 @@ impl TempDb {
             .expect("create database");
         let mut url = url::Url::parse(&admin_url).expect("url");
         url.set_path(&format!("/{name}"));
-        let pool = PgPool::connect(url.as_str()).await.expect("connect");
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(url.as_str())
+            .await
+            .expect("connect");
         app_core::db::migrate(&pool).await.expect("migrate");
         let worker = PgPoolOptions::new()
-            .max_connections(20)
+            .max_connections(WORKER_CONNECTIONS)
             .after_connect(|c, _| {
                 Box::pin(async move {
                     c.execute("SET ROLE scanner_worker").await?;
@@ -97,6 +110,7 @@ impl TempDb {
             name,
             pool,
             worker,
+            _slot: slot,
         })
     }
 
@@ -143,6 +157,47 @@ async fn start_quick_scan(db: &TempDb, project: Uuid) -> Uuid {
         .with_kind(app_core::domain::ScanKind::Quick);
     let mut c = db.pool.acquire().await.unwrap();
     scans::create(&mut c, &new).await.unwrap().id
+}
+
+/// Creates a tools-only scan the way `scans.start {kind: "tools_only"}` does.
+async fn start_tools_only_scan(db: &TempDb, project: Uuid) -> Uuid {
+    let s = settings(db, project).await;
+    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s)
+        .with_kind(app_core::domain::ScanKind::ToolsOnly);
+    let mut c = db.pool.acquire().await.unwrap();
+    scans::create(&mut c, &new).await.unwrap().id
+}
+
+/// One enabled connector with one priced model configured for every agent group (what an
+/// administrator sets up before the first full scan).
+async fn seed_models(db: &TempDb) {
+    let connector: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_connectors (name, kind, base_url) \
+         VALUES ('Test', 'openai_compat', 'https://llm.example.com/v1') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let model: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens, \
+           max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params, \
+           supports_seed, price_input, price_output) \
+         VALUES ($1, 'm', 'm', 8000, 1000, true, true, false, false, 1, 1) RETURNING id",
+    )
+    .bind(connector)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_group_configs (project_id, agent_group, fallback_models) \
+         SELECT NULL, g, ARRAY[$1]::uuid[] FROM unnest(ARRAY['mapping', 'planner', 'first_pass', \
+           'hunters', 'critic', 'reporter', 'test_writer']) AS g \
+         ON CONFLICT (project_id, agent_group) DO UPDATE SET fallback_models = EXCLUDED.fallback_models",
+    )
+    .bind(model)
+    .execute(&db.pool)
+    .await
+    .unwrap();
 }
 
 /// Creates a full scan the way `scans.start` does (insert, first job, event).
@@ -489,6 +544,8 @@ struct FakeModels {
     model: ModelRef,
     down: bool,
     calls: Arc<AtomicUsize>,
+    /// Model resolutions (snapshot or groups) asked of the provider.
+    resolutions: AtomicUsize,
 }
 
 impl FakeModels {
@@ -501,6 +558,7 @@ impl FakeModels {
             },
             down: false,
             calls: Arc::default(),
+            resolutions: AtomicUsize::new(0),
         }
     }
 
@@ -516,6 +574,7 @@ impl FakeModels {
 #[async_trait::async_trait]
 impl ModelProvider for FakeModels {
     async fn snapshot(&self, _: &PgPool, _: Uuid) -> anyhow::Result<ModelSnapshot> {
+        self.resolutions.fetch_add(1, Ordering::SeqCst);
         Ok(ModelSnapshot {
             groups: CHAT_GROUPS
                 .iter()
@@ -530,6 +589,7 @@ impl ModelProvider for FakeModels {
         })
     }
     async fn groups(&self, _: &PgPool, s: &ModelSnapshot) -> anyhow::Result<Vec<ResolvedGroup>> {
+        self.resolutions.fetch_add(1, Ordering::SeqCst);
         let caps = Capabilities {
             tools: true,
             json_schema: true,
@@ -579,6 +639,8 @@ struct Script {
     needles: Mutex<Vec<String>>,
     /// Re-examinations (a critic call with a finding) refute the finding as fixed.
     reexamine_fixed: std::sync::atomic::AtomicBool,
+    /// Every Critic call refutes (not a real flaw, nothing fixed).
+    refute_all: std::sync::atomic::AtomicBool,
 }
 
 struct FakeAgents {
@@ -758,6 +820,17 @@ impl Agents for FakeAgents {
         input: CriticInput,
     ) -> Result<CriticOutput, AgentError> {
         self.call(cx, llm, AgentGroup::Critic, "critic").await?;
+        if self.script.refute_all.load(Ordering::SeqCst) {
+            return Ok(CriticOutput {
+                verdict: Verdict::Refuted,
+                undecided_reason: None,
+                note: Some("the value never reaches a sink".into()),
+                exploit_path: None,
+                controls: Vec::new(),
+                facts: None,
+                fixed: None,
+            });
+        }
         if input.finding_id.is_some() && self.script.reexamine_fixed.load(Ordering::SeqCst) {
             return Ok(CriticOutput {
                 verdict: Verdict::Refuted,
@@ -1553,6 +1626,7 @@ async fn an_anonymous_repository_that_turned_private_fails_at_scan_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_scheduler_starts_due_scans_and_skips_busy_projects() {
     let db = db_or_skip!();
+    seed_models(&db).await;
     let project = seed_project(&db, "app", "public").await;
     let other = seed_project(&db, "other", "unknown").await;
     let now = time::OffsetDateTime::now_utc();
@@ -2084,6 +2158,591 @@ async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partia
         .await
         .unwrap();
     assert_eq!(reserved, 0);
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools-only scans (§ 6.9, ADR 0042, ADR 0043)
+
+type FindingState6 = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<Uuid>,
+    Option<serde_json::Value>,
+);
+
+/// Per class: state, outcome, level, severity_source, counted, last_seen_scan_id, estimate.
+async fn findings_by_class(db: &TempDb, project: Uuid) -> HashMap<String, FindingState6> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        cwe_class: String,
+        state: String,
+        outcome: String,
+        level: String,
+        severity_source: String,
+        counted: bool,
+        last_seen_scan_id: Option<Uuid>,
+        severity_estimate: Option<serde_json::Value>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT cwe_class, state, outcome, level, severity_source, counted, last_seen_scan_id, \
+           severity_estimate FROM findings WHERE project_id = $1",
+    )
+    .bind(project)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|r| {
+            (
+                r.cwe_class,
+                (
+                    r.state,
+                    r.outcome,
+                    r.level,
+                    r.severity_source,
+                    r.counted,
+                    r.last_seen_scan_id,
+                    r.severity_estimate,
+                ),
+            )
+        })
+        .collect()
+}
+
+/// A tools-only scan runs without any model (nothing configured in the database, the provider
+/// never asked), skips every model phase, stores the analysers' hits as unverified findings
+/// with the tool's severity estimate and counts only the leaked secret and the vulnerable
+/// dependency among the regular findings. A second run only marks them seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tools_only_scan_stores_unverified_findings_without_any_model() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let models = Arc::new(FakeModels::new());
+    let h = harness(&db, &fixture, models.clone(), script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    let connectors: i64 = sqlx::query_scalar("SELECT count(*) FROM llm_connectors")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(connectors, 0, "no LLM provider is configured");
+    let scan = start_tools_only_scan(&db, project).await;
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let (status, error, _) = scan_status(&db, scan).await;
+    assert_eq!(
+        (status.as_str(), error),
+        ("completed", None),
+        "phases: {:?}",
+        phases(&db, scan).await
+    );
+    let ph = phases(&db, scan).await;
+    for p in [
+        "source",
+        "sandbox",
+        "index",
+        "analysers",
+        "plan",
+        "finalise",
+        "cleanup",
+    ] {
+        assert_eq!(ph.get(p).map(String::as_str), Some("done"), "{p}: {ph:?}");
+    }
+    for p in ["prepare", "mapping", "hunt", "isotest", "report"] {
+        assert_eq!(
+            ph.get(p).map(String::as_str),
+            Some("skipped"),
+            "{p}: {ph:?}"
+        );
+    }
+    // No model of any kind: no agent, no chat call, not even a model resolution.
+    assert!(script.calls.lock().unwrap().is_empty());
+    assert_eq!(models.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(models.resolutions.load(Ordering::SeqCst), 0);
+    let (tokens, cost, snapshot): (i64, i64, serde_json::Value) = sqlx::query_as(
+        "SELECT COALESCE(sum(input_tokens + output_tokens), 0)::bigint, \
+           (SELECT cost_spent_micros FROM scans WHERE id = $1), \
+           (SELECT config_snapshot FROM scans WHERE id = $1) \
+         FROM llm_calls WHERE scan_id = $1",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((tokens, cost), (0, 0));
+    assert!(
+        snapshot.get("models").is_none_or(|m| m.is_null()),
+        "{snapshot}"
+    );
+    let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_tasks WHERE scan_id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(tasks, 0);
+    let cand: i64 = sqlx::query_scalar("SELECT count(*) FROM candidates WHERE scan_id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(cand, 0, "no candidate is registered for a Critic");
+
+    let f = findings_by_class(&db, project).await;
+    let mut classes: Vec<&str> = f.keys().map(String::as_str).collect();
+    classes.sort();
+    assert_eq!(
+        classes,
+        vec!["hardcoded_secret", "sql_injection", "vulnerable_dependency"]
+    );
+    for (class, (state, outcome, level, source, counted, seen, estimate)) in &f {
+        assert_eq!(
+            (state.as_str(), outcome.as_str(), level.as_str()),
+            ("new", "unverified", "code_only"),
+            "{class}"
+        );
+        assert_eq!(source, "tool", "{class}");
+        assert_eq!(*seen, Some(scan));
+        let est = estimate.as_ref().expect("a tool estimate");
+        assert!(
+            est["tool"].is_string() && est["rule_id"].is_string(),
+            "{est}"
+        );
+        assert_eq!(
+            *counted,
+            class != "sql_injection",
+            "{class}: only secrets and dependencies count"
+        );
+    }
+    // The secret's estimate is the gitleaks default; the title and description come from the
+    // tool rule (no Reporter) and are masked.
+    let (sev, title, description): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT severity, title, description FROM findings \
+         WHERE project_id = $1 AND cwe_class = 'hardcoded_secret'",
+    )
+    .bind(project)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(sev, "high");
+    assert!(!title.is_empty());
+    assert!(
+        description
+            .as_deref()
+            .is_some_and(|d| d.contains("not verified by a model")),
+        "{description:?}"
+    );
+    let leaks = tables_containing(&db, SECRET).await;
+    assert!(leaks.is_empty(), "the secret was stored in {leaks:?}");
+
+    let summary: serde_json::Value = sqlx::query_scalar("SELECT summary FROM scans WHERE id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let t = &summary["tools_only"];
+    assert_eq!(t["unverified_created"], 3, "{summary}");
+    assert_eq!(t["counted_created"], 2, "{summary}");
+    assert!(
+        t["statement"]
+            .as_str()
+            .unwrap()
+            .contains("without any model verification")
+    );
+    assert_eq!(summary["new"], 2, "only counted findings are new findings");
+    assert_eq!(summary["unverified_new"], 3, "{summary}");
+    let created: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'finding.created' \
+           AND summary->>'outcome' = 'unverified'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(created, 3);
+
+    // A second run creates nothing: the same hits only mark the findings seen.
+    let again = start_tools_only_scan(&db, project).await;
+    assert!(drive(&db, &h, "w1", again, None, &no_hook).await.is_none());
+    assert_eq!(scan_status(&db, again).await.0, "completed");
+    let f2 = findings_by_class(&db, project).await;
+    assert_eq!(f2.len(), 3);
+    assert!(
+        f2.values()
+            .all(|v| v.5 == Some(again) && v.1 == "unverified")
+    );
+    let summary: serde_json::Value = sqlx::query_scalar("SELECT summary FROM scans WHERE id = $1")
+        .bind(again)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(summary["tools_only"]["seen_existing"], 3, "{summary}");
+    assert_eq!(summary["tools_only"]["unverified_created"], 0);
+    assert!(script.calls.lock().unwrap().is_empty());
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// D6 for tools-only scans: a verified finding the tools report again is only marked seen (never
+/// downgraded to unverified), a fixed one is not reopened, and a finding the tools do not
+/// report is left untouched (not closed, not even marked seen).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tools_only_scan_never_closes_reopens_or_downgrades() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, Arc::new(FakeModels::new()), script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    // A quick scan verifies the three analyser identities (Critic: exploitable).
+    let quick = start_quick_scan(&db, project).await;
+    drive(&db, &h, "w1", quick, None, &no_hook).await;
+    assert_eq!(scan_status(&db, quick).await.0, "completed");
+    let before = findings_by_class(&db, project).await;
+    assert_eq!(before.len(), 3);
+    assert!(
+        before
+            .values()
+            .all(|v| v.1 == "exploitable" && v.3 == "rule")
+    );
+    let snapshot = |class: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String, String, String, i64)>(
+                "SELECT state, outcome, severity, level, \
+                   (SELECT count(*) FROM finding_events e WHERE e.finding_id = f.id \
+                      AND e.kind <> 'seen') FROM findings f \
+                 WHERE project_id = $1 AND cwe_class = $2",
+            )
+            .bind(project)
+            .bind(class)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let sqli_before = snapshot("sql_injection").await;
+    // The secret was fixed meanwhile (by the rules: a Critic verdict), the dependency finding
+    // becomes one no tool reports any more (another identity).
+    sqlx::query(
+        "UPDATE findings SET state = 'fixed' WHERE project_id = $1 AND cwe_class = 'hardcoded_secret'",
+    )
+    .bind(project)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE findings SET fingerprint = md5(random()::text) \
+         WHERE project_id = $1 AND cwe_class = 'vulnerable_dependency'",
+    )
+    .bind(project)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let calls_before = script.calls.lock().unwrap().len();
+
+    let tools = start_tools_only_scan(&db, project).await;
+    drive(&db, &h, "w1", tools, None, &no_hook).await;
+    assert_eq!(scan_status(&db, tools).await.0, "completed");
+    assert_eq!(
+        script.calls.lock().unwrap().len(),
+        calls_before,
+        "no model call"
+    );
+    let after = findings_by_class(&db, project).await;
+
+    // The verified SQL injection: seen, otherwise unchanged (no downgrade).
+    let sqli = &after["sql_injection"];
+    assert_eq!(sqli.5, Some(tools));
+    assert_eq!((sqli.1.as_str(), sqli.3.as_str()), ("exploitable", "rule"));
+    let sqli_after = snapshot("sql_injection").await;
+    assert_eq!(sqli_after, sqli_before, "only marked seen");
+    // The fixed secret: not reopened, not even seen.
+    let secret = &after["hardcoded_secret"];
+    assert_eq!(secret.0, "fixed");
+    assert_ne!(secret.5, Some(tools));
+    let regressions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action IN ('finding.regression', 'finding.fixed')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(regressions, 0);
+    // The finding no tool reports: untouched (no close, not seen). The tools' dependency hit is
+    // a new identity now; the Critic's verdict for that identity and code is cached (the quick
+    // scan), so it is stored with that verdict, without a model call.
+    let deps: Vec<(String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT state, outcome, last_seen_scan_id FROM findings \
+         WHERE project_id = $1 AND cwe_class = 'vulnerable_dependency' ORDER BY number",
+    )
+    .bind(project)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(deps.len(), 2, "{deps:?}");
+    assert_eq!(
+        (deps[0].0.as_str(), deps[0].1.as_str()),
+        ("new", "exploitable")
+    );
+    assert_eq!(deps[0].2, Some(quick));
+    assert_eq!(
+        (deps[1].0.as_str(), deps[1].1.as_str(), deps[1].2),
+        ("new", "exploitable", Some(tools))
+    );
+    let summary: serde_json::Value = sqlx::query_scalar("SELECT summary FROM scans WHERE id = $1")
+        .bind(tools)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let t = &summary["tools_only"];
+    assert_eq!(
+        (
+            &t["seen_existing"],
+            &t["fixed_not_reopened"],
+            &t["reused_verdicts"]
+        ),
+        (&json!(1), &json!(1), &json!(1)),
+        "{summary}"
+    );
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// A later quick scan picks unverified findings up for the Critic: confirmed ones become
+/// regular findings (severity by the rule, counted), refuted ones are dismissed as false
+/// positives by the scanner; a tools-only scan never reopens a dismissed one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quick_scan_verifies_or_dismisses_unverified_findings() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, Arc::new(FakeModels::new()), script.clone());
+
+    // 1. Confirmed.
+    let project = seed_project(&db, "app", "public").await;
+    let tools = start_tools_only_scan(&db, project).await;
+    drive(&db, &h, "w1", tools, None, &no_hook).await;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM findings WHERE project_id = $1")
+        .bind(project)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 3);
+    let quick = start_quick_scan(&db, project).await;
+    drive(&db, &h, "w1", quick, None, &no_hook).await;
+    assert_eq!(scan_status(&db, quick).await.0, "completed");
+    let f = findings_by_class(&db, project).await;
+    assert_eq!(f.len(), 3, "verified in place, no duplicates: {f:?}");
+    for (class, v) in &f {
+        assert_eq!(
+            (v.0.as_str(), v.1.as_str(), v.3.as_str(), v.4),
+            ("new", "exploitable", "rule", true),
+            "{class}"
+        );
+        assert_eq!(v.5, Some(quick));
+    }
+    let after: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM findings WHERE project_id = $1")
+        .bind(project)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    let mut a = after.clone();
+    a.sort();
+    let mut b = ids.clone();
+    b.sort();
+    assert_eq!(a, b, "the same findings");
+
+    // 2. Refuted.
+    let other = seed_project(&db, "other", "public").await;
+    let tools2 = start_tools_only_scan(&db, other).await;
+    drive(&db, &h, "w1", tools2, None, &no_hook).await;
+    script.refute_all.store(true, Ordering::SeqCst);
+    let quick2 = start_quick_scan(&db, other).await;
+    drive(&db, &h, "w1", quick2, None, &no_hook).await;
+    assert_eq!(scan_status(&db, quick2).await.0, "completed");
+    let rows: Vec<(String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT state, outcome, false_positive_reason, state_changed_by FROM findings \
+         WHERE project_id = $1",
+    )
+    .bind(other)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    for (state, _, reason, by) in &rows {
+        assert_eq!(state, "false_positive", "{rows:?}");
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Refuted by the Critic")),
+            "{reason:?}"
+        );
+        assert!(by.is_none(), "dismissed by the scanner, not a user");
+    }
+    let dismissed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'finding.dismissed'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(dismissed, 3);
+    let summary: serde_json::Value = sqlx::query_scalar("SELECT summary FROM scans WHERE id = $1")
+        .bind(quick2)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(summary["unverified_dismissed"], 3, "{summary}");
+
+    // A tools-only scan reporting them again: seen, still dismissed.
+    script.refute_all.store(false, Ordering::SeqCst);
+    let tools3 = start_tools_only_scan(&db, other).await;
+    drive(&db, &h, "w1", tools3, None, &no_hook).await;
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM findings WHERE project_id = $1")
+            .bind(other)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(states.len(), 3);
+    assert!(states.iter().all(|s| s == "false_positive"), "{states:?}");
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// A schedule of a scan type whose models are not configured is skipped and audited with the
+/// typed reason `scans.start` refuses with; a tools-only schedule needs no model and starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedules_of_a_scan_type_without_models_are_skipped() {
+    let db = db_or_skip!();
+    let full = seed_project(&db, "full", "public").await;
+    let tools = seed_project(&db, "tools", "public").await;
+    let now = time::OffsetDateTime::now_utc();
+    for (p, kind) in [(full, "full"), (tools, "tools_only")] {
+        sqlx::query(
+            "INSERT INTO scan_schedules (project_id, cron, time_zone, next_run_at, kind) \
+             VALUES ($1, '0 3 * * *', 'UTC', $2, $3)",
+        )
+        .bind(p)
+        .bind(now - time::Duration::minutes(1))
+        .bind(kind)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let r = worker::scheduler::tick(&db.worker, now).await.unwrap();
+    assert_eq!((r.started.len(), r.skipped), (1, 1));
+    let kind: String = sqlx::query_scalar("SELECT kind FROM scans WHERE id = $1")
+        .bind(r.started[0])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "tools_only");
+    let skipped: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT summary FROM audit_log WHERE action = 'scan.schedule_skipped'")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["reason"], "no_connector");
+    assert_eq!(skipped[0]["kind"], "full");
+
+    // A connector without a usable critic model: still skipped, now for the group.
+    seed_models(&db).await;
+    sqlx::query("UPDATE llm_models SET price_input = NULL")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE scan_schedules SET next_run_at = $2 WHERE project_id = $1")
+        .bind(full)
+        .bind(now - time::Duration::minutes(1))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let r = worker::scheduler::tick(&db.worker, now).await.unwrap();
+    assert_eq!((r.started.len(), r.skipped), (0, 1));
+    let reason: String = sqlx::query_scalar(
+        "SELECT summary->>'reason' FROM audit_log WHERE action = 'scan.schedule_skipped' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(reason, "no_usable_models");
+    db.drop_db().await;
+}
+
+/// A full scan re-examines open unverified findings (never reuses a verdict into them): the
+/// Critic's confirmation verifies them in place, its refutation dismisses them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_scan_reexamines_unverified_findings() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, Arc::new(FakeModels::new()), script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    let tools = start_tools_only_scan(&db, project).await;
+    drive(&db, &h, "w1", tools, None, &no_hook).await;
+    let unverified: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM findings WHERE project_id = $1 AND outcome = 'unverified'",
+    )
+    .bind(project)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(unverified.len(), 3);
+    let full = start_scan(&db, project, None).await;
+    drive(&db, &h, "w1", full, None, &no_hook).await;
+    assert_eq!(scan_status(&db, full).await.0, "completed");
+    let rows: Vec<(String, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT state, outcome, severity_source, last_verified_scan_id FROM findings \
+         WHERE id = ANY($1)",
+    )
+    .bind(&unverified)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    for r in &rows {
+        assert_eq!(
+            (r.0.as_str(), r.1.as_str(), r.2.as_str(), r.3),
+            ("new", "exploitable", "rule", Some(full)),
+            "{rows:?}"
+        );
+    }
+    let reexamined: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scan_tasks WHERE scan_id = $1 AND kind = 'reexamine'",
+    )
+    .bind(full)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(reexamined >= 3, "{reexamined}");
+
+    // Refuted in another project: dismissed by the scanner.
+    let other = seed_project(&db, "other", "public").await;
+    let tools2 = start_tools_only_scan(&db, other).await;
+    drive(&db, &h, "w1", tools2, None, &no_hook).await;
+    script.refute_all.store(true, Ordering::SeqCst);
+    let full2 = start_scan(&db, other, None).await;
+    drive(&db, &h, "w1", full2, None, &no_hook).await;
+    assert_eq!(scan_status(&db, full2).await.0, "completed");
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM findings WHERE project_id = $1 AND outcome = 'unverified'",
+    )
+    .bind(other)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(states.len(), 3);
+    assert!(states.iter().all(|s| s == "false_positive"), "{states:?}");
+
     drop(h);
     drop(fixture);
     db.drop_db().await;

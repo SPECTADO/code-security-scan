@@ -31,6 +31,9 @@ export const scanSettings: Record<keyof typeof en, string> = {
   "scan_settings.manual_per_day": "Ruční skeny na projekt a den",
   "scan_settings.manual_per_day_help":
     "0 vypne ruční skeny pro uživatele, kteří nejsou administrátoři.",
+  "scan_settings.tools_only_per_day": "Skeny jen nástroji na projekt a den",
+  "scan_settings.tools_only_per_day_help":
+    "Počítají se zvlášť od ručních skenů, protože nevolají žádný model a nic nestojí.",
   "scan_settings.reverify_per_day": "Opětovná ověření na projekt a den",
   "scan_settings.reverify_per_day_help": "Žádosti o nové prozkoumání nálezu.",
   "scan_settings.sec_sandbox": "Sandbox",

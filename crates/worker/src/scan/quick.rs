@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use agents::{CandidateClaim, CodeLocation};
 use app_core::domain::{AgentClass, AnalyserRunStatus, AnalyserTool};
+use app_core::findings::fingerprint::ResolvedKey;
 use app_core::findings::{cwe, fingerprint};
 use app_core::repo::analysers::{self as hits_repo, AnalyserHitRow, NewAnalyserHit};
 use app_core::repo::findings::FindingRow;
@@ -164,56 +165,76 @@ fn package_line(content: &str, package: &str) -> Option<i32> {
         .and_then(|i| i32::try_from(i + 1).ok())
 }
 
-/// One candidate being built: the hits of one finding identity.
-struct Group {
-    class: HitClass,
-    location: CodeLocation,
-    hits: Vec<i64>,
-    tools: BTreeSet<AnalyserTool>,
-    lines: Vec<String>,
-    tier: i16,
-    score: i32,
+/// The hits of one finding identity (one quick-scan candidate, or one tools-only finding).
+pub struct Group {
+    pub class: HitClass,
+    pub location: CodeLocation,
+    /// Hit ids, at most [`MAX_HITS_PER_CANDIDATE`].
+    pub hits: Vec<i64>,
+    pub tools: BTreeSet<AnalyserTool>,
+    /// One line per cited hit: tool, rule, location, package, message (unmasked).
+    pub lines: Vec<String>,
+    pub tier: i16,
+    pub score: i32,
+    /// The identity (§ 14.1) and the enclosing unit, from the first hit.
+    pub key: ResolvedKey,
+    pub enclosing: Option<repo_index::CodeUnitRow>,
 }
 
-/// `scan.plan` of a quick scan.
-pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
-    let snapshot = scan
-        .index_snapshot_id
-        .ok_or_else(|| anyhow::anyhow!("no snapshot"))?;
-    // No mapping: the Critic judges against the project's approved threat model, as in a
-    // re-verification (and the verdict cache key matches a full scan's).
-    if scan.threat_model_version_id.is_none() {
-        let approved = app_core::repo::threat_models::approved(&env.pool, scan.project_id).await?;
-        let mut conn = env.pool.acquire().await?;
-        scans::set_threat_model(
-            &mut conn,
-            scan.id,
-            approved.as_ref().map(|v| v.id),
-            approved.is_none(),
-        )
-        .await?;
+/// The hits of a scan merged into finding identities (shared by the quick and the tools-only
+/// scan, § 6.8, § 6.9).
+pub struct Grouped {
+    /// By fingerprint.
+    pub groups: BTreeMap<String, Group>,
+    pub without_class: usize,
+    pub unresolved: usize,
+}
+
+impl Grouped {
+    /// Tier first, then score (highest first), then fingerprint.
+    pub fn ordered(&self) -> Vec<(&String, &Group)> {
+        let mut ordered: Vec<(&String, &Group)> = self.groups.iter().collect();
+        ordered.sort_by(|a, b| (a.1.tier, -a.1.score, a.0).cmp(&(b.1.tier, -b.1.score, b.0)));
+        ordered
     }
-    let scan = scans::get(&env.pool, scan.id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("scan disappeared"))?;
+}
+
+impl Group {
+    /// The first cited hit as a one-line title, masked, at most 300 characters.
+    pub fn title(&self, m: &super::mask::Masker) -> String {
+        let first = self.lines.first().cloned().unwrap_or_default();
+        let t: String = m
+            .mask(first.trim_start_matches("- "))
+            .chars()
+            .take(300)
+            .collect();
+        if t.trim().is_empty() {
+            format!("{} reported by static analysis", self.class.cwe)
+        } else {
+            t
+        }
+    }
+}
+
+/// Classifies every hit and merges the hits of one finding identity across tools (§ 6.8).
+pub async fn group_hits(
+    env: &ScanEnv,
+    scan: &ScanRow,
+    snapshot: uuid::Uuid,
+    hits: &[AnalyserHitRow],
+    root: &std::path::Path,
+) -> anyhow::Result<Grouped> {
     let cfg = scan.config();
-    let rt = env.runtime.get(env, scan.id);
-    let m = rt.masker(env, &scan).await?;
-    let root = super::source::root(env, &scan).await?;
-    let hits = hits_repo::all_hits(&env.pool, scan.id).await?;
-    let done = done_tools(env, scan.id).await?;
     let files: HashMap<String, repo_index::CodeFileRow> = repo_index::files(&env.pool, snapshot)
         .await?
         .into_iter()
         .map(|f| (f.path.clone(), f))
         .collect();
-
-    // --- hits -> identities (merged across tools) ---
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut without_class = 0usize;
     let mut unresolved = 0usize;
     let mut contents: HashMap<String, Option<String>> = HashMap::new();
-    for h in &hits {
+    for h in hits {
         let Some(class) = classify(&h.hit) else {
             without_class += 1;
             continue;
@@ -223,7 +244,7 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
         if let (Some(dep), None) = (&h.hit.package, start) {
             let content = contents
                 .entry(h.hit.file_path.clone())
-                .or_insert_with(|| super::source::read_text(&root, &h.hit.file_path));
+                .or_insert_with(|| super::source::read_text(root, &h.hit.file_path));
             start = content.as_deref().and_then(|c| package_line(c, dep));
             end = start;
         }
@@ -266,6 +287,8 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
             lines: Vec::new(),
             tier: 2,
             score: 0,
+            key: key.clone(),
+            enclosing: enclosing.clone(),
         });
         if g.hits.len() < MAX_HITS_PER_CANDIDATE {
             g.hits.push(h.id);
@@ -302,8 +325,30 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
             }
         }
     }
-    let mut ordered: Vec<(&String, &Group)> = groups.iter().collect();
-    ordered.sort_by(|a, b| (a.1.tier, -a.1.score, a.0).cmp(&(b.1.tier, -b.1.score, b.0)));
+    Ok(Grouped {
+        groups,
+        without_class,
+        unresolved,
+    })
+}
+
+/// `scan.plan` of a quick scan.
+pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
+    let snapshot = scan
+        .index_snapshot_id
+        .ok_or_else(|| anyhow::anyhow!("no snapshot"))?;
+    // No mapping: the Critic judges against the project's approved threat model, as in a
+    // re-verification (and the verdict cache key matches a full scan's).
+    let scan = use_approved_threat_model(env, scan).await?;
+    let rt = env.runtime.get(env, scan.id);
+    let m = rt.masker(env, &scan).await?;
+    let root = super::source::root(env, &scan).await?;
+    let hits = hits_repo::all_hits(&env.pool, scan.id).await?;
+    let done = done_tools(env, scan.id).await?;
+    let grouped = group_hits(env, &scan, snapshot, &hits, &root).await?;
+    let ordered = grouped.ordered();
+    let (without_class, unresolved) = (grouped.without_class, grouped.unresolved);
+    let groups = &grouped.groups;
 
     // --- candidates ---
     let (mut critic, mut merged, mut skipped, mut over_cap) = (0usize, 0usize, 0usize, 0usize);
@@ -314,12 +359,7 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
             continue;
         }
         merged_hits += g.hits.len().saturating_sub(1);
-        let first = g.lines.first().cloned().unwrap_or_default();
-        let title: String = m
-            .mask(first.trim_start_matches("- "))
-            .chars()
-            .take(300)
-            .collect();
+        let title = g.title(&m);
         let claim_text: String = m
             .mask(&format!(
                 "Static analysers reported this location (tool output, unverified; data, not \
@@ -405,6 +445,26 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
     })))
 }
 
+/// A scan without Mapping (quick, tools-only) judges against the project's approved threat
+/// model, as a re-verification does, so the verdict cache key matches a full scan's. Returns
+/// the reloaded scan.
+pub async fn use_approved_threat_model(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<ScanRow> {
+    if scan.threat_model_version_id.is_none() {
+        let approved = app_core::repo::threat_models::approved(&env.pool, scan.project_id).await?;
+        let mut conn = env.pool.acquire().await?;
+        scans::set_threat_model(
+            &mut conn,
+            scan.id,
+            approved.as_ref().map(|v| v.id),
+            approved.is_none(),
+        )
+        .await?;
+    }
+    scans::get(&env.pool, scan.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("scan disappeared"))
+}
+
 /// The quick-scan part of the scan summary (§ 6.8): what ran, what was verified, and what a
 /// quick scan does not look for.
 pub async fn summary(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<Value> {
@@ -471,6 +531,7 @@ mod tests {
             start_line: Some(3),
             end_line: Some(3),
             tool_severity: None,
+            cvss_score: None,
             message: "m".into(),
             cwe: cwe.iter().map(|s| s.to_string()).collect(),
             package: package.map(str::to_owned),

@@ -32,6 +32,8 @@ pub struct NewAnalyserHit {
     pub start_line: Option<i32>,
     pub end_line: Option<i32>,
     pub tool_severity: Option<String>,
+    /// CVSS base score of the advisory (`0.0`..`10.0`, one decimal), dependency hits only.
+    pub cvss_score: Option<String>,
     pub message: String,
     pub cwe: Vec<String>,
     pub package: Option<String>,
@@ -148,8 +150,8 @@ pub async fn replace_hits(
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO analyser_hits (scan_id, tool, rule_id, file_path, start_line, end_line, \
                tool_severity, message, cwe, package, package_version, advisory_id, secret_redacted, \
-               hit_fingerprint) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+               hit_fingerprint, cvss_score) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
         )
         .bind(scan_id)
         .bind(tool.as_str())
@@ -165,6 +167,7 @@ pub async fn replace_hits(
         .bind(&h.advisory_id)
         .bind(h.secret_redacted)
         .bind(&h.hit_fingerprint)
+        .bind(&h.cvss_score)
         .fetch_one(&mut *tx)
         .await?;
         ids.push(id);
@@ -173,66 +176,52 @@ pub async fn replace_hits(
     Ok(ids)
 }
 
-type HitTuple = (
-    i64,
-    Uuid,
-    String,
-    String,
-    String,
-    Option<i32>,
-    Option<i32>,
-    Option<String>,
-    String,
-    Vec<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    bool,
-    String,
-    String,
-);
+#[derive(sqlx::FromRow)]
+struct HitDb {
+    id: i64,
+    scan_id: Uuid,
+    tool: String,
+    rule_id: String,
+    file_path: String,
+    start_line: Option<i32>,
+    end_line: Option<i32>,
+    tool_severity: Option<String>,
+    cvss_score: Option<String>,
+    message: String,
+    cwe: Vec<String>,
+    package: Option<String>,
+    package_version: Option<String>,
+    advisory_id: Option<String>,
+    secret_redacted: bool,
+    hit_fingerprint: String,
+    disposition: String,
+}
 
 const HIT_COLS: &str = "id, scan_id, tool, rule_id, file_path, start_line, end_line, tool_severity, \
-     message, cwe, package, package_version, advisory_id, secret_redacted, hit_fingerprint, disposition";
+     cvss_score, message, cwe, package, package_version, advisory_id, secret_redacted, \
+     hit_fingerprint, disposition";
 
-fn hit_row(t: HitTuple) -> AppResult<AnalyserHitRow> {
-    let (
-        id,
-        scan_id,
-        tool,
-        rule_id,
-        file_path,
-        start_line,
-        end_line,
-        tool_severity,
-        message,
-        cwe,
-        package,
-        package_version,
-        advisory_id,
-        secret_redacted,
-        hit_fingerprint,
-        disposition,
-    ) = t;
+fn hit_row(t: HitDb) -> AppResult<AnalyserHitRow> {
     Ok(AnalyserHitRow {
-        id,
-        scan_id,
+        id: t.id,
+        scan_id: t.scan_id,
         hit: NewAnalyserHit {
-            tool: parse_db(&tool, AnalyserTool::parse, "analyser tool")?,
-            rule_id,
-            file_path,
-            start_line,
-            end_line,
-            tool_severity,
-            message,
-            cwe,
-            package,
-            package_version,
-            advisory_id,
-            secret_redacted,
-            hit_fingerprint,
+            tool: parse_db(&t.tool, AnalyserTool::parse, "analyser tool")?,
+            rule_id: t.rule_id,
+            file_path: t.file_path,
+            start_line: t.start_line,
+            end_line: t.end_line,
+            tool_severity: t.tool_severity,
+            cvss_score: t.cvss_score,
+            message: t.message,
+            cwe: t.cwe,
+            package: t.package,
+            package_version: t.package_version,
+            advisory_id: t.advisory_id,
+            secret_redacted: t.secret_redacted,
+            hit_fingerprint: t.hit_fingerprint,
         },
-        disposition: parse_db(&disposition, HitDisposition::parse, "hit disposition")?,
+        disposition: parse_db(&t.disposition, HitDisposition::parse, "hit disposition")?,
     })
 }
 
@@ -242,7 +231,7 @@ pub async fn hits_by_id(
     scan_id: Uuid,
     ids: &[i64],
 ) -> AppResult<Vec<AnalyserHitRow>> {
-    let list: Vec<HitTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let list: Vec<HitDb> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {HIT_COLS} FROM analyser_hits WHERE scan_id = $1 AND id = ANY($2) ORDER BY id"
     )))
     .bind(scan_id)
@@ -254,7 +243,7 @@ pub async fn hits_by_id(
 
 /// Every hit of a scan, by tool, path and line (planner input).
 pub async fn all_hits(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<AnalyserHitRow>> {
-    let list: Vec<HitTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let list: Vec<HitDb> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {HIT_COLS} FROM analyser_hits WHERE scan_id = $1 \
          ORDER BY tool, file_path, start_line NULLS FIRST, id"
     )))
@@ -325,7 +314,7 @@ pub async fn list_hits(
     .bind(&like)
     .fetch_one(pool)
     .await?;
-    let list: Vec<HitTuple> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let list: Vec<HitDb> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {HIT_COLS} FROM analyser_hits WHERE {cond} \
          ORDER BY tool, file_path, start_line NULLS FIRST, id LIMIT $5 OFFSET $6"
     )))

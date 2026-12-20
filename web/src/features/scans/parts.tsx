@@ -9,13 +9,23 @@ import {
   MinusIcon,
   XIcon,
 } from "lucide-react";
-import type { PhaseStatus, Scan, ScanBudget, ScanKind, ScanStatus } from "@/api/types";
+import { Link } from "react-router";
+import type {
+  PhaseStatus,
+  Project,
+  Scan,
+  ScanBudget,
+  ScanKind,
+  ScanKindAvailability,
+  ScanStatus,
+} from "@/api/types";
 import { Spinner } from "@/components/feedback/Spinner";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
+  availabilityOf,
   budgetShare,
   CHOOSABLE_KINDS,
   type ChoosableKind,
@@ -26,6 +36,7 @@ import {
   STATUS_TONE,
   stepperPhases,
 } from "./logic";
+import { UnavailableReason } from "./UnavailableReason";
 
 const STATUS_ICON: Record<ScanStatus, typeof CheckIcon | null> = {
   queued: ClockIcon,
@@ -50,7 +61,7 @@ export function ScanStatusBadge({ status }: { status: ScanStatus }) {
 /** Type marker of a scan; a full scan is the default and stays unmarked in lists. */
 export function ScanKindBadge({ kind }: { kind: ScanKind }) {
   const { t } = useI18n();
-  if (kind === "full") return null;
+  if (kind === "full" || kind === "reverify") return null;
   return <Badge tone="accent">{t(`scans.kind.${kind}`)}</Badge>;
 }
 
@@ -62,40 +73,106 @@ export function ScanKindChoice({
   value,
   onChange,
   name,
+  project,
+  availability,
+  loading = false,
+  failed = false,
+  blocks = (a) => a !== null && !a.available,
 }: {
   value: ChoosableKind;
   onChange: (k: ChoosableKind) => void;
   name: string;
+  /** With `availability`: a type the server says cannot be started is inactive, with the reason. */
+  project?: Pick<Project, "id">;
+  availability?: readonly ScanKindAvailability[];
+  loading?: boolean;
+  failed?: boolean;
+  /** Which entries make an option inactive (a schedule ignores the moment-bound reasons). */
+  blocks?: (a: ScanKindAvailability | null) => boolean;
 }) {
   const { t } = useI18n();
   return (
     <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="mb-1.5 text-[0.8125rem] font-medium">{t("scans.kind.legend")}</legend>
-      {CHOOSABLE_KINDS.map((k) => (
-        <label
-          key={k}
-          className={cn(
-            "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring",
-            value === k ? "border-primary/50 bg-primary/5" : "border-border hover:bg-accent/60",
-          )}
-        >
-          <input
-            type="radio"
-            name={name}
-            value={k}
-            checked={value === k}
-            onChange={() => onChange(k)}
-            className="mt-0.5 size-4 shrink-0 accent-primary"
-          />
-          <span className="min-w-0">
-            <span className="block text-sm font-medium">{t(`scans.kind.${k}`)}</span>
-            <span className="mt-0.5 block text-[0.8125rem] leading-5 text-muted-foreground">
-              {t(`scans.kind.${k}_text`)}
+      {CHOOSABLE_KINDS.map((k) => {
+        const a = availabilityOf(availability, k);
+        const inactive = blocks(a);
+        // The reason is shown for the blocking entries only; a schedule hides moment-bound ones.
+        return (
+          <label
+            key={k}
+            className={cn(
+              "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring",
+              inactive
+                ? "cursor-not-allowed border-dashed border-border bg-muted/40"
+                : "cursor-pointer",
+              !inactive &&
+                (value === k
+                  ? "border-primary/50 bg-primary/5"
+                  : "border-border hover:bg-accent/60"),
+            )}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={k}
+              checked={value === k}
+              disabled={inactive}
+              onChange={() => onChange(k)}
+              className="mt-0.5 size-4 shrink-0 accent-primary"
+            />
+            <span className="min-w-0">
+              <span
+                className={cn(
+                  "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium",
+                  inactive && "text-muted-foreground",
+                )}
+              >
+                {t(`scans.kind.${k}`)}
+                {a ? (
+                  <span className="text-xs font-normal text-subtle-foreground">
+                    {a.needs_model ? t("scans.kind.needs_model") : t("scans.kind.no_model_needed")}
+                  </span>
+                ) : null}
+              </span>
+              <span className="mt-0.5 block text-[0.8125rem] leading-5 text-muted-foreground">
+                {t(`scans.kind.${k}_text`)}
+              </span>
+              {inactive && a && project ? (
+                <UnavailableReason availability={a} project={project} />
+              ) : null}
             </span>
-          </span>
-        </label>
-      ))}
+          </label>
+        );
+      })}
+      {loading ? (
+        <p className="text-xs text-muted-foreground">{t("scans.kind.checking")}</p>
+      ) : failed ? (
+        <p className="text-xs text-muted-foreground">{t("scans.kind.check_failed")}</p>
+      ) : null}
     </fieldset>
+  );
+}
+
+/** What a tools-only scan did not look for and that nothing was verified (ADR 0042); every such scan. */
+export function ToolsOnlyScanNote({ scan, project }: { scan: Scan; project: Pick<Project, "id"> }) {
+  const { t } = useI18n();
+  if (scan.kind !== "tools_only") return null;
+  const tools = readSummary(scan.summary)?.toolsOnly;
+  return (
+    <Alert tone="info">
+      <p className="font-medium text-foreground">{t("scans.tools_only.title")}</p>
+      <p className="mt-0.5">{t("scans.tools_only.text")}</p>
+      {tools?.overCap ? (
+        <p className="mt-1">{t("scans.quick.over_cap", { n: tools.overCap })}</p>
+      ) : null}
+      <Link
+        to={`/projects/${project.id}/findings?tab=unverified`}
+        className="mt-2 inline-block rounded text-[0.8125rem] font-medium text-link hover:underline"
+      >
+        {t("scans.tools_only.show")}
+      </Link>
+    </Alert>
   );
 }
 

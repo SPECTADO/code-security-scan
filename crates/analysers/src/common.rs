@@ -160,6 +160,21 @@ pub(crate) fn cwe_id(raw: &str) -> Option<String> {
     Some(format!("CWE-{}", digits.trim_start_matches('0'))).filter(|s| s != "CWE-")
 }
 
+/// A CVSS base score as stored (`analyser_hits.cvss_score`): `0.0`..`10.0` with one decimal,
+/// `None` for anything else (NaN, out of range).
+pub(crate) fn cvss_text(score: f64) -> Option<String> {
+    (score.is_finite() && (0.0..=10.0).contains(&score)).then(|| format!("{:.1}", score))
+}
+
+/// [`cvss_text`] of a string that is a bare number (osv-scanner's `max_severity`).
+pub(crate) fn cvss_of_str(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    t.parse::<f64>().ok().and_then(cvss_text)
+}
+
 pub(crate) fn cwes_from(v: Option<&Value>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: &str| {
@@ -198,6 +213,18 @@ mod tests {
         assert!(normalise_path(".", None).is_none());
         assert!(normalise_path("a\0b", None).is_none());
         assert!(normalise_path(&"a".repeat(2000), None).is_none());
+    }
+
+    #[test]
+    fn cvss_scores_are_validated() {
+        assert_eq!(cvss_text(7.45).as_deref(), Some("7.5"));
+        assert_eq!(cvss_text(10.0).as_deref(), Some("10.0"));
+        assert_eq!(cvss_text(10.1), None);
+        assert_eq!(cvss_text(f64::NAN), None);
+        assert_eq!(cvss_of_str("5.3").as_deref(), Some("5.3"));
+        assert_eq!(cvss_of_str("MODERATE"), None);
+        assert_eq!(cvss_of_str("-1"), None);
+        assert_eq!(cvss_of_str(""), None);
     }
 
     #[test]

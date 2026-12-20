@@ -85,6 +85,18 @@ fn opt_str(v: &Value, key: &str, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The highest CVSS base score (V4 or V3) over the vulnerability's sources (`CVSS.<source>`).
+fn cvss_of(v: &Value) -> Option<String> {
+    let sources = v.get("CVSS")?.as_object()?;
+    sources
+        .values()
+        .flat_map(|s| ["V40Score", "V3Score"].map(|k| s.get(k).and_then(Value::as_f64)))
+        .flatten()
+        .filter(|x| x.is_finite() && (0.0..=10.0).contains(x))
+        .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
+        .and_then(cvss_text)
+}
+
 fn vuln_hit(v: &Value, path: &str) -> Option<AnalyserHit> {
     let id = opt_str(v, "VulnerabilityID", 100)?;
     let pkg = opt_str(v, "PkgName", 300)?;
@@ -107,6 +119,7 @@ fn vuln_hit(v: &Value, path: &str) -> Option<AnalyserHit> {
         start_line: None,
         end_line: None,
         tool_severity: opt_str(v, "Severity", 32),
+        cvss_score: cvss_of(v),
         message: clamp(&message, MAX_MESSAGE_CHARS),
         cwe: cwes_from(v.get("CweIDs")),
         package: Some(pkg),
@@ -149,6 +162,7 @@ fn misconf_hit(m: &Value, path: &str) -> Option<AnalyserHit> {
         start_line: start,
         end_line: end,
         tool_severity: opt_str(m, "Severity", 32),
+        cvss_score: None,
         message: clamp(&message, MAX_MESSAGE_CHARS),
         cwe: Vec::new(),
         package: None,
@@ -171,7 +185,9 @@ mod tests {
          "Vulnerabilities": [
            {"VulnerabilityID": "CVE-2024-4068", "PkgName": "braces", "InstalledVersion": "3.0.2",
             "FixedVersion": "3.0.3", "Severity": "HIGH", "Title": "braces: uncontrolled resource consumption",
-            "Description": "long", "CweIDs": ["CWE-1050"], "References": ["https://example.invalid"]},
+            "Description": "long", "CweIDs": ["CWE-1050"], "References": ["https://example.invalid"],
+            "CVSS": {"nvd": {"V3Vector": "CVSS:3.1/AV:N", "V3Score": 7.5},
+                     "ghsa": {"V3Score": 5.3, "V40Score": 8.7}, "bogus": {"V3Score": 99}}},
            {"VulnerabilityID": "CVE-2024-4068", "PkgName": "braces", "InstalledVersion": "3.0.2", "Severity": "HIGH"},
            {"PkgName": "no-id"}
          ]},
@@ -200,6 +216,9 @@ mod tests {
         assert_eq!(v.advisory_id.as_deref(), Some("CVE-2024-4068"));
         assert_eq!(v.cwe, vec!["CWE-1050"]);
         assert!(v.message.contains("fixed in 3.0.3"));
+        // The highest valid V4/V3 score over the sources; an out-of-range one is ignored.
+        assert_eq!(v.cvss_score.as_deref(), Some("8.7"));
+        assert_eq!(hits[1].cvss_score, None);
         assert_eq!(hits[1].rule_id, "AVD-DS-0002");
         assert_eq!(hits[1].start_line, None);
         assert_eq!((hits[2].start_line, hits[2].end_line), (Some(4), Some(6)));

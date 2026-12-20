@@ -201,9 +201,15 @@ impl NewScan {
     }
 
     /// The same scan as another kind: `ScanKind::Quick` for a quick scan (ADR 0040, § 6.8),
-    /// which shares the full scan's ceilings, branch and settings.
+    /// which shares the full scan's ceilings, branch and settings. A tools-only scan (ADR 0042,
+    /// § 6.9) calls no model, so its cost ceiling is 0 and it has no token ceiling: any
+    /// reservation it attempted would be refused.
     pub fn with_kind(mut self, kind: ScanKind) -> Self {
         self.kind = kind;
+        if kind == ScanKind::ToolsOnly {
+            self.cost_ceiling_micros = 0;
+            self.token_ceiling = None;
+        }
         self
     }
 
@@ -500,9 +506,11 @@ pub async fn count_user_started_since(
     kind: ScanKind,
     since: OffsetDateTime,
 ) -> AppResult<i64> {
-    // Quick and full scans share the manual-scan cap (ADR 0040, § 6.8): both count.
+    // Quick and full scans share the manual-scan cap (ADR 0040, § 6.8): both count. Tools-only
+    // scans have their own cap (D10, ADR 0043): they cost no model money.
     let (trigger, kinds): (ScanTrigger, &[&str]) = match kind {
         ScanKind::Full | ScanKind::Quick => (ScanTrigger::Manual, &["full", "quick"]),
+        ScanKind::ToolsOnly => (ScanTrigger::Manual, &["tools_only"]),
         ScanKind::Reverify => (ScanTrigger::Reverify, &["reverify"]),
     };
     Ok(sqlx::query_scalar(

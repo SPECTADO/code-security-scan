@@ -8,6 +8,7 @@ export const findings: Record<keyof typeof en, string> = {
   "findings.tab.open": "Otevřené",
   "findings.tab.protected": "Chráněné",
   "findings.tab.closed": "Uzavřené",
+  "findings.tab.unverified": "Neověřené",
   "findings.count": "{n} nálezů",
   "findings.load_error": "Nálezy se nepodařilo načíst",
   "findings.no_results_title": "Žádné odpovídající nálezy",
@@ -67,6 +68,7 @@ export const findings: Record<keyof typeof en, string> = {
   "findings.outcome.exploitable": "Zneužitelné",
   "findings.outcome.protected": "Chráněné",
   "findings.outcome.needs_review": "K posouzení",
+  "findings.outcome.unverified": "Neověřeno",
   "findings.level.code_only": "Jen z kódu",
   "findings.level.critic": "Ověřil Kritik",
   "findings.level.isolated_test": "Izolovaný test",
@@ -322,4 +324,33 @@ export const findings: Record<keyof typeof en, string> = {
   "findings.cr.reason_help": "Proč se má model hrozeb změnit. Zobrazí se správci.",
   "findings.cr.submit": "Odeslat návrh",
   "findings.cr.sent": "Návrh byl odeslán správci.",
+
+  // neověřené nálezy (ADR 0043)
+  "findings.empty_unverified_title": "Žádné neověřené nálezy",
+  "findings.empty_unverified_text":
+    "Nálezy, které nahlásily analyzátory a žádný model je neověřil, se zobrazí tady, po skenu jen nástroji.",
+  "findings.tab.unverified_hint":
+    "Nahlášeno jen statickými analyzátory, bez ověření modelem. Mimo hlavní počty.",
+  "findings.sev.tool_estimate": "odhad nástroje",
+  "findings.sev.tool_estimate_hint":
+    "Závažnost je vlastní odhad analyzátoru; žádný model ji neověřil.",
+  "findings.not_model_verified": "Neověřeno modelem",
+  "findings.not_model_verified_hint":
+    "Počítá se mezi běžné nálezy, ale žádný model ho zatím neověřil.",
+  "findings.unverified.title": "Neověřeno modelem",
+  "findings.unverified.text":
+    "Tento nález nahlásil statický analyzátor a žádný model ho neposoudil, takže může jít o šum. Závažnost je odhad nástroje. Ověří ho rychlý nebo plný sken a pokud ho vyvrátí, nález se zamítne.",
+  "findings.unverified.counted":
+    "Přesto se počítá mezi běžné nálezy, protože uniklá tajemství a zranitelné závislosti se počítají vždy.",
+  "findings.unverified.uncounted": "Do ověření se nezapočítává do běžných počtů.",
+  "findings.unverified.no_severity_proposal":
+    "Změnu závažnosti nelze navrhnout, dokud nález neověří model.",
+  "findings.unverified.estimate_title": "Odhad závažnosti",
+  "findings.unverified.estimate_tool": "Nástroj",
+  "findings.unverified.estimate_rule": "Pravidlo",
+  "findings.unverified.estimate_label": "Označení závažnosti nástroje",
+  "findings.unverified.estimate_cvss": "Skóre CVSS",
+  "findings.closed.dismissed": "Zamítnuto automaticky",
+  "findings.closed.dismissed_text":
+    "Kritik tento neověřený nález během skenu vyvrátil. Pokud nesouhlasíte, můžete ho znovu otevřít.",
 };

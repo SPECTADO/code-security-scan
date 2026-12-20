@@ -21,6 +21,7 @@ pub struct ScanSettingsRow {
     pub decision_mode_default: DecisionMode,
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
+    pub tools_only_scans_per_day: i16,
     pub updated_by: Option<Uuid>,
     pub updated_at: OffsetDateTime,
 }
@@ -39,6 +40,7 @@ pub struct ScanSettingsPatch {
     pub decision_mode_default: Option<DecisionMode>,
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
+    pub tools_only_scans_per_day: Option<i16>,
 }
 
 /// A project's overrides; `None` columns inherit the global value.
@@ -60,6 +62,7 @@ pub struct ProjectScanConfigRow {
     pub deprioritised_paths: Vec<String>,
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
+    pub tools_only_scans_per_day: Option<i16>,
     /// Git submodule policy (ADR 0038 D12).
     pub submodules: SubmoduleMode,
     pub updated_by: Option<Uuid>,
@@ -83,6 +86,7 @@ pub struct ProjectScanConfigPatch {
     pub deprioritised_paths: Option<Vec<String>>,
     pub manual_scans_per_day: Option<Option<i16>>,
     pub reverify_per_day: Option<Option<i16>>,
+    pub tools_only_scans_per_day: Option<Option<i16>>,
     pub submodules: Option<SubmoduleMode>,
 }
 
@@ -109,6 +113,7 @@ pub struct EffectiveSettings {
     pub llm_debug_log_days: i16,
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
+    pub tools_only_scans_per_day: i16,
     /// `list` when the project has no configuration row (D12 default).
     pub submodules: SubmoduleMode,
 }
@@ -116,12 +121,13 @@ pub struct EffectiveSettings {
 const SETTINGS_COLUMNS: &str = "cost_ceiling_micros, token_ceiling, wall_clock_limit_secs, \
     critic_reserve_pct, reverify_ceiling_micros, isolated_tests_default, egress_hosts, \
     llm_debug_log_days, carry_over_first, decision_mode_default, manual_scans_per_day, \
-    reverify_per_day, updated_by, updated_at";
+    reverify_per_day, tools_only_scans_per_day, updated_by, updated_at";
 
 const PROJECT_COLUMNS: &str = "project_id, branch, cost_ceiling_micros, token_ceiling, \
     wall_clock_limit_secs, isolated_tests, decision_mode, install_mode, install_command, \
     build_mode, build_command, ignore_install_scripts, extra_egress_hosts, deprioritised_paths, \
-    manual_scans_per_day, reverify_per_day, submodules, updated_by, updated_at";
+    manual_scans_per_day, reverify_per_day, tools_only_scans_per_day, submodules, updated_by, \
+    updated_at";
 
 #[derive(FromRow)]
 struct SettingsDb {
@@ -137,6 +143,7 @@ struct SettingsDb {
     decision_mode_default: String,
     manual_scans_per_day: i16,
     reverify_per_day: i16,
+    tools_only_scans_per_day: i16,
     updated_by: Option<Uuid>,
     updated_at: OffsetDateTime,
 }
@@ -164,6 +171,7 @@ impl SettingsDb {
             )?,
             manual_scans_per_day: self.manual_scans_per_day,
             reverify_per_day: self.reverify_per_day,
+            tools_only_scans_per_day: self.tools_only_scans_per_day,
             updated_by: self.updated_by,
             updated_at: self.updated_at,
         })
@@ -188,6 +196,7 @@ struct ProjectDb {
     deprioritised_paths: Vec<String>,
     manual_scans_per_day: Option<i16>,
     reverify_per_day: Option<i16>,
+    tools_only_scans_per_day: Option<i16>,
     submodules: String,
     updated_by: Option<Uuid>,
     updated_at: OffsetDateTime,
@@ -216,6 +225,7 @@ impl ProjectDb {
             deprioritised_paths: self.deprioritised_paths,
             manual_scans_per_day: self.manual_scans_per_day,
             reverify_per_day: self.reverify_per_day,
+            tools_only_scans_per_day: self.tools_only_scans_per_day,
             submodules: parse(&self.submodules, SubmoduleMode::parse, "submodule mode")?,
             updated_by: self.updated_by,
             updated_at: self.updated_at,
@@ -296,6 +306,7 @@ pub async fn update(
         }
         col!(manual_scans_per_day);
         col!(reverify_per_day);
+        col!(tools_only_scans_per_day);
         if any {
             set.push("updated_by = ").push_bind_unseparated(by);
         }
@@ -438,6 +449,7 @@ pub async fn upsert_project(
         col!(deprioritised_paths);
         col!(manual_scans_per_day);
         col!(reverify_per_day);
+        col!(tools_only_scans_per_day);
         if let Some(v) = patch.submodules {
             set.push("submodules = ").push_bind_unseparated(v.as_str());
         }
@@ -525,6 +537,9 @@ pub fn merge(
         reverify_per_day: project
             .and_then(|p| p.reverify_per_day)
             .unwrap_or(global.reverify_per_day),
+        tools_only_scans_per_day: project
+            .and_then(|p| p.tools_only_scans_per_day)
+            .unwrap_or(global.tools_only_scans_per_day),
         submodules: project.map_or(SubmoduleMode::List, |p| p.submodules),
     }
 }
@@ -547,6 +562,7 @@ mod tests {
             decision_mode_default: DecisionMode::Shadow,
             manual_scans_per_day: 4,
             reverify_per_day: 20,
+            tools_only_scans_per_day: 24,
             updated_by: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -561,6 +577,7 @@ mod tests {
         assert_eq!(e.install_mode, CommandMode::Auto);
         assert_eq!(e.submodules, SubmoduleMode::List);
         assert_eq!((e.manual_scans_per_day, e.reverify_per_day), (4, 20));
+        assert_eq!(e.tools_only_scans_per_day, 24);
     }
 
     #[test]
@@ -582,6 +599,7 @@ mod tests {
             deprioritised_paths: vec!["vendor/**".into()],
             manual_scans_per_day: Some(0),
             reverify_per_day: None,
+            tools_only_scans_per_day: Some(50),
             submodules: SubmoduleMode::FetchGithub,
             updated_by: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -598,6 +616,7 @@ mod tests {
             vec!["registry.npmjs.org", "npm.acme.example"]
         );
         assert_eq!((e.manual_scans_per_day, e.reverify_per_day), (0, 20));
+        assert_eq!(e.tools_only_scans_per_day, 50);
         assert_eq!(e.submodules, SubmoduleMode::FetchGithub);
     }
 }

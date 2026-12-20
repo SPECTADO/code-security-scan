@@ -27,6 +27,7 @@ import {
   PhaseStepper,
   QuickScanNote,
   ScanStatusBadge,
+  ToolsOnlyScanNote,
 } from "./parts";
 import { AnalysersTab, CandidatesTab, ConfigurationTab, SummaryTab, UsageTab } from "./ScanTabs";
 
@@ -59,7 +60,9 @@ function Header({ project, scan }: { project: Project; scan: Scan }) {
               ? t("scans.reverify_title")
               : scan.kind === "quick"
                 ? t("scans.quick_title")
-                : t("scans.detail_title")}
+                : scan.kind === "tools_only"
+                  ? t("scans.tools_only_title")
+                  : t("scans.detail_title")}
           </h2>
           <ScanStatusBadge status={scan.status} />
           {scan.threat_model_unapproved ? <DraftBadge /> : null}
@@ -203,6 +206,7 @@ export function ScanDetail({ project }: { project: Project }) {
           <Alert tone="info">{t("scans.cancel_pending")}</Alert>
         ) : null}
         <QuickScanNote scan={scan} />
+        <ToolsOnlyScanNote scan={scan} project={project} />
         <PartialBanner scan={scan} onShow={() => setTab("not_scanned")} />
         <div className="grid gap-4 lg:grid-cols-3">
           {showProgress ? (
@@ -220,7 +224,11 @@ export function ScanDetail({ project }: { project: Project }) {
               <CardTitle>{t("scans.budget.title")}</CardTitle>
             </CardHeader>
             <CardContent>
-              <BudgetGauge budget={scan.budget} />
+              {scan.kind === "tools_only" ? (
+                <p className="text-sm text-muted-foreground">{t("scans.tools_only.no_cost")}</p>
+              ) : (
+                <BudgetGauge budget={scan.budget} />
+              )}
             </CardContent>
           </Card>
         </div>

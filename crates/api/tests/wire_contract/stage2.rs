@@ -212,6 +212,7 @@ pub(super) fn ex_scan_settings() -> ScanSettings {
         decision_mode_default: DecisionMode::Off,
         manual_scans_per_day: 1,
         reverify_per_day: 1,
+        tools_only_scans_per_day: 1,
         updated_by: Some(user_ref()),
         updated_at: ts(),
     }
@@ -230,6 +231,7 @@ pub(super) fn ex_update_scan_settings_request() -> UpdateScanSettingsRequest {
         decision_mode_default: Some(DecisionMode::Off),
         manual_scans_per_day: Some(1),
         reverify_per_day: Some(1),
+        tools_only_scans_per_day: Some(1),
     }
 }
 pub(super) fn ex_project_scan_config_admin() -> ProjectScanConfigAdmin {
@@ -249,6 +251,7 @@ pub(super) fn ex_effective_scan_config() -> EffectiveScanConfig {
         decision_mode: DecisionMode::Off,
         manual_scans_per_day: 1,
         reverify_per_day: 1,
+        tools_only_scans_per_day: 1,
     }
 }
 pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
@@ -266,6 +269,7 @@ pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
         deprioritised_paths: vec!["x".into()],
         manual_scans_per_day: Some(1),
         reverify_per_day: Some(1),
+        tools_only_scans_per_day: Some(1),
         submodules: SubmoduleMode::List,
         admin: Some(ex_project_scan_config_admin()),
         effective: ex_effective_scan_config(),
@@ -291,6 +295,7 @@ pub(super) fn ex_update_project_scan_config_request() -> UpdateProjectScanConfig
         deprioritised_paths: Some(vec!["x".into()]),
         manual_scans_per_day: Some(Some(1)),
         reverify_per_day: Some(Some(1)),
+        tools_only_scans_per_day: Some(Some(1)),
         submodules: Some(SubmoduleMode::FetchGithub),
     }
 }
@@ -721,6 +726,46 @@ pub(super) fn ex_finding_test_summary() -> FindingTestSummary {
         runs: 1,
     }
 }
+pub(super) fn ex_severity_estimate() -> SeverityEstimate {
+    SeverityEstimate {
+        tool: AnalyserTool::Trivy,
+        rule_id: "x".into(),
+        label: Some("x".into()),
+        cvss_score: Some(1.5),
+    }
+}
+pub(super) fn ex_severity_counts() -> SeverityCounts {
+    SeverityCounts {
+        critical: 1,
+        high: 1,
+        medium: 1,
+        low: 1,
+        info: 1,
+        total: 5,
+    }
+}
+pub(super) fn ex_finding_counts() -> FindingCounts {
+    FindingCounts {
+        project_id: id(9),
+        open: ex_severity_counts(),
+        protected: 1,
+        needs_review: 1,
+        not_model_verified: 1,
+        unverified: ex_severity_counts(),
+    }
+}
+pub(super) fn ex_scan_kind_availability() -> ScanKindAvailability {
+    ScanKindAvailability {
+        kind: ScanKind::ToolsOnly,
+        available: false,
+        reason: Some(ScanUnavailableReason::NoUsableModels),
+        group: Some(AgentGroup::Critic),
+        retry_after_seconds: Some(1),
+        used_today: 1,
+        daily_cap: Some(1),
+        needs_model: true,
+    }
+}
 pub(super) fn ex_finding_list_item() -> FindingListItem {
     FindingListItem {
         id: id(9),
@@ -738,6 +783,8 @@ pub(super) fn ex_finding_list_item() -> FindingListItem {
         level: VerificationLevel::CodeOnly,
         severity: Severity::Info,
         computed_severity: Severity::Info,
+        severity_source: SeveritySource::Tool,
+        counted: true,
         override_active: true,
         assignee: Some(user_ref()),
         changed_since_decision: true,
@@ -755,6 +802,7 @@ pub(super) fn ex_finding_list_query() -> FindingListQuery {
         levels: vec![VerificationLevel::CodeOnly],
         classes: vec![AgentClass::Injection],
         regression: Some(true),
+        scope: Some(FindingScope::Unverified),
         assignee_id: Some(id(9)),
         changed_since_decision: Some(true),
         review_due: Some(true),
@@ -797,6 +845,9 @@ pub(super) fn ex_finding() -> Finding {
         severity: Severity::Info,
         computed_severity: Severity::Info,
         severity_rule_version: 1,
+        severity_source: SeveritySource::Tool,
+        severity_estimate: Some(ex_severity_estimate()),
+        counted: true,
         active_override: Some(ex_severity_override()),
         pending_override: Some(ex_severity_override()),
         facts: Some(ex_finding_facts()),
@@ -1207,7 +1258,16 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
     all.extend(enum_values!(ScanKind {
         Full,
         Reverify,
-        Quick
+        Quick,
+        ToolsOnly
+    }));
+    all.extend(enum_values!(ScanUnavailableReason {
+        NoConnector,
+        NoUsableModels,
+        ProjectNotReady,
+        CapReached,
+        ScanActive,
+        NotAllowed
     }));
     all.extend(enum_values!(ScanTrigger {
         Manual,
@@ -1342,7 +1402,14 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
     all.extend(enum_values!(FindingOutcome {
         Exploitable,
         Protected,
-        NeedsReview
+        NeedsReview,
+        Unverified
+    }));
+    all.extend(enum_values!(SeveritySource { Rule, Tool }));
+    all.extend(enum_values!(FindingScope {
+        Counted,
+        Unverified,
+        All
     }));
     all.extend(enum_values!(NeedsReviewReason {
         CriticUndecided,
@@ -1617,6 +1684,24 @@ pub(super) fn add_types(c: &mut Contract) {
     c.add("ScanListQuery", Dir::Request, ex_scan_list_query());
     c.add("ScanListResponse", Dir::Response, ex_scan_list_response());
     c.add("StartScanParams", Dir::Request, ex_start_scan_params());
+    c.add(
+        "ScanAvailabilityQuery",
+        Dir::Request,
+        ScanAvailabilityQuery { project_id: id(9) },
+    );
+    c.add(
+        "ScanKindAvailability",
+        Dir::Response,
+        ex_scan_kind_availability(),
+    );
+    c.add(
+        "ScanAvailability",
+        Dir::Response,
+        ScanAvailability {
+            project_id: id(9),
+            kinds: vec![ex_scan_kind_availability()],
+        },
+    );
     c.add("ScanCoverageQuery", Dir::Request, ex_scan_coverage_query());
     c.add("CoverageNode", Dir::Response, ex_coverage_node());
     c.add(
@@ -1672,6 +1757,14 @@ pub(super) fn add_types(c: &mut Contract) {
     );
     c.add("FindingListItem", Dir::Response, ex_finding_list_item());
     c.add("FindingListQuery", Dir::Request, ex_finding_list_query());
+    c.add("SeverityEstimate", Dir::Response, ex_severity_estimate());
+    c.add("SeverityCounts", Dir::Response, ex_severity_counts());
+    c.add("FindingCounts", Dir::Response, ex_finding_counts());
+    c.add(
+        "FindingCountsQuery",
+        Dir::Request,
+        FindingCountsQuery { project_id: id(9) },
+    );
     c.add("FindingGetParams", Dir::Request, ex_finding_get_params());
     c.add("Finding", Dir::Response, ex_finding());
     c.add(

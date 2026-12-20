@@ -16,6 +16,14 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// The configured `css.deployment` label: empty unless `SANDBOX_DEPLOYMENT` is set, so the broker
+/// derives it from its own compose project (`Broker::discover`). A fixed default here made every
+/// compose deployment on one Docker host share one label, and each broker's start-up sweep then
+/// removed the other deployments' sandbox objects.
+fn deployment_label(configured: Option<String>) -> String {
+    configured.unwrap_or_default()
+}
+
 /// `1234`, `512k`, `4m`, `2g` (binary units).
 pub fn parse_size(s: &str) -> Option<u64> {
     let s = s.trim().to_ascii_lowercase();
@@ -112,8 +120,7 @@ impl BrokerConfig {
                 images,
                 limits,
                 runtime,
-                deployment: var("SANDBOX_DEPLOYMENT")
-                    .unwrap_or_else(|| "code-security-scan".into()),
+                deployment: deployment_label(var("SANDBOX_DEPLOYMENT")),
                 trivy_db_volume: var("SANDBOX_TRIVY_DB_VOLUME")
                     .unwrap_or_else(|| "css_trivy_db".into()),
                 trivy_network: var("SANDBOX_TRIVY_NETWORK")
@@ -184,6 +191,16 @@ impl EgressConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_deployment_label_is_discovered_unless_configured() {
+        assert_eq!(
+            deployment_label(None),
+            "",
+            "empty: discovered from the compose project"
+        );
+        assert_eq!(deployment_label(Some("prod".into())), "prod");
+    }
 
     #[test]
     fn sizes_and_cpus() {

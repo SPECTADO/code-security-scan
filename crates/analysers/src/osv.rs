@@ -174,6 +174,7 @@ fn package_hits(p: &Value, path: &str) -> Vec<AnalyserHit> {
             file_path: path.to_owned(),
             start_line: None,
             end_line: None,
+            cvss_score: severity.as_deref().and_then(cvss_of_str),
             tool_severity: severity,
             message: clamp(&message, MAX_MESSAGE_CHARS),
             cwe,
@@ -224,6 +225,7 @@ mod tests {
             redos.message
         );
         assert_eq!(redos.tool_severity.as_deref(), Some("5.3"));
+        assert_eq!(redos.cvss_score.as_deref(), Some("5.3"));
         let text = hits
             .iter()
             .find(|h| h.package.as_deref() == Some("golang.org/x/text"))

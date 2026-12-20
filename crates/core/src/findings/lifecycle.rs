@@ -2,7 +2,7 @@
 //! transition again, so a caller that forgets to ask cannot write an illegal state.
 
 use super::{FindingsError, FindingsResult};
-use crate::domain::FindingState;
+use crate::domain::{FindingOutcome, FindingState};
 
 /// Longest reason the database accepts (`false_positive_reason`, `accepted_risk_reason`).
 pub const MAX_REASON_CHARS: usize = 4000;
@@ -83,10 +83,39 @@ pub fn check(t: &Transition<'_>) -> FindingsResult<()> {
     Ok(())
 }
 
+/// The one scanner-made `false_positive` (ADR 0043, extends the table of § 15): the Critic
+/// refuted an **unverified** finding (reported by an analyser only) that is still `new`. A
+/// `confirmed` unverified finding carries a resolver's decision and is not dismissed (a
+/// refutation then makes it `needs_review`, as for any verified finding); every other
+/// combination is `Refused`.
+pub fn check_dismissal(from: FindingState, outcome: FindingOutcome) -> FindingsResult<()> {
+    if from == FindingState::New && outcome == FindingOutcome::Unverified {
+        Ok(())
+    } else {
+        Err(FindingsError::Refused(
+            "only an undecided unverified finding is dismissed by the scanner",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use FindingState::*;
+
+    #[test]
+    fn only_new_unverified_findings_are_dismissed_by_the_scanner() {
+        for &state in FindingState::ALL {
+            for &outcome in FindingOutcome::ALL {
+                let ok = state == New && outcome == FindingOutcome::Unverified;
+                assert_eq!(
+                    check_dismissal(state, outcome).is_ok(),
+                    ok,
+                    "{state} {outcome}"
+                );
+            }
+        }
+    }
 
     const ACTORS: [Actor; 2] = [Actor::Scanner, Actor::User];
 

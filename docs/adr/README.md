@@ -46,5 +46,7 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0039](0039-public-repositories-need-no-token.md) | Public repositories need no GitHub token; anonymous visibility check in the worker |
 | [0040](0040-quick-scan.md) | Quick scan: classic analysers find, the Critic verifies; gosec and osv-scanner added |
 | [0041](0041-quick-scan-coverage-and-llm-circuit-breaker.md) | Quick-scan coverage rule (per-finding analyser rules) and per-scan LLM circuit breaker |
+| [0042](0042-tools-only-scan.md) | Tools-only scan: analysers without any model call, findings marked unverified; model scans disabled until a provider is set |
+| [0043](0043-unverified-findings-and-scan-availability.md) | Unverified findings (outcome, tool severity, `counted`), Critic dismissal, scan availability reasons, separate tools-only cap (Proposed) |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.

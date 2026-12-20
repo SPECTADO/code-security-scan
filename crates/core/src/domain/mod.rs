@@ -12,8 +12,8 @@ pub use api_types::findings::{
     AttackComplexity, AttackRequirements, AttackerControl, ControlKind, ControlStatus,
     EventActorKind, EvidenceRole, FindingEventKind, FindingOutcome, FindingState, ImpactLevel,
     NeedsReviewReason, OverrideStatus, PrivilegesRequired, Reachability, ReviewAction,
-    SensitiveData, Severity, TestFramework, TestRunPurpose, TestRunResult, UserInteraction,
-    VerificationLevel,
+    SensitiveData, Severity, SeveritySource, TestFramework, TestRunPurpose, TestRunResult,
+    UserInteraction, VerificationLevel,
 };
 pub use api_types::llm::{
     AgentGroup, ConnectorTestStatus, DecisionEngine, LlmConnectorKind, PriceSource,

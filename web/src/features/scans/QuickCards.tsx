@@ -7,25 +7,8 @@ import type { Scan } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { type MessageKey, useI18n } from "@/i18n";
-import { QUICK_NOT_LOOKED_FOR, readSummary, type Tone } from "./logic";
-
-const RUN_TONE: Record<string, Tone> = {
-  done: "ok",
-  running: "info",
-  failed: "error",
-  timeout: "warn",
-  skipped: "neutral",
-};
-
-function runStatusKey(status: string): MessageKey {
-  return (
-    status in RUN_TONE ? `scans.run_status.${status}` : "scans.run_status.unknown"
-  ) as MessageKey;
-}
-
-function toolKey(tool: string): MessageKey {
-  return `scans.tool.${tool}` as MessageKey;
-}
+import { QUICK_NOT_LOOKED_FOR, readSummary } from "./logic";
+import { RUN_TONE, runStatusKey, toolKey } from "./toolRuns";
 
 /** Counters of the analyser hits and the state of each tool (Summary tab). */
 export function QuickResultCard({ scan }: { scan: Scan }) {

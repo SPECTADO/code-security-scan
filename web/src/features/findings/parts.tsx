@@ -3,6 +3,7 @@
 
 import {
   CheckCircle2Icon,
+  CircleDashedIcon,
   CircleDotIcon,
   FlaskConicalIcon,
   GitCommitHorizontalIcon,
@@ -50,6 +51,14 @@ export function SeverityCell({ view, compact = false }: { view: SeverityView; co
       className={cn("inline-flex flex-wrap items-center gap-x-2 gap-y-1", compact && "gap-y-0.5")}
     >
       <SeverityBadge severity={view.severity} />
+      {view.source === "tool" ? (
+        <span
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground italic"
+          title={t("findings.sev.tool_estimate_hint")}
+        >
+          ({t("findings.sev.tool_estimate")})
+        </span>
+      ) : null}
       {view.reason === "protected" && view.original ? (
         <span className="text-xs text-muted-foreground">
           {t("findings.sev.was", {
@@ -70,8 +79,30 @@ export function SeverityCell({ view, compact = false }: { view: SeverityView; co
   );
 }
 
-export function OutcomeBadge({ outcome }: { outcome: FindingOutcome }) {
+/**
+ * `counted` only matters for an unverified finding: a leaked secret or vulnerable dependency
+ * counts among the regular findings and says so ("not verified by a model"); the others are the
+ * plain "unverified" ones kept out of the main counts (ADR 0043).
+ */
+export function OutcomeBadge({
+  outcome,
+  counted = false,
+}: {
+  outcome: FindingOutcome;
+  counted?: boolean;
+}) {
   const { t } = useI18n();
+  if (outcome === "unverified") {
+    return (
+      <Badge
+        tone={counted ? "warn" : "outline"}
+        title={t(counted ? "findings.not_model_verified_hint" : "findings.tab.unverified_hint")}
+      >
+        <CircleDashedIcon aria-hidden="true" />
+        {t(counted ? "findings.not_model_verified" : "findings.outcome.unverified")}
+      </Badge>
+    );
+  }
   if (outcome === "protected") {
     return (
       <Badge tone="info">

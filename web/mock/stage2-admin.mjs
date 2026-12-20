@@ -62,6 +62,7 @@ export function createStage2AdminMock(ctx) {
     carry_over_first: true,
     decision_mode_default: "off",
     manual_scans_per_day: 4,
+    tools_only_scans_per_day: 24,
     reverify_per_day: 20,
     updated_by: null,
     updated_at: ago(3),
@@ -489,6 +490,7 @@ export function createStage2AdminMock(ctx) {
         extra_egress_hosts: [],
         deprioritised_paths: [],
         manual_scans_per_day: null,
+        tools_only_scans_per_day: null,
         reverify_per_day: null,
         submodules: "list",
         updated_by: null,
@@ -515,6 +517,7 @@ export function createStage2AdminMock(ctx) {
       ignore_install_scripts: r.ignore_install_scripts,
       deprioritised_paths: r.deprioritised_paths,
       manual_scans_per_day: r.manual_scans_per_day,
+      tools_only_scans_per_day: r.tools_only_scans_per_day,
       reverify_per_day: r.reverify_per_day,
       submodules: r.submodules,
       admin: isAdmin
@@ -532,6 +535,7 @@ export function createStage2AdminMock(ctx) {
         isolated_tests: r.isolated_tests ?? settings.isolated_tests_default,
         decision_mode: mode,
         manual_scans_per_day: r.manual_scans_per_day ?? settings.manual_scans_per_day,
+        tools_only_scans_per_day: r.tools_only_scans_per_day ?? settings.tools_only_scans_per_day,
         reverify_per_day: r.reverify_per_day ?? settings.reverify_per_day,
       },
       decision_gate_passed: GATE_PASSED,
@@ -789,6 +793,37 @@ export function createStage2AdminMock(ctx) {
   };
   const audit = (u, action, target, summary) => recordAudit(u, action, target, summary);
 
+  function resolveGroups(pid) {
+    const global = groupConfigs.filter((g) => g.project_id === null).map(groupView);
+    const overrides = pid ? groupConfigs.filter((g) => g.project_id === pid).map(groupView) : [];
+    return GROUPS.map((group) => {
+      const own = overrides.find((g) => g.agent_group === group);
+      const glob = global.find((g) => g.agent_group === group);
+      const cfg = own ?? glob ?? null;
+      const problems = [];
+      if (!cfg || cfg.fallback_models.length === 0) {
+        if (group !== "decision") problems.push("no_usable_model");
+      } else if (!cfg.fallback_models.some((m) => m.usable)) problems.push("no_usable_model");
+      return {
+        agent_group: group,
+        source: own ? "project" : glob ? "global" : "none",
+        config: cfg,
+        problems,
+      };
+    });
+  }
+
+  /** What `scans.availability` needs: enabled connectors, and the first group a type lacks. */
+  function modelState(pid, groups) {
+    seed();
+    const hasConnector = connectors.some((c) => c.enabled);
+    const resolved = resolveGroups(pid);
+    const missing = groups.find((g) =>
+      resolved.find((r) => r.agent_group === g)?.problems.includes("no_usable_model"),
+    );
+    return { hasConnector, missing: missing ?? null };
+  }
+
   const methods = {
     // --- connectors ---
     "llm_connectors.list": ({ u }) => {
@@ -1045,22 +1080,7 @@ export function createStage2AdminMock(ctx) {
       if (pid) projectFor(u, pid, "admin");
       const global = groupConfigs.filter((g) => g.project_id === null).map(groupView);
       const overrides = pid ? groupConfigs.filter((g) => g.project_id === pid).map(groupView) : [];
-      const resolved = GROUPS.map((group) => {
-        const own = overrides.find((g) => g.agent_group === group);
-        const glob = global.find((g) => g.agent_group === group);
-        const cfg = own ?? glob ?? null;
-        const problems = [];
-        if (!cfg || cfg.fallback_models.length === 0) {
-          if (group !== "decision") problems.push("no_usable_model");
-        } else if (!cfg.fallback_models.some((m) => m.usable)) problems.push("no_usable_model");
-        return {
-          agent_group: group,
-          source: own ? "project" : glob ? "global" : "none",
-          config: cfg,
-          problems,
-        };
-      });
-      return { global, project_overrides: overrides, resolved };
+      return { global, project_overrides: overrides, resolved: resolveGroups(pid) };
     },
     "agent_configs.put": ({ u, p }) => {
       requireAdmin(u);
@@ -1146,6 +1166,7 @@ export function createStage2AdminMock(ctx) {
       int("critic_reserve_pct", 0, 100);
       int("llm_debug_log_days", 0, 90);
       int("manual_scans_per_day", 0, 1000);
+      int("tools_only_scans_per_day", 0, 1000);
       int("reverify_per_day", 0, 1000);
       for (const k of ["isolated_tests_default", "carry_over_first"])
         if (k in p) next[k] = p[k] === true;
@@ -1212,6 +1233,11 @@ export function createStage2AdminMock(ctx) {
           patch.manual_scans_per_day === null
             ? null
             : intIn(patch.manual_scans_per_day, 0, 1000, "manual_scans_per_day");
+      if ("tools_only_scans_per_day" in patch)
+        next.tools_only_scans_per_day =
+          patch.tools_only_scans_per_day === null
+            ? null
+            : intIn(patch.tools_only_scans_per_day, 0, 1000, "tools_only_scans_per_day");
       if ("reverify_per_day" in patch)
         next.reverify_per_day =
           patch.reverify_per_day === null
@@ -1325,7 +1351,7 @@ export function createStage2AdminMock(ctx) {
       } catch {
         throw fieldError("time_zone", "invalid_time_zone");
       }
-      if (p.kind != null && p.kind !== "full" && p.kind !== "quick")
+      if (p.kind != null && !["full", "quick", "tools_only"].includes(p.kind))
         throw fieldError("kind", "not_allowed");
       let r = p.id ? schedules.find((y) => y.id === p.id && y.project_id === x.id) : null;
       if (p.id && !r) throw err(404, "not_found");
@@ -1521,5 +1547,6 @@ export function createStage2AdminMock(ctx) {
       return { deleted: 42 };
     },
   };
+  Object.defineProperty(methods, "modelState", { value: modelState, enumerable: false });
   return methods;
 }

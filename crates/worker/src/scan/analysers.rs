@@ -67,6 +67,8 @@ fn to_row(h: &AnalyserHit, m: &Masker) -> NewAnalyserHit {
         start_line: to_i32(h.start_line),
         end_line: to_i32(h.end_line),
         tool_severity: m.mask_opt(h.tool_severity.as_deref()),
+        // A validated number (`analysers::common::cvss_text`): nothing to mask.
+        cvss_score: h.cvss_score.clone(),
         message: m.mask(&h.message),
         cwe: h.cwe.clone(),
         package: m.mask_opt(h.package.as_deref()),

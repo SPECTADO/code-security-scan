@@ -29,6 +29,7 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.kind.full": "Plný sken",
   "scans.kind.reverify": "Opětovné ověření",
   "scans.kind.quick": "Rychlý sken",
+  "scans.kind.tools_only": "Sken jen nástroji",
   "scans.kind.legend": "Typ skenu",
   "scans.kind.full_text":
     "Prohledá celý projekt všemi agenty. Je pomalejší a dražší; najde i chyby logiky a řízení přístupu.",
@@ -83,9 +84,9 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.start_ceiling": "Strop ceny",
   "scans.start_estimate": "Cena předchozího skenu",
   "scans.start_no_estimate": "Zatím bez odhadu",
-  "scans.start_cap": "Ruční skeny dnes",
+  "scans.start_cap": "Skeny tohoto typu",
   "scans.start_cap_admin": "Správci nejsou omezeni",
-  "scans.start_cap_used": "{used} z {cap} za posledních 24 hodin",
+  "scans.start_cap_used": "{used} z {cap} dnes",
   "scans.start_config_note":
     "Větev, modely a stropy nastavuje správce. Po dosažení stropu se sken zastaví a zobrazí se jako částečný se seznamem toho, co se neskenovalo.",
   "scans.err.conflict": "Sken tohoto projektu už čeká ve frontě nebo běží.",
@@ -323,7 +324,7 @@ export const scans: Record<keyof typeof en, string> = {
   // project overview (OverviewTab)
   "overview.open_title": "Otevřené nálezy",
   "overview.open_text":
-    "Zneužitelné nálezy a nálezy k posouzení, které jsou stále otevřené, podle závažnosti.",
+    "Otevřené nálezy, které se počítají: ověřené, a navíc uniklá tajemství a zranitelné závislosti, podle závažnosti.",
   "overview.empty_title": "Žádné otevřené nálezy",
   "overview.empty_text":
     "V tomto projektu není otevřené nic zneužitelného. Spusťte sken a zkontrolujte aktuální kód.",
@@ -341,4 +342,71 @@ export const scans: Record<keyof typeof en, string> = {
   "overview.approvals_threat_model": "Navržený model hrozeb čeká na schválení.",
   "overview.approvals_open": "Posoudit",
   "overview.approvals_none": "Nic nečeká na schválení.",
+
+  // sken jen nástroji, dostupnost (ADR 0042, ADR 0043)
+  "scans.kind.tools_only_text":
+    "Uloží, co nahlásí statické analyzátory, bez jakéhokoli modelu. Je zdarma a rychlý, ale nic neověřuje: počítejte se šumem a nehledá chyby logiky ani řízení přístupu.",
+  "scans.kind.unavailable": "Teď není k dispozici",
+  "scans.kind.needs_model": "Potřebuje jazykový model",
+  "scans.kind.no_model_needed": "Model není potřeba",
+  "scans.kind.checking": "Zjišťuje se, co lze spustit…",
+  "scans.kind.check_failed":
+    "Nepodařilo se zjistit, které typy skenu lze spustit. Server při spuštění stejně vše zkontroluje.",
+  "scans.unavail.not_allowed": "Skeny tohoto projektu mohou spouštět jen řešitelé a správci.",
+  "scans.unavail.project_not_ready":
+    "Repozitář není ověřen jako veřejný a projekt nemá přihlašovací údaje GitHub.",
+  "scans.unavail.cap_reached":
+    "Denní limit tohoto typu skenu je vyčerpán ({used} z {cap} dnes). Obnoví se za {time}.",
+  "scans.unavail.cap_reached_unknown": "Denní limit tohoto typu skenu je vyčerpán ({used} dnes).",
+  "scans.unavail.no_connector":
+    "Není nastaven žádný poskytovatel LLM, proto tento typ skenu nelze spustit.",
+  "scans.unavail.no_connector_member":
+    "Není nastaven žádný poskytovatel LLM, proto tento typ skenu nelze spustit. Požádejte správce, aby ho nastavil.",
+  "scans.unavail.no_usable_models":
+    "Pro skupinu agentů {group} není nastaven žádný použitelný model, proto tento typ skenu nelze spustit.",
+  "scans.unavail.no_usable_models_member":
+    "Pro skupinu agentů {group} není nastaven žádný použitelný model, proto tento typ skenu nelze spustit. Požádejte správce, aby modely nastavil.",
+  "scans.unavail.scan_active": "Sken tohoto projektu už je ve frontě nebo běží.",
+  "scans.unavail.fix_connectors": "Nastavit konektory LLM",
+  "scans.unavail.fix_groups": "Nastavit skupiny agentů",
+  "scans.unavail.fix_project": "Otevřít nastavení projektu",
+  "scans.tools_only_title": "Sken jen nástroji",
+  "scans.err.no_connector":
+    "Není nastaven žádný poskytovatel LLM. Správce musí nejdřív přidat konektor.",
+  "scans.start_cap_today": "{used} z {cap} dnes",
+  "scans.start_cost": "Cena",
+  "scans.start_cost_none": "Žádná: nevolá se žádný model",
+  "scans.tools_only.title": "Sken jen nástroji: nic neověřil model",
+  "scans.tools_only.text":
+    "Nálezy tohoto skenu jsou to, co nahlásily statické analyzátory, uložené jako neověřené s vlastním odhadem závažnosti nástroje. Jsou zašuměné a nezapočítávají se do hlavních počtů, kromě uniklých tajemství a zranitelných závislostí. Tento sken nehledal chyby logiky ani řízení přístupu. K jejich ověření spusťte rychlý nebo plný sken.",
+  "scans.tools_only.show": "Zobrazit neověřené nálezy",
+  "scans.tools_only.no_cost": "Nevolal se žádný model, takže sken nic nestál.",
+  "scans.tools_only.result_title": "Co nahlásily analyzátory",
+  "scans.tools_only.result_text": "Jak se nálezy klasických analyzátorů staly neověřenými nálezy.",
+  "scans.tools_only.hits": "Nálezy nástrojů",
+  "scans.tools_only.created": "Nové neověřené",
+  "scans.tools_only.counted": "Nové, počítané i tak",
+  "scans.tools_only.seen": "Existující, znovu nalezené",
+  "scans.tools_only.fixed_kept": "Opravené, ponechány uzavřené",
+  "scans.tools_only.reused": "Znovu použité verdikty",
+  "scans.tools_only.rejected": "Známé jako zamítnuté",
+  "scans.tools_only.no_class": "Bez třídy",
+  "scans.tools_only.ns_intro":
+    "Sken jen nástroji neplánuje soubory ani jednotky, proto není strom pokrytí. Toto je to, co nehledal.",
+  "scans.tools_only.ns_title": "Nehledalo se, neověřeno",
+  "scans.tools_only.ns_text": "Mezery skenu jen nástroji s důvodem každé z nich.",
+  "scans.tools_only.class_not_looked": "sken jen nástroji tuto třídu nehledá",
+  "scans.tools_only.no_verification": "Ověření modelem",
+  "scans.tools_only.no_verification_text": "žádné: každý vytvořený nález zůstává neověřený",
+  "scans.summary.unverified_title": "Neověřeno modelem",
+  "scans.summary.unverified_new": "Nové neověřené",
+  "scans.summary.unverified_open": "Neověřené, otevřené",
+  "scans.summary.unverified_dismissed": "Zamítnuté Kritikem",
+  "scans.summary.unverified_text":
+    "Nálezy nahlášené analyzátory, které žádný model nepotvrdil. Ověří je rychlý nebo plný sken.",
+  "overview.unverified_title": "Neověřeno",
+  "overview.unverified_count": "{n} neověřených, zobrazeno zvlášť",
+  "overview.unverified_text": "{n} nahlášeno jen nástroji, bez ověření modelem",
+  "overview.not_model_verified":
+    "{n} z výše uvedených otevřených nálezů jsou uniklá tajemství nebo zranitelné závislosti, které žádný model neověřil.",
 };

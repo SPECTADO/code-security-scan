@@ -73,6 +73,7 @@
     "finding.created",
     "finding.fixed",
     "finding.regression",
+    "finding.dismissed",
     "threat_model.propose",
     "threat_model.approve",
     "threat_model.reject",
@@ -287,7 +288,13 @@
     "FindingOutcome": [
       "exploitable",
       "protected",
-      "needs_review"
+      "needs_review",
+      "unverified"
+    ],
+    "FindingScope": [
+      "counted",
+      "unverified",
+      "all"
     ],
     "FindingSort": [
       "severity",
@@ -423,7 +430,8 @@
     "ScanKind": [
       "full",
       "reverify",
-      "quick"
+      "quick",
+      "tools_only"
     ],
     "ScanPhase": [
       "queued",
@@ -455,6 +463,14 @@
       "bench",
       "reverify"
     ],
+    "ScanUnavailableReason": [
+      "no_connector",
+      "no_usable_models",
+      "project_not_ready",
+      "cap_reached",
+      "scan_active",
+      "not_allowed"
+    ],
     "SecondFactorMethod": [
       "totp",
       "recovery_code",
@@ -477,6 +493,10 @@
       "medium",
       "high",
       "critical"
+    ],
+    "SeveritySource": [
+      "rule",
+      "tool"
     ],
     "SubmoduleMode": [
       "list",
@@ -620,6 +640,10 @@
     "findings.comments.list": {
       "params": "IdParams",
       "result": "FindingComment[]"
+    },
+    "findings.counts": {
+      "params": "FindingCountsQuery",
+      "result": "FindingCounts"
     },
     "findings.get": {
       "params": "FindingGetParams",
@@ -848,6 +872,10 @@
     "scans.analyser_hits": {
       "params": "AnalyserHitsQuery",
       "result": "Page<AnalyserHitInfo>"
+    },
+    "scans.availability": {
+      "params": "ScanAvailabilityQuery",
+      "result": "ScanAvailability"
     },
     "scans.cancel": {
       "params": "IdParams",
@@ -2352,6 +2380,7 @@
         "manual_scans_per_day": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
+        "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
       },
       "minimal": {
@@ -2362,6 +2391,7 @@
         "manual_scans_per_day": 1,
         "reverify_per_day": 1,
         "token_ceiling": null,
+        "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
       },
       "nullable": [
@@ -2631,6 +2661,7 @@
             "symbol": "x"
           }
         ],
+        "counted": true,
         "created_at": "2026-12-18T10:00:00Z",
         "cvss_score": 7.5,
         "cvss_vector": "x",
@@ -2765,7 +2796,14 @@
         "report_language": "x",
         "review_date": "x",
         "severity": "info",
+        "severity_estimate": {
+          "cvss_score": 1.5,
+          "label": "x",
+          "rule_id": "x",
+          "tool": "trivy"
+        },
         "severity_rule_version": 1,
+        "severity_source": "tool",
         "start_line": 1,
         "state": "new",
         "state_changed_at": "2026-12-18T10:00:00Z",
@@ -2802,6 +2840,7 @@
             "symbol": "x"
           }
         ],
+        "counted": true,
         "created_at": "2026-12-18T10:00:00Z",
         "cvss_score": null,
         "cvss_vector": null,
@@ -2847,7 +2886,9 @@
         "report_language": null,
         "review_date": null,
         "severity": "info",
+        "severity_estimate": null,
         "severity_rule_version": 1,
+        "severity_source": "tool",
         "start_line": null,
         "state": "new",
         "state_changed_at": "2026-12-18T10:00:00Z",
@@ -2878,6 +2919,7 @@
         "pending_override",
         "report_language",
         "review_date",
+        "severity_estimate",
         "start_line",
         "state_changed_by",
         "submodule_path",
@@ -2903,6 +2945,7 @@
         "pending_override",
         "report_language",
         "review_date",
+        "severity_estimate",
         "start_line",
         "state_changed_by",
         "submodule_path",
@@ -2939,6 +2982,66 @@
       "omittable": [
         "author"
       ]
+    },
+    "FindingCounts": {
+      "direction": "response",
+      "full": {
+        "needs_review": 1,
+        "not_model_verified": 1,
+        "open": {
+          "critical": 1,
+          "high": 1,
+          "info": 1,
+          "low": 1,
+          "medium": 1,
+          "total": 5
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "protected": 1,
+        "unverified": {
+          "critical": 1,
+          "high": 1,
+          "info": 1,
+          "low": 1,
+          "medium": 1,
+          "total": 5
+        }
+      },
+      "minimal": {
+        "needs_review": 1,
+        "not_model_verified": 1,
+        "open": {
+          "critical": 1,
+          "high": 1,
+          "info": 1,
+          "low": 1,
+          "medium": 1,
+          "total": 5
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "protected": 1,
+        "unverified": {
+          "critical": 1,
+          "high": 1,
+          "info": 1,
+          "low": 1,
+          "medium": 1,
+          "total": 5
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FindingCountsQuery": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
     },
     "FindingEvent": {
       "direction": "response",
@@ -3226,6 +3329,7 @@
         },
         "changed_since_decision": true,
         "computed_severity": "info",
+        "counted": true,
         "cwe": "x",
         "file_path": "x",
         "id": "09090909-0909-0909-0909-090909090909",
@@ -3237,6 +3341,7 @@
         "override_active": true,
         "review_date": "x",
         "severity": "info",
+        "severity_source": "tool",
         "state": "new",
         "submodule_path": "x",
         "symbol": "x",
@@ -3249,6 +3354,7 @@
         "assignee": null,
         "changed_since_decision": true,
         "computed_severity": "info",
+        "counted": true,
         "cwe": "x",
         "file_path": "x",
         "id": "09090909-0909-0909-0909-090909090909",
@@ -3260,6 +3366,7 @@
         "override_active": true,
         "review_date": null,
         "severity": "info",
+        "severity_source": "tool",
         "state": "new",
         "submodule_path": null,
         "symbol": null,
@@ -3303,6 +3410,7 @@
         "q": "x",
         "regression": true,
         "review_due": true,
+        "scope": "unverified",
         "severities": [
           "info"
         ],
@@ -3324,6 +3432,7 @@
         "q": null,
         "regression": null,
         "review_due": null,
+        "scope": null,
         "severities": [],
         "sort": null,
         "states": []
@@ -3337,6 +3446,7 @@
         "q",
         "regression",
         "review_due",
+        "scope",
         "sort"
       ],
       "omittable": [
@@ -3351,6 +3461,7 @@
         "q",
         "regression",
         "review_due",
+        "scope",
         "severities",
         "sort",
         "states"
@@ -4193,6 +4304,7 @@
             },
             "changed_since_decision": true,
             "computed_severity": "info",
+            "counted": true,
             "cwe": "x",
             "file_path": "x",
             "id": "09090909-0909-0909-0909-090909090909",
@@ -4204,6 +4316,7 @@
             "override_active": true,
             "review_date": "x",
             "severity": "info",
+            "severity_source": "tool",
             "state": "new",
             "submodule_path": "x",
             "symbol": "x",
@@ -4227,6 +4340,7 @@
             },
             "changed_since_decision": true,
             "computed_severity": "info",
+            "counted": true,
             "cwe": "x",
             "file_path": "x",
             "id": "09090909-0909-0909-0909-090909090909",
@@ -4238,6 +4352,7 @@
             "override_active": true,
             "review_date": "x",
             "severity": "info",
+            "severity_source": "tool",
             "state": "new",
             "submodule_path": "x",
             "symbol": "x",
@@ -4712,6 +4827,7 @@
           "manual_scans_per_day": 1,
           "reverify_per_day": 1,
           "token_ceiling": 1,
+          "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
         },
         "ignore_install_scripts": true,
@@ -4722,6 +4838,7 @@
         "reverify_per_day": 1,
         "submodules": "list",
         "token_ceiling": 1,
+        "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
         "updated_by": {
           "display_name": "Alice",
@@ -4748,6 +4865,7 @@
           "manual_scans_per_day": 1,
           "reverify_per_day": 1,
           "token_ceiling": 1,
+          "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
         },
         "ignore_install_scripts": true,
@@ -4758,6 +4876,7 @@
         "reverify_per_day": null,
         "submodules": "list",
         "token_ceiling": null,
+        "tools_only_scans_per_day": null,
         "updated_at": null,
         "updated_by": null,
         "wall_clock_limit_secs": null
@@ -4770,6 +4889,7 @@
         "manual_scans_per_day",
         "reverify_per_day",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "updated_at",
         "updated_by",
         "wall_clock_limit_secs"
@@ -4782,6 +4902,7 @@
         "manual_scans_per_day",
         "reverify_per_day",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "updated_by",
         "wall_clock_limit_secs"
       ]
@@ -5415,6 +5536,52 @@
         "threat_model_version_id"
       ]
     },
+    "ScanAvailability": {
+      "direction": "response",
+      "full": {
+        "kinds": [
+          {
+            "available": false,
+            "daily_cap": 1,
+            "group": "critic",
+            "kind": "tools_only",
+            "needs_model": true,
+            "reason": "no_usable_models",
+            "retry_after_seconds": 1,
+            "used_today": 1
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "kinds": [
+          {
+            "available": false,
+            "daily_cap": 1,
+            "group": "critic",
+            "kind": "tools_only",
+            "needs_model": true,
+            "reason": "no_usable_models",
+            "retry_after_seconds": 1,
+            "used_today": 1
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ScanAvailabilityQuery": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "ScanBudget": {
       "direction": "response",
       "full": {
@@ -5547,6 +5714,41 @@
         "page",
         "per_page",
         "statuses"
+      ]
+    },
+    "ScanKindAvailability": {
+      "direction": "response",
+      "full": {
+        "available": false,
+        "daily_cap": 1,
+        "group": "critic",
+        "kind": "tools_only",
+        "needs_model": true,
+        "reason": "no_usable_models",
+        "retry_after_seconds": 1,
+        "used_today": 1
+      },
+      "minimal": {
+        "available": false,
+        "daily_cap": null,
+        "group": null,
+        "kind": "tools_only",
+        "needs_model": true,
+        "reason": null,
+        "retry_after_seconds": null,
+        "used_today": 1
+      },
+      "nullable": [
+        "daily_cap",
+        "group",
+        "reason",
+        "retry_after_seconds"
+      ],
+      "omittable": [
+        "daily_cap",
+        "group",
+        "reason",
+        "retry_after_seconds"
       ]
     },
     "ScanListItem": {
@@ -5832,6 +6034,7 @@
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
+        "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
         "updated_by": {
           "display_name": "Alice",
@@ -5854,6 +6057,7 @@
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": null,
+        "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
         "updated_by": null,
         "wall_clock_limit_secs": 1
@@ -6072,6 +6276,50 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "SeverityCounts": {
+      "direction": "response",
+      "full": {
+        "critical": 1,
+        "high": 1,
+        "info": 1,
+        "low": 1,
+        "medium": 1,
+        "total": 5
+      },
+      "minimal": {
+        "critical": 1,
+        "high": 1,
+        "info": 1,
+        "low": 1,
+        "medium": 1,
+        "total": 5
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "SeverityEstimate": {
+      "direction": "response",
+      "full": {
+        "cvss_score": 1.5,
+        "label": "x",
+        "rule_id": "x",
+        "tool": "trivy"
+      },
+      "minimal": {
+        "cvss_score": null,
+        "label": null,
+        "rule_id": "x",
+        "tool": "trivy"
+      },
+      "nullable": [
+        "cvss_score",
+        "label"
+      ],
+      "omittable": [
+        "cvss_score",
+        "label"
+      ]
     },
     "SeverityOverride": {
       "direction": "response",
@@ -7330,6 +7578,7 @@
           "reverify_per_day": 1,
           "submodules": "fetch_github",
           "token_ceiling": 1,
+          "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
         },
         "project_id": "09090909-0909-0909-0909-090909090909"
@@ -7355,6 +7604,7 @@
           "reverify_per_day": 1,
           "submodules": "fetch_github",
           "token_ceiling": 1,
+          "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
         },
         "project_id": "09090909-0909-0909-0909-090909090909"
@@ -7384,6 +7634,7 @@
         "reverify_per_day": 1,
         "submodules": "fetch_github",
         "token_ceiling": 1,
+        "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
       },
       "minimal": {},
@@ -7403,6 +7654,7 @@
         "reverify_per_day",
         "submodules",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "wall_clock_limit_secs"
       ],
       "omittable": [
@@ -7421,6 +7673,7 @@
         "reverify_per_day",
         "submodules",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "wall_clock_limit_secs"
       ]
     },
@@ -7440,6 +7693,7 @@
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
+        "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
       },
       "minimal": {},
@@ -7455,6 +7709,7 @@
         "reverify_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "wall_clock_limit_secs"
       ],
       "omittable": [
@@ -7469,6 +7724,7 @@
         "reverify_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
+        "tools_only_scans_per_day",
         "wall_clock_limit_secs"
       ]
     },

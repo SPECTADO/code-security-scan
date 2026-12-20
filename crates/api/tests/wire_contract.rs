@@ -542,6 +542,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "scans.list" => ops::scans::list: ScanListQuery => ScanListResponse;
             "scans.get" => ops::scans::get: IdParams => Scan;
             "scans.start" => ops::scans::start: StartScanParams => Scan;
+            "scans.availability" => ops::scans::availability: ScanAvailabilityQuery => ScanAvailability;
             "scans.cancel" => ops::scans::cancel: IdParams => Scan;
             "scans.coverage" => ops::scans::coverage: ScanCoverageQuery => ScanCoverageResponse;
             "scans.candidates" => ops::scans::candidates: ScanItemsQuery => Page<Candidate>;
@@ -550,6 +551,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "scans.llm_calls" => ops::scans::llm_calls: LlmCallsQuery => LlmCallsResponse;
             "scans.llm_payload.get" => ops::scans::llm_payload_get: LlmPayloadParams => LlmPayload;
             "findings.list" => ops::findings::list: FindingListQuery => Page<FindingListItem>;
+            "findings.counts" => ops::findings::counts: FindingCountsQuery => FindingCounts;
             "findings.get" => ops::findings::get: FindingGetParams => Finding;
             "findings.history" => ops::findings::history: FindingHistoryQuery => FindingHistoryResponse;
             "findings.comments.list" => ops::findings::comments_list: IdParams => Vec<FindingComment>;

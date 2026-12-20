@@ -1508,6 +1508,7 @@ const ADMIN_METHODS = {
 // --- WP10: scans and findings (docs/design/stage2.md § 21); handlers in mock/scans-findings.mjs ----
 const SCAN_MOCK = createScanMock({
   err,
+  modelState: (projectId, groups) => STAGE2_ADMIN_MOCK.modelState(projectId, groups),
   projects,
   members,
   users: () => users,

@@ -115,6 +115,9 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     if scan.kind == ScanKind::Quick {
         summary["quick"] = super::quick::summary(env, scan).await?;
     }
+    if scan.kind == ScanKind::ToolsOnly {
+        summary["tools_only"] = super::tools_only::summary(env, scan).await?;
+    }
     if !unreachable.is_empty() {
         summary["llm_unreachable_connectors"] = json!(unreachable);
     }
@@ -174,17 +177,27 @@ async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyho
     }
     let sev: Vec<(String, i64)> = sqlx::query_as(
         "SELECT severity, count(*) FROM findings WHERE project_id = $1 AND last_seen_scan_id = $2 \
-           AND state IN ('new', 'confirmed') GROUP BY severity",
+           AND state IN ('new', 'confirmed') AND counted GROUP BY severity",
     )
     .bind(scan.project_id)
     .bind(scan.id)
     .fetch_all(&env.pool)
     .await?;
-    let created: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM findings WHERE project_id = $1 AND first_seen_scan_id = $2",
+    // ADR 0043: unverified findings are counted on their own, not among the regular ones
+    // (leaked secrets and vulnerable dependencies excepted, `findings.counted`).
+    let (created, unverified_created): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE counted), count(*) FILTER (WHERE outcome = 'unverified') \
+         FROM findings WHERE project_id = $1 AND first_seen_scan_id = $2",
     )
     .bind(scan.project_id)
     .bind(scan.id)
+    .fetch_one(&env.pool)
+    .await?;
+    let unverified_open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM findings WHERE project_id = $1 AND outcome = 'unverified' \
+           AND state IN ('new', 'confirmed')",
+    )
+    .bind(scan.project_id)
     .fetch_one(&env.pool)
     .await?;
     let (units, complete, gaps): (i64, i64, i64) = sqlx::query_as(
@@ -207,9 +220,11 @@ async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyho
         .unwrap_or_else(|| scan.clone());
     // The keys the web reads (§ 29.1 WP10 record): new, fixed, regressions, protected,
     // needs_review, open, by_severity, library_mode and findings_delta.
-    let (fixed, regressions): (i64, i64) = sqlx::query_as(
+    let (fixed, regressions, dismissed): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(DISTINCT e.finding_id) FILTER (WHERE e.kind = 'state_changed' AND f.state = 'fixed'), \
-                count(DISTINCT e.finding_id) FILTER (WHERE e.kind = 'regression') \
+                count(DISTINCT e.finding_id) FILTER (WHERE e.kind = 'regression'), \
+                count(DISTINCT e.finding_id) FILTER (WHERE e.kind = 'state_changed' \
+                  AND e.data->>'dismissed_by' = 'critic') \
          FROM finding_events e JOIN findings f ON f.id = e.finding_id \
          WHERE f.project_id = $1 AND e.scan_id = $2",
     )
@@ -220,7 +235,7 @@ async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyho
     let (protected, needs_review): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE outcome = 'protected'), \
                 count(*) FILTER (WHERE outcome = 'needs_review') \
-         FROM findings WHERE project_id = $1 AND last_seen_scan_id = $2",
+         FROM findings WHERE project_id = $1 AND last_seen_scan_id = $2 AND counted",
     )
     .bind(scan.project_id)
     .bind(scan.id)
@@ -228,7 +243,7 @@ async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyho
     .await?;
     let open_sev: Vec<(String, i64)> = sqlx::query_as(
         "SELECT severity, count(*) FROM findings WHERE project_id = $1 \
-           AND state IN ('new', 'confirmed') GROUP BY severity",
+           AND state IN ('new', 'confirmed') AND counted GROUP BY severity",
     )
     .bind(scan.project_id)
     .fetch_all(&env.pool)
@@ -258,7 +273,11 @@ async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyho
         "open": open,
         "by_severity": by_severity,
         "library_mode": library_mode,
-        "findings_delta": {"new": created, "fixed": fixed, "regressions": regressions, "open": open},
+        "findings_delta": {"new": created, "fixed": fixed, "regressions": regressions, "open": open,
+                           "unverified_new": unverified_created},
+        "unverified_new": unverified_created,
+        "unverified_open": unverified_open,
+        "unverified_dismissed": dismissed,
         "kind": scan.kind.as_str(),
         "tasks": by_status,
         "findings_open_seen": sev.into_iter().collect::<BTreeMap<_, _>>(),

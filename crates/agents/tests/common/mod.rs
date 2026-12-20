@@ -99,6 +99,7 @@ fn hit(
             start_line: Some(line),
             end_line: Some(line),
             tool_severity: Some("high".into()),
+            cvss_score: None,
             message: msg.into(),
             cwe: vec!["CWE-89".into()],
             package: None,

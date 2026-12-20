@@ -181,6 +181,9 @@ fn next_phases(kind: ScanKind, phase: ScanPhase) -> &'static [ScanPhase] {
         (ScanKind::Quick, P::Plan) => &[P::Hunt],
         (ScanKind::Quick, P::Hunt) => &[P::Report],
         (ScanKind::Quick, P::Report) => &[P::Finalise],
+        // Tools-only (§ 6.9): no install, no model call of any kind.
+        (ScanKind::ToolsOnly, P::Sandbox) => &[P::Index, P::Analysers],
+        (ScanKind::ToolsOnly, P::Plan) => &[P::Finalise],
         (ScanKind::Full, P::Mapping) => &[P::Plan],
         (ScanKind::Full, P::Plan) => &[P::Hunt],
         (ScanKind::Full, P::Hunt) => &[P::Isotest],
@@ -246,7 +249,7 @@ pub async fn transition(
                     next = match scan.kind {
                         ScanKind::Full => vec![ScanPhase::Mapping],
                         ScanKind::Reverify => vec![ScanPhase::Hunt],
-                        ScanKind::Quick => vec![ScanPhase::Plan],
+                        ScanKind::Quick | ScanKind::ToolsOnly => vec![ScanPhase::Plan],
                     };
                 }
             }
@@ -257,6 +260,16 @@ pub async fn transition(
                     ScanKind::Quick => (
                         &[ScanPhase::Prepare, ScanPhase::Mapping, ScanPhase::Isotest],
                         "quick",
+                    ),
+                    ScanKind::ToolsOnly => (
+                        &[
+                            ScanPhase::Prepare,
+                            ScanPhase::Mapping,
+                            ScanPhase::Hunt,
+                            ScanPhase::Isotest,
+                            ScanPhase::Report,
+                        ],
+                        "tools_only",
                     ),
                 };
                 for p in skip {

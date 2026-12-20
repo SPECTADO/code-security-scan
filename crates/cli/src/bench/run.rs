@@ -1,5 +1,6 @@
 //! `scanctl bench run` (`docs/design/stage2.md` § 20.3, § 20.4): one full (or, with
-//! `--kind quick`, quick: § 6.8) scan per suite app through the normal pipeline, then
+//! `--kind quick`, quick: § 6.8; `--kind tools_only`: § 6.9) scan per suite app through the
+//! normal pipeline, then
 //! `<out>/<run>/raw.json` in the [`RawRun`] shape.
 //!
 //! - Projects: one `bench_local` project per app (`bench_app` = app id), reused across runs.
@@ -13,7 +14,8 @@
 //!   (`scan_phases.detail.tree_hash` of `source`) must equal [`app_core::tree::hash`] of the
 //!   suite's app directory, else the run fails: a different tree cannot be scored.
 //! - Findings: those the scan saw (`last_seen_scan_id`) with outcome `exploitable`,
-//!   `needs_review` or `protected`; keys are never read here (only `bench score` reads them).
+//!   `needs_review`, `protected` or `unverified` (tools-only, ADR 0043); keys are never read
+//!   here (only `bench score` reads them).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -47,7 +49,7 @@ pub struct RunOptions {
     pub out: Option<PathBuf>,
     /// Longest wait for one scan.
     pub timeout: Duration,
-    /// `Full` or `Quick`.
+    /// `Full`, `Quick` or `ToolsOnly`.
     pub kind: ScanKind,
     pub operator: auth::service::bootstrap::CliOperator,
 }
@@ -322,7 +324,8 @@ async fn findings(pool: &PgPool, project: Uuid, scan_id: Uuid) -> anyhow::Result
         "SELECT cwe, cwe_class, file_path, symbol, start_line, end_line, outcome, severity, \
            computed_severity FROM findings \
          WHERE project_id = $1 AND last_seen_scan_id = $2 \
-           AND outcome IN ('exploitable', 'needs_review', 'protected') ORDER BY number",
+           AND outcome IN ('exploitable', 'needs_review', 'protected', 'unverified') \
+         ORDER BY number",
     )
     .bind(project)
     .bind(scan_id)
@@ -341,6 +344,7 @@ async fn findings(pool: &PgPool, project: Uuid, scan_id: Uuid) -> anyhow::Result
                 outcome: match outcome.as_str() {
                     "exploitable" => Outcome::Exploitable,
                     "needs_review" => Outcome::NeedsReview,
+                    "unverified" => Outcome::Unverified,
                     _ => Outcome::Protected,
                 },
                 severity: Some(sev),

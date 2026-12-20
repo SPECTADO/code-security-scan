@@ -28,6 +28,9 @@ pub enum ScanStatus {
 pub enum Outcome {
     /// Ordered weakest to strongest: a matched entry counts with its strongest outcome.
     Protected,
+    /// Reported by the analysers only, not verified by a model (tools-only runs, ADR 0043):
+    /// counts as reported.
+    Unverified,
     NeedsReview,
     Exploitable,
 }
@@ -51,8 +54,9 @@ pub struct RawRun {
     pub models: Value,
     #[serde(default)]
     pub prompt_versions: Value,
-    /// `full` or `quick` (ADR 0040); the two are reported separately and only full runs feed
-    /// the decision-layer gate. Missing in runs written before quick scans: `full`.
+    /// `full`, `quick` (ADR 0040) or `tools_only` (ADR 0043); each type is reported separately
+    /// and only full runs feed the decision-layer gate. Missing in runs written before quick
+    /// scans: `full`.
     #[serde(default = "full_kind")]
     pub scan_kind: String,
     pub apps: Vec<RawApp>,

@@ -28,13 +28,16 @@ import {
 import { NativeSelect } from "@/components/ui/input";
 import { RowsSkeleton } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
+import { useScanAvailability } from "./availability";
 import { startErrorText } from "./errors";
 import {
+  availabilityOf,
   type ChoosableKind,
-  countRecent,
   durationMs,
+  firstAvailable,
   formatDuration,
   formatUsd,
+  hasKindBadge,
   readDelta,
   readEstimate,
   shortSha,
@@ -78,7 +81,12 @@ export function StartScanDialog({
   const isAdmin = me.user.role === "admin";
   const config = useRpc("projects.scan_config.get", { project_id: project.id }, { enabled: open });
   const recent = useRpc("scans.list", { project_id: project.id, limit: 50 }, { enabled: open });
-  const [kind, setKind] = useState<ChoosableKind>("full");
+  const availability = useScanAvailability(project.id, open);
+  const [picked, setPicked] = useState<ChoosableKind | null>(null);
+  // Until the person chooses, the first type that can be started is selected.
+  const kind = picked ?? firstAvailable(availability.data?.kinds, "full");
+  const here = availabilityOf(availability.data?.kinds, kind);
+  const toolsOnly = kind === "tools_only";
   // The estimate is the cost of the last scan of the chosen type: a quick scan costs far less.
   const lastFull = recent.data?.items.find((s) => s.kind === kind && s.status !== "queued");
   const lastScan = useRpc("scans.get", { id: lastFull?.id ?? "" }, { enabled: open && !!lastFull });
@@ -91,12 +99,10 @@ export function StartScanDialog({
     },
   });
   const eff = config.data?.effective;
-  const used = recent.data ? countRecent(recent.data.items, "manual") : null;
-  const capReached = !isAdmin && eff && used !== null && used >= eff.manual_scans_per_day;
   const close = (o: boolean) => {
     if (!o) {
       start.reset();
-      setKind("full");
+      setPicked(null);
     }
     onOpenChange(o);
   };
@@ -113,8 +119,15 @@ export function StartScanDialog({
             <DialogDescription>{t("scans.start_text")}</DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-4">
-            {!project.scan_ready ? <Alert tone="warn">{t("scans.err.no_access")}</Alert> : null}
-            <ScanKindChoice name="scan-kind" value={kind} onChange={setKind} />
+            <ScanKindChoice
+              name="scan-kind"
+              value={kind}
+              onChange={setPicked}
+              project={project}
+              availability={availability.data?.kinds}
+              loading={availability.isPending}
+              failed={availability.isError}
+            />
             <dl className="divide-y divide-border rounded-lg border border-border text-sm">
               <div className="flex items-start justify-between gap-4 px-3 py-2.5">
                 <dt className="text-muted-foreground">{t("scans.start_branch")}</dt>
@@ -122,35 +135,43 @@ export function StartScanDialog({
                   {eff?.branch ?? project.default_branch}
                 </dd>
               </div>
-              <div className="flex items-start justify-between gap-4 px-3 py-2.5">
-                <dt className="text-muted-foreground">{t("scans.start_ceiling")}</dt>
-                <dd className="tabular-nums">
-                  {eff ? formatUsd(eff.cost_ceiling_micros, locale) : "…"}
-                </dd>
-              </div>
-              <div className="flex items-start justify-between gap-4 px-3 py-2.5">
-                <dt className="text-muted-foreground">{t("scans.start_estimate")}</dt>
-                <dd className="text-right tabular-nums">
-                  {estimate?.costMicros != null
-                    ? formatUsd(estimate.costMicros, locale)
-                    : lastFull && lastScan.isPending
-                      ? "…"
-                      : t("scans.start_no_estimate")}
-                </dd>
-              </div>
+              {toolsOnly ? (
+                <div className="flex items-start justify-between gap-4 px-3 py-2.5">
+                  <dt className="text-muted-foreground">{t("scans.start_cost")}</dt>
+                  <dd className="text-right">{t("scans.start_cost_none")}</dd>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start justify-between gap-4 px-3 py-2.5">
+                    <dt className="text-muted-foreground">{t("scans.start_ceiling")}</dt>
+                    <dd className="tabular-nums">
+                      {eff ? formatUsd(eff.cost_ceiling_micros, locale) : "…"}
+                    </dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-4 px-3 py-2.5">
+                    <dt className="text-muted-foreground">{t("scans.start_estimate")}</dt>
+                    <dd className="text-right tabular-nums">
+                      {estimate?.costMicros != null
+                        ? formatUsd(estimate.costMicros, locale)
+                        : lastFull && lastScan.isPending
+                          ? "…"
+                          : t("scans.start_no_estimate")}
+                    </dd>
+                  </div>
+                </>
+              )}
               <div className="flex items-start justify-between gap-4 px-3 py-2.5">
                 <dt className="text-muted-foreground">{t("scans.start_cap")}</dt>
                 <dd className="text-right">
                   {isAdmin
                     ? t("scans.start_cap_admin")
-                    : eff && used !== null
-                      ? t("scans.start_cap_used", { used, cap: eff.manual_scans_per_day })
+                    : here && here.daily_cap !== null
+                      ? t("scans.start_cap_today", { used: here.used_today, cap: here.daily_cap })
                       : "…"}
                 </dd>
               </div>
             </dl>
             <p className="text-[0.8125rem] text-muted-foreground">{t("scans.start_config_note")}</p>
-            {capReached ? <Alert tone="warn">{t("scans.err.cap")}</Alert> : null}
             {start.error ? (
               <Alert tone="error">{startErrorText(t, start.error, "scan", kind)}</Alert>
             ) : null}
@@ -161,7 +182,7 @@ export function StartScanDialog({
             </Button>
             <Button
               type="submit"
-              disabled={start.isPending || !project.scan_ready}
+              disabled={start.isPending || here?.available === false}
               aria-busy={start.isPending}
             >
               {start.isPending ? <Spinner /> : <PlayIcon />} {t("scans.start")}
@@ -185,7 +206,7 @@ function ScanRow({ project, scan }: { project: Project; scan: ScanListItem }) {
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <ScanStatusBadge status={scan.status} />
-          {scan.kind === "quick" ? <ScanKindBadge kind={scan.kind} /> : null}
+          {hasKindBadge(scan.kind) ? <ScanKindBadge kind={scan.kind} /> : null}
           {scan.status === "running" ? (
             <span className="text-xs text-muted-foreground">
               {t(`scans.phase.${scan.phase}` as MessageKey)}

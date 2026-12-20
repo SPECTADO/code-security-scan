@@ -173,32 +173,6 @@ fn resolve_view(
         .collect()
 }
 
-/// The first of `required` (in [`AgentGroup::ALL`] order) that has no usable model for a scan
-/// of `project_id` (§ 4.9), if any. Only the groups the scan type runs are checked, so a group
-/// the scan does not need never hides a missing one it does.
-pub(crate) async fn blocking_group(
-    pool: &PgPool,
-    project_id: Uuid,
-    required: &[AgentGroup],
-) -> AppResult<Option<AgentGroup>> {
-    let rows = agent_configs::resolve(pool, project_id).await?;
-    let models = models_by_id(pool, &all_model_ids(&rows)).await?;
-    for g in AgentGroup::ALL {
-        if !required.contains(g) {
-            continue;
-        }
-        let ok = rows.iter().find(|r| r.agent_group == *g).is_some_and(|r| {
-            r.fallback_models
-                .iter()
-                .any(|id| models.get(id).is_some_and(ModelInfo::usable))
-        });
-        if !ok {
-            return Ok(Some(*g));
-        }
-    }
-    Ok(None)
-}
-
 /// `agent_configs.get` — admin. `{project_id?}`: with a project, its overrides and the resolved
 /// result for it (`not_found` for an unknown or archived project).
 pub async fn get(

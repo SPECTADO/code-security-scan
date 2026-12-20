@@ -28,7 +28,7 @@ use suite::Suite;
 
 #[derive(Subcommand)]
 pub enum BenchCommand {
-    /// Create or reuse the bench projects of a suite, start full (or quick) scans (trigger
+    /// Create or reuse the bench projects of a suite, start full (or quick, or tools-only) scans (trigger
     /// `bench`), wait,
     /// and write `<out>/<run>/raw.json` (with the suite path and a content hash of every app).
     /// Needs `DATABASE_URL` and a worker whose `BENCH_APPS_DIR` holds the suite's apps.
@@ -45,9 +45,10 @@ pub enum BenchCommand {
         /// Longest wait for one app's scan, in minutes.
         #[arg(long, default_value_t = 240)]
         timeout_minutes: u64,
-        /// Scan type: `full` or `quick` (§ 6.8). Quick runs are scored and stored separately
-        /// and never count for the decision-layer gate.
-        #[arg(long, default_value = "full", value_parser = ["full", "quick"])]
+        /// Scan type: `full`, `quick` (§ 6.8) or `tools_only` (§ 6.9). Quick and tools-only
+        /// runs are scored and stored separately per type and never count for the
+        /// decision-layer gate.
+        #[arg(long, default_value = "full", value_parser = ["full", "quick", "tools_only"])]
         kind: String,
     },
     /// Match the findings of a run against the answer keys of its suite (recorded in
@@ -85,10 +86,10 @@ pub async fn run(
                 profile,
                 out,
                 timeout: std::time::Duration::from_secs(timeout_minutes.saturating_mul(60)),
-                kind: if kind == "quick" {
-                    api_types::scans::ScanKind::Quick
-                } else {
-                    api_types::scans::ScanKind::Full
+                kind: match kind.as_str() {
+                    "quick" => api_types::scans::ScanKind::Quick,
+                    "tools_only" => api_types::scans::ScanKind::ToolsOnly,
+                    _ => api_types::scans::ScanKind::Full,
                 },
                 operator,
             })

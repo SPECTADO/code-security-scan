@@ -344,8 +344,11 @@ const GO_INSTALL: &str =
 const GO_BUILD: &str = "go build ./...\n";
 const CUSTOM: &str = "exec /bin/sh -c \"$CSS_COMMAND\"\n";
 /// gosec over the root Go module (`-no-fail`: exit 0 with issues; the worker runs the step only
-/// when `go.mod` is at the root). `-quiet` drops the progress log, not the report.
-const GOSEC: &str = "set -eu\ncd /work/src\nexec /bin/gosec -fmt=json -no-fail -quiet ./...\n";
+/// when `go.mod` is at the root). The JSON report goes to stdout, the progress log to stderr
+/// (kept apart by the broker). Never `-quiet`: it means "only show output when issues are
+/// found", so a run without issues (for example every package untyped for lack of the module
+/// cache, as in quick and tools-only scans) printed nothing and was recorded as failed.
+const GOSEC: &str = "set -eu\ncd /work/src\nexec /bin/gosec -fmt=json -no-fail ./...\n";
 /// Refreshes the offline osv-scanner database: osv-scanner downloads the database of every
 /// ecosystem it meets in a scan, so the script scans a constant fixture with one lockfile per
 /// supported ecosystem (npm, Go, crates.io, PyPI, Maven, Packagist, RubyGems, NuGet, SwiftURL)
@@ -396,6 +399,21 @@ if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then exit "$code"; fi
 for e in npm Go crates.io PyPI Maven Packagist RubyGems NuGet SwiftURL; do
   test -s "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/$e/all.zip" || { echo "css: no $e database" >&2; exit 65; }
 done
+"#;
+/// Prints `{"<ecosystem>": <mtime epoch seconds>, ...}` for every osv-scanner database archive
+/// present in the read-only volume (`scanctl doctor`); `{}` before the first download.
+const OSV_METADATA: &str = r#"set -u
+d=/osv/db/osv-scalibr
+printf '{'
+sep=''
+for e in npm Go crates.io PyPI Maven Packagist RubyGems NuGet SwiftURL; do
+  if [ -s "$d/$e/all.zip" ]; then
+    t=$(stat -c %Y "$d/$e/all.zip" 2>/dev/null) || continue
+    printf '%s"%s":%s' "$sep" "$e" "$t"
+    sep=','
+  fi
+done
+printf '}'
 "#;
 const TEST_NODE_VITEST: &str = "exec ./node_modules/.bin/vitest run \"$CSS_TEST_PATH\"\n";
 const TEST_NODE_JEST: &str =
@@ -1015,6 +1033,8 @@ pub enum Helper {
     },
     /// Reads `/trivy/db/metadata.json` (`scanctl doctor`).
     TrivyMetadata,
+    /// Lists the osv-scanner database archives and their modification times (`scanctl doctor`).
+    OsvMetadata,
 }
 
 /// Builds a helper container (same hardening; checked like every step).
@@ -1076,6 +1096,13 @@ pub fn helper(
             vec![volume_mount(&settings.trivy_db_volume, TRIVY_DIR, true)],
             vec!["cat".to_string()],
             vec![format!("{TRIVY_DIR}/db/metadata.json")],
+            vec![],
+        ),
+        Helper::OsvMetadata => (
+            "osv_metadata",
+            vec![volume_mount(&settings.osv_db_volume, OSV_DIR, true)],
+            vec![SH.to_string()],
+            vec!["-c".to_string(), OSV_METADATA.to_string()],
             vec![],
         ),
     };
@@ -1470,6 +1497,19 @@ mod tests {
         }
     }
 
+    /// gosec must print its JSON report even when it finds nothing: `-quiet` ("only show output
+    /// when issues are found") made a clean run print nothing, recorded as a failed analyser.
+    #[test]
+    fn gosec_always_prints_its_report() {
+        let p = plan(&Step::Gosec, &settings(), &ctx()).unwrap();
+        let cmd = p.spec.cmd.join(" ");
+        assert!(
+            cmd.contains("-fmt=json") && cmd.contains("-no-fail"),
+            "{cmd}"
+        );
+        assert!(!cmd.contains("-quiet"), "{cmd}");
+    }
+
     #[test]
     fn only_install_steps_receive_registry_tokens_and_hosts() {
         let s = settings();
@@ -1629,6 +1669,7 @@ mod tests {
                 content_b64: "YQ==".into(),
             },
             Helper::TrivyMetadata,
+            Helper::OsvMetadata,
         ] {
             let spec = helper(&h, &s, &c).unwrap();
             assert_wire_shape(&spec);

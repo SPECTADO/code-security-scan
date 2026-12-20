@@ -12,6 +12,8 @@ import type {
   PhaseStatus,
   Scan,
   ScanBudget,
+  ScanKind,
+  ScanKindAvailability,
   ScanListItem,
   ScanPhase,
   ScanPhaseInfo,
@@ -214,8 +216,56 @@ export interface ScanSummary {
   libraryMode: boolean;
   /** Present for a quick scan (§ 6.8). */
   quick: QuickSummary | null;
+  /** Present for a tools-only scan (§ 6.9). */
+  toolsOnly: ToolsOnlySummary | null;
+  /** Unverified findings created, open and dismissed by the Critic (ADR 0043); null when absent. */
+  unverifiedNew: number | null;
+  unverifiedOpen: number | null;
+  unverifiedDismissed: number | null;
   /** Connectors the circuit breaker opened (ADR 0041); how many, not which. */
   llmUnreachable: number;
+}
+
+/** What a tools-only scan did and did not look for (`summary.tools_only`, § 6.9). */
+export interface ToolsOnlySummary {
+  tools: { tool: string; status: string }[];
+  hits: number | null;
+  unverifiedCreated: number | null;
+  countedCreated: number | null;
+  seenExisting: number | null;
+  fixedNotReopened: number | null;
+  reusedVerdicts: number | null;
+  knownRejected: number | null;
+  hitsWithoutClass: number | null;
+  overCap: number | null;
+  /** Agent classes the scan does not look for; always has authz and business_logic. */
+  notLookedFor: string[];
+}
+
+export function readToolsOnly(raw: unknown): ToolsOnlySummary | null {
+  const r = asRecord(raw);
+  if (!r) return null;
+  const tools = asRecord(r.tools);
+  const notLooked = Array.isArray(r.not_looked_for)
+    ? r.not_looked_for.filter((x): x is string => typeof x === "string")
+    : [];
+  return {
+    tools: tools
+      ? Object.entries(tools).flatMap(([tool, status]) =>
+          typeof status === "string" ? [{ tool, status }] : [],
+        )
+      : [],
+    hits: asNumber(r.hits),
+    unverifiedCreated: asNumber(r.unverified_created),
+    countedCreated: asNumber(r.counted_created),
+    seenExisting: asNumber(r.seen_existing),
+    fixedNotReopened: asNumber(r.fixed_not_reopened),
+    reusedVerdicts: asNumber(r.reused_verdicts),
+    knownRejected: asNumber(r.known_rejected),
+    hitsWithoutClass: asNumber(r.hits_without_class),
+    overCap: asNumber(r.over_cap),
+    notLookedFor: [...new Set<string>([...QUICK_NOT_LOOKED_FOR, ...notLooked])],
+  };
 }
 
 /** What a quick scan did and did not look for (`summary.quick`, § 6.8). */
@@ -277,6 +327,10 @@ export function readSummary(raw: unknown): ScanSummary | null {
     bySeverity,
     libraryMode: r.library_mode === true,
     quick: readQuick(r.quick),
+    toolsOnly: readToolsOnly(r.tools_only),
+    unverifiedNew: asNumber(r.unverified_new),
+    unverifiedOpen: asNumber(r.unverified_open),
+    unverifiedDismissed: asNumber(r.unverified_dismissed),
     llmUnreachable: Array.isArray(r.llm_unreachable_connectors)
       ? r.llm_unreachable_connectors.length
       : 0,
@@ -351,8 +405,45 @@ export function countRecent(
 }
 
 /** The types a person can start or schedule (`reverify` only comes from a finding). */
-export type ChoosableKind = "full" | "quick";
-export const CHOOSABLE_KINDS: readonly ChoosableKind[] = ["full", "quick"];
+export type ChoosableKind = "full" | "quick" | "tools_only";
+export const CHOOSABLE_KINDS: readonly ChoosableKind[] = ["full", "quick", "tools_only"];
+
+export function isChoosableKind(k: ScanKind | string | null | undefined): k is ChoosableKind {
+  return (CHOOSABLE_KINDS as readonly string[]).includes(k ?? "");
+}
+
+/** The kinds of a scan type that show a badge in lists (a full scan is the default). */
+export function hasKindBadge(kind: ScanKind): boolean {
+  return kind === "quick" || kind === "tools_only";
+}
+
+/** The availability entry of one scan type (`scans.availability`), when the server sent one. */
+export function availabilityOf(
+  list: readonly ScanKindAvailability[] | undefined,
+  kind: ChoosableKind,
+): ScanKindAvailability | null {
+  return list?.find((a) => a.kind === kind) ?? null;
+}
+
+/**
+ * Reasons that make a scan type unusable in a schedule. The others (daily cap, a scan running now,
+ * a reader) describe the moment, not the type: a schedule is checked when it fires.
+ */
+export function blocksSchedule(a: ScanKindAvailability | null): boolean {
+  return (
+    a !== null && !a.available && (a.reason === "no_connector" || a.reason === "no_usable_models")
+  );
+}
+
+/** The first type that can be started, preferring the given one; `full` when nothing is known. */
+export function firstAvailable(
+  list: readonly ScanKindAvailability[] | undefined,
+  preferred: ChoosableKind,
+): ChoosableKind {
+  if (!list) return preferred;
+  if (availabilityOf(list, preferred)?.available !== false) return preferred;
+  return CHOOSABLE_KINDS.find((k) => availabilityOf(list, k)?.available) ?? preferred;
+}
 
 // --- partial and not-scanned labels ---------------------------------------------------------------
 

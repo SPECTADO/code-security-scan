@@ -89,11 +89,18 @@ web/
       admin/                    Users (list, create, detail), GitHub credentials, audit log (admin only)
       scans/                    scans list and start dialog, scan detail (phase stepper, budget gauge,
                                 partial banner, tabs Summary / Not scanned / Rejected candidates /
-                                Analysers / Usage / Configuration); the scan type choice (full or
-                                quick) and the quick-scan cards (QuickCards.tsx, stage2.md § 29.1
-                                item 28); logic.ts holds the tolerant readers of the worker JSON
-                                (stage2.md § 29.1 item 22)
-      findings/                 findings list (Open / Protected / Closed, URL filters, bulk actions),
+                                Analysers / Usage / Configuration); the scan type choice (full, quick
+                                or tools-only, each inactive with the backend's reason from
+                                `scans.availability` when it cannot be started: availability.ts,
+                                UnavailableReason.tsx), the quick-scan cards (QuickCards.tsx,
+                                stage2.md § 29.1 item 28) and the tools-only cards
+                                (ToolsOnlyCards.tsx, § 29.1 item 31); logic.ts holds the tolerant
+                                readers of the worker JSON (stage2.md § 29.1 item 22)
+      findings/                 findings list (Open / Protected / Unverified / Closed, URL filters,
+                                bulk actions; the Unverified tab uses `scope: unverified`, Closed
+                                `scope: all`; outcome badge "Unverified" or, for a counted secret
+                                or dependency, "Not verified by a model"; severity marked "tool
+                                estimate"; no severity proposal on an unverified finding),
                                 finding detail (exploit path with code excerpts, facts, controls,
                                 test, history, comments) and the role-action dialogs
       admin/llm/                LLM connectors (write-only key, test, models with per-1M prices,

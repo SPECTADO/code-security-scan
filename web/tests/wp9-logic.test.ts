@@ -389,6 +389,7 @@ function settings(extra: Partial<ScanSettings> = {}): ScanSettings {
     decision_mode_default: "off",
     manual_scans_per_day: 4,
     reverify_per_day: 20,
+    tools_only_scans_per_day: 24,
     updated_by: null,
     updated_at: "2026-12-01T00:00:00Z",
     ...extra,
@@ -463,6 +464,7 @@ function scanConfig(extra: Partial<ProjectScanConfig> = {}): ProjectScanConfig {
     deprioritised_paths: [],
     manual_scans_per_day: null,
     reverify_per_day: null,
+    tools_only_scans_per_day: null,
     submodules: "list",
     admin: { install_command: null, build_command: null, extra_egress_hosts: [] },
     effective: {
@@ -474,6 +476,7 @@ function scanConfig(extra: Partial<ProjectScanConfig> = {}): ProjectScanConfig {
       decision_mode: "off",
       manual_scans_per_day: 4,
       reverify_per_day: 20,
+      tools_only_scans_per_day: 24,
     },
     decision_gate_passed: false,
     updated_by: null,

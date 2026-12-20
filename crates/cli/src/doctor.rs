@@ -1,5 +1,6 @@
 //! `scanctl doctor` (`docs/design/stage2.md` § 23; work package WP3): checks the scan broker,
-//! the sandbox images by digest, the trivy database age and the connectors' last test. Run it
+//! the sandbox images by digest, the trivy and osv-scanner database ages and the connectors'
+//! last test. Run it
 //! where the worker runs (`docker compose exec worker scanctl doctor`): it uses the worker's
 //! `BROKER_URL`, `BROKER_TOKEN_FILE` and, when set, `DATABASE_URL`.
 //!
@@ -207,6 +208,7 @@ pub fn evaluate_report(r: &Value, now: time::OffsetDateTime) -> Vec<Check> {
         });
     }
     out.push(trivy(&r["trivy_db"], now));
+    out.push(osv(&r["osv_db"], now));
     out.push(match r["runtime"].as_str() {
         Some(rt) => check(Level::Ok, "runtime", rt.to_string()),
         None => check(
@@ -247,6 +249,59 @@ fn trivy(meta: &Value, now: time::OffsetDateTime) -> Check {
         check(Level::Warn, "trivy DB", detail)
     } else {
         check(Level::Ok, "trivy DB", detail)
+    }
+}
+
+/// The ecosystems the daily `maintenance.osv_db` job downloads (broker `OSV_DB_UPDATE`).
+const OSV_ECOSYSTEMS: [&str; 9] = [
+    "npm",
+    "Go",
+    "crates.io",
+    "PyPI",
+    "Maven",
+    "Packagist",
+    "RubyGems",
+    "NuGet",
+    "SwiftURL",
+];
+
+/// The osv-scanner database (refreshed daily like trivy's, ADR 0040): the age of its oldest
+/// ecosystem archive, with the trivy thresholds; a missing ecosystem is a warning.
+fn osv(meta: &Value, now: time::OffsetDateTime) -> Check {
+    const NAME: &str = "osv-scanner DB";
+    let Some(map) = meta.as_object().filter(|m| !m.is_empty()) else {
+        return check(
+            Level::Warn,
+            NAME,
+            "not downloaded yet (the daily update job fetches it; until then only trivy reports \
+             vulnerable dependencies)",
+        );
+    };
+    let oldest = map.values().filter_map(Value::as_i64).min();
+    let Some(oldest) = oldest.and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+    else {
+        return check(Level::Warn, NAME, "unreadable database state");
+    };
+    let missing: Vec<&str> = OSV_ECOSYSTEMS
+        .iter()
+        .copied()
+        .filter(|e| !map.contains_key(*e))
+        .collect();
+    let hours = (now - oldest).whole_hours();
+    let mut detail = format!(
+        "{} of {} ecosystems, oldest downloaded {hours} h ago",
+        OSV_ECOSYSTEMS.len() - missing.len(),
+        OSV_ECOSYSTEMS.len()
+    );
+    if !missing.is_empty() {
+        detail.push_str(&format!("; missing: {}", missing.join(", ")));
+    }
+    if hours >= TRIVY_FAIL_HOURS {
+        check(Level::Fail, NAME, detail)
+    } else if hours >= TRIVY_WARN_HOURS || !missing.is_empty() {
+        check(Level::Warn, NAME, detail)
+    } else {
+        check(Level::Ok, NAME, detail)
     }
 }
 
@@ -325,7 +380,8 @@ mod tests {
             "docker": true, "egress": true, "runtime": "runsc", "max_volume_bytes": 1,
             "images": [{"role": "indexer", "ref": "code-security-scan/indexer:local", "local": true,
                         "present": true, "usable": true, "id": "sha256:abcdef0123456789"}],
-            "trivy_db": {"DownloadedAt": "2026-12-20T03:00:00.123456Z"}
+            "trivy_db": {"DownloadedAt": "2026-12-20T03:00:00.123456Z"},
+            "osv_db": OSV_ECOSYSTEMS.iter().map(|e| ((*e).to_owned(), json!(now().unix_timestamp() - 3600))).collect::<serde_json::Map<_, _>>()
         });
         let c = evaluate_report(&r, now());
         assert!(c.iter().all(|c| c.level == Level::Ok), "{c:?}");
@@ -347,6 +403,7 @@ mod tests {
         assert_eq!(level("image indexer"), Level::Fail);
         assert_eq!(level("image node"), Level::Fail);
         assert_eq!(level("trivy DB"), Level::Warn);
+        assert_eq!(level("osv-scanner DB"), Level::Warn);
         assert_eq!(level("runtime"), Level::Warn);
         assert_eq!(
             evaluate_report(&json!({"images": []}), now())[3].level,
@@ -364,6 +421,31 @@ mod tests {
             trivy(&json!({"UpdatedAt": "yesterday"}), now()).level,
             Level::Warn
         );
+    }
+
+    #[test]
+    fn osv_database_state() {
+        let at = |h: i64| now().unix_timestamp() - h * 3600;
+        let all = |h: i64| {
+            Value::Object(
+                OSV_ECOSYSTEMS
+                    .iter()
+                    .map(|e| ((*e).to_owned(), json!(at(h))))
+                    .collect(),
+            )
+        };
+        assert_eq!(osv(&all(1), now()).level, Level::Ok);
+        assert_eq!(osv(&all(50), now()).level, Level::Warn);
+        assert_eq!(osv(&all(8 * 24), now()).level, Level::Fail);
+        assert_eq!(osv(&json!({}), now()).level, Level::Warn);
+        assert_eq!(osv(&Value::Null, now()).level, Level::Warn);
+        let partial = osv(&json!({"npm": at(1)}), now());
+        assert_eq!(partial.level, Level::Warn);
+        assert!(partial.detail.contains("missing: Go"), "{}", partial.detail);
+        // One stale ecosystem decides.
+        let mut m = all(1);
+        m["Go"] = json!(at(8 * 24));
+        assert_eq!(osv(&m, now()).level, Level::Fail);
     }
 
     #[test]

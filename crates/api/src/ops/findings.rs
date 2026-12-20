@@ -13,11 +13,12 @@ use std::collections::HashMap;
 use api_types::audit::actions;
 use api_types::findings::{
     AssignFindingParams, CreateFindingCommentParams, DecideSeverityParams, EventActorKind,
-    ExploitPath, Finding, FindingComment, FindingEvent, FindingEventKind, FindingEvidence,
-    FindingFacts, FindingGetParams, FindingHistoryQuery, FindingHistoryResponse, FindingListItem,
-    FindingListQuery, FindingOutcome, FindingSort, FindingState, FindingTest, FindingTestResponse,
-    FindingTestRun, FindingTestSummary, OverrideStatus, ProposeSeverityParams, ProtectingControl,
-    ResolveReviewParams, ReverifyParams, ReviewAction, SetFindingStateParams, SeverityOverride,
+    ExploitPath, Finding, FindingComment, FindingCounts, FindingCountsQuery, FindingEvent,
+    FindingEventKind, FindingEvidence, FindingFacts, FindingGetParams, FindingHistoryQuery,
+    FindingHistoryResponse, FindingListItem, FindingListQuery, FindingOutcome, FindingSort,
+    FindingState, FindingTest, FindingTestResponse, FindingTestRun, FindingTestSummary,
+    OverrideStatus, ProposeSeverityParams, ProtectingControl, ResolveReviewParams, ReverifyParams,
+    ReviewAction, SetFindingStateParams, SeverityEstimate, SeverityOverride,
 };
 use api_types::scans::{Scan, ScanKind};
 use api_types::ws::stage2_events as ev;
@@ -187,6 +188,12 @@ pub(crate) async fn finding_view(state: &AppState, f: &FindingRow) -> AppResult<
         severity: f.severity,
         computed_severity: f.computed_severity,
         severity_rule_version: f.severity_rule_version,
+        severity_source: f.severity_source,
+        severity_estimate: f
+            .severity_estimate
+            .clone()
+            .and_then(|e| serde_json::from_value::<SeverityEstimate>(e).ok()),
+        counted: f.counted,
         active_override: active.map(|o| override_dto(o, &users)),
         pending_override: pending.map(|o| override_dto(o, &users)),
         facts: serde_json::from_value::<FindingFacts>(f.facts.clone()).ok(),
@@ -305,6 +312,7 @@ pub async fn list(
         review_due: p.review_due,
         path_prefix,
         text: q,
+        scope: p.scope,
     };
     let (page, per_page) = repo::clamp_page(p.page, p.per_page);
     let (rows, total) = repo_f::list_sorted(
@@ -336,6 +344,8 @@ pub async fn list(
                 level: f.level,
                 severity: f.severity,
                 computed_severity: f.computed_severity,
+                severity_source: f.severity_source,
+                counted: f.counted,
                 override_active: f.active_override_id.is_some(),
                 assignee: user_ref(&users, f.assignee_id),
                 changed_since_decision: f.changed_since_decision,
@@ -347,6 +357,28 @@ pub async fn list(
         page,
         per_page,
         total: total.max(0) as u64,
+    })
+}
+
+/// `findings.counts` — member. The project's open findings counted in SQL by the rule of ADR
+/// 0043: unverified findings are kept out of the regular counts (except leaked secrets and
+/// vulnerable dependencies) and counted on their own.
+pub async fn counts(
+    state: &AppState,
+    who: &Authenticated,
+    _ctx: &RequestContext,
+    p: FindingCountsQuery,
+) -> AppResult<FindingCounts> {
+    who.require_full()?;
+    rbac::require_project(state, who, p.project_id, Need::Read).await?;
+    let c = repo_f::counts(&state.pool, p.project_id).await?;
+    Ok(FindingCounts {
+        project_id: p.project_id,
+        open: c.open,
+        protected: c.protected,
+        needs_review: c.needs_review,
+        not_model_verified: c.not_model_verified,
+        unverified: c.unverified,
     })
 }
 
@@ -764,6 +796,13 @@ pub async fn severity_propose(
     rbac::require_project(state, who, project_id, Need::Resolve).await?;
     let reason = text("reason", Some(&p.reason))?.unwrap_or_default();
     let f = load(state, p.id).await?;
+    if f.outcome == FindingOutcome::Unverified {
+        // ADR 0043: an analyser-only finding has a tool estimate, not a rule severity to
+        // override; a quick or full scan (or a re-verification) verifies it first.
+        return Err(AppError::conflict(
+            "the finding is not verified yet; its severity is the tool's estimate",
+        ));
+    }
     let basis_facts = facts_hash(&f.facts)?;
     let mut tx = state.pool.begin().await?;
     let o = repo_f::propose_override(

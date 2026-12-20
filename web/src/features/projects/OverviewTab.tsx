@@ -1,16 +1,9 @@
-import { type UseQueryResult, useQueries } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ArrowRightIcon, CheckIcon, CircleIcon, PlayIcon, ScanSearchIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
-import { getWsClient } from "@/api/connection";
-import { rpcKey, useRpc } from "@/api/queries";
-import type {
-  FindingListQuery,
-  Project,
-  ProjectMember,
-  ScanListItem,
-  ScanListResponse,
-} from "@/api/types";
+import { useRpc } from "@/api/queries";
+import type { Project, ProjectMember, ScanListItem, ScanListResponse } from "@/api/types";
 import { useMe } from "@/app/session";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -28,40 +21,56 @@ import { errorText } from "@/lib/errors";
 import { cn, repoShortName } from "@/lib/utils";
 import { readinessSteps } from "./readiness";
 
-/** Open findings by severity: one cheap list call per severity (`total` of a one-item page). */
+/**
+ * Open findings by severity from `findings.counts` (ADR 0043): the backend decides what counts, so
+ * the overview agrees with the lists (unverified noise is out; leaked secrets and vulnerable
+ * dependencies are in, and say they are not verified by a model).
+ */
 function useOpenCounts(projectId: string) {
-  const results = useQueries({
-    queries: [...SEVERITIES, "protected" as const].map((s) => {
-      const params: FindingListQuery =
-        s === "protected"
-          ? {
-              project_id: projectId,
-              states: ["new", "confirmed"],
-              outcomes: ["protected"],
-              per_page: 1,
-            }
-          : {
-              project_id: projectId,
-              states: ["new", "confirmed"],
-              outcomes: ["exploitable", "needs_review"],
-              severities: [s],
-              per_page: 1,
-            };
-      return {
-        queryKey: rpcKey("findings.list", params),
-        queryFn: () => getWsClient().rpc("findings.list", params),
-      };
-    }),
-  });
-  const pending = results.some((r) => r.isPending);
-  const failed = results.find((r) => r.isError);
+  const q = useRpc("findings.counts", { project_id: projectId });
   const counts: Partial<Record<Severity, number>> = {};
-  SEVERITIES.forEach((s, i) => {
-    counts[s] = results[i]?.data?.total ?? 0;
-  });
-  const protectedCount = results[SEVERITIES.length]?.data?.total ?? 0;
-  const total = SEVERITIES.reduce((n, s) => n + (counts[s] ?? 0), 0);
-  return { pending, error: failed?.error ?? null, counts, protectedCount, total };
+  for (const s of SEVERITIES) counts[s] = q.data?.open[s] ?? 0;
+  return {
+    pending: q.isPending,
+    error: q.isError ? q.error : null,
+    counts,
+    protectedCount: q.data?.protected ?? 0,
+    unverifiedCount: q.data?.unverified.total ?? 0,
+    notModelVerified: q.data?.not_model_verified ?? 0,
+    total: q.data?.open.total ?? 0,
+  };
+}
+
+/** Protected and unverified findings are counted apart; each links to its own list. */
+function FindingsLinks({
+  project,
+  open,
+}: {
+  project: Project;
+  open: ReturnType<typeof useOpenCounts>;
+}) {
+  const { t, formatNumber } = useI18n();
+  if (open.protectedCount === 0 && open.unverifiedCount === 0) return <span />;
+  return (
+    <div className="flex flex-col items-start gap-1 sm:items-end">
+      {open.protectedCount > 0 ? (
+        <Link
+          to={`/projects/${project.id}/findings?tab=protected`}
+          className="text-[0.8125rem] text-link hover:underline"
+        >
+          {t("overview.protected_count", { n: formatNumber(open.protectedCount) })}
+        </Link>
+      ) : null}
+      {open.unverifiedCount > 0 ? (
+        <Link
+          to={`/projects/${project.id}/findings?tab=unverified`}
+          className="text-[0.8125rem] text-link hover:underline"
+        >
+          {t("overview.unverified_count", { n: formatNumber(open.unverifiedCount) })}
+        </Link>
+      ) : null}
+    </div>
+  );
 }
 
 function FindingsCard({ project, scans }: { project: Project; scans: ScanListItem[] | undefined }) {
@@ -138,17 +147,20 @@ function FindingsCard({ project, scans }: { project: Project; scans: ScanListIte
               ) : (
                 <span />
               )}
-              {open.protectedCount > 0 ? (
-                <Link
-                  to={`/projects/${project.id}/findings?tab=protected`}
-                  className="text-[0.8125rem] text-link hover:underline"
-                >
-                  {t("overview.protected_count", { n: formatNumber(open.protectedCount) })}
-                </Link>
-              ) : null}
+              <FindingsLinks project={project} open={open} />
             </div>
+            {open.notModelVerified > 0 ? (
+              <p className="text-[0.8125rem] text-muted-foreground">
+                {t("overview.not_model_verified", { n: formatNumber(open.notModelVerified) })}
+              </p>
+            ) : null}
           </div>
         )}
+        {open.total === 0 && !open.pending && !open.error ? (
+          <div className="flex justify-center pb-4">
+            <FindingsLinks project={project} open={open} />
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

@@ -123,7 +123,7 @@ function FindingRow({
           <SeverityCell view={view} compact />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <OutcomeBadge outcome={f.outcome} />
+          <OutcomeBadge outcome={f.outcome} counted={f.counted} />
           <LevelBadge level={f.level} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -305,6 +305,11 @@ export function FindingsTab({ project }: { project: Project }) {
             </button>
           ))}
         </nav>
+        {filters.tab === "unverified" ? (
+          <p className="border-b border-border bg-muted/40 px-4 py-2.5 text-[0.8125rem] text-muted-foreground sm:px-5">
+            {t("findings.tab.unverified_hint")}
+          </p>
+        ) : null}
 
         <div className="flex flex-col gap-3 border-b border-border px-4 py-3 sm:px-5">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

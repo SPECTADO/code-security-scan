@@ -15,7 +15,7 @@ use api_types::findings::{
 use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
 use app_core::audit::{self, Actor, AuditEvent};
-use app_core::domain::{ControlStatus, FindingOutcome, FindingState};
+use app_core::domain::{ControlStatus, FindingOutcome, FindingState, SeveritySource};
 use app_core::findings::fingerprint::{
     self, ContextInput, ResolvedKey, context_fingerprint, control_fingerprint, freeze_refs,
     resolve_key, unit_ref,
@@ -293,6 +293,8 @@ pub enum Applied {
     /// A quick scan would have closed a finding its analysers do not cover: left unchanged
     /// (ADR 0040, D6).
     Kept(Uuid),
+    /// An unverified finding the Critic refuted, closed as a false positive (ADR 0043).
+    Dismissed(Uuid),
 }
 
 /// Stores the verdict in one transaction: new or updated finding, evidence, controls, events,
@@ -341,6 +343,40 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
             let f = a.existing.as_ref().expect("fixed needs a finding");
             tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick scan kept an uncovered finding open");
             Applied::Kept(f.id)
+        }
+        VerdictEffect::Dismiss
+            if a.scan.kind == app_core::domain::ScanKind::Quick
+                && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
+        {
+            let f = a.existing.as_ref().expect("dismiss needs a finding");
+            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick scan kept an uncovered unverified finding open");
+            Applied::Kept(f.id)
+        }
+        VerdictEffect::Dismiss => {
+            // ADR 0043: the Critic refuted an analyser-only finding nobody decided on.
+            let f = a.existing.as_ref().expect("dismiss needs a finding");
+            let note = out
+                .and_then(|o| o.note.clone())
+                .map(|n| m.mask(&n).chars().take(1500).collect::<String>())
+                .unwrap_or_default();
+            let reason = format!(
+                "Refuted by the Critic: the analyser report was not confirmed as a real flaw.{}",
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {note}")
+                }
+            );
+            frepo::dismiss_unverified(&mut tx, f.id, a.scan.id, &reason).await?;
+            audit::record(
+                &mut *tx,
+                &RequestContext::default(),
+                &AuditEvent::new(Actor::system(), actions::FINDING_DISMISSED)
+                    .target("finding", f.id)
+                    .summary(json!({"project_id": f.project_id, "scan_id": a.scan.id})),
+            )
+            .await?;
+            Applied::Dismissed(f.id)
         }
         VerdictEffect::Fixed => {
             let f = a.existing.as_ref().expect("fixed needs a finding");
@@ -391,6 +427,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
                 code_context_fingerprint: ctx_now.clone(),
                 context_unit_refs: frozen.clone(),
                 scan_id: a.scan.id,
+                // A Critic verdict always sets the severity by the fixed rule (ADR 0029); it
+                // replaces an unverified finding's tool estimate (ADR 0043).
+                severity_source: SeveritySource::Rule,
+                severity_estimate: None,
             };
             let (id, applied) = match &a.existing {
                 None => {
@@ -412,6 +452,7 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
                             end_line: a.claim.location.end_line,
                             entry_points: a.entry_points.clone(),
                             title: m.mask(&a.claim.title).chars().take(300).collect(),
+                            description: None,
                             verdict: update,
                         },
                     )
@@ -505,9 +546,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
     }
     let event = match &applied {
         Applied::Created(id) => Some((ev::FINDING_CREATED, *id)),
-        Applied::Updated(id) | Applied::Fixed(id) | Applied::Regression(id) => {
-            Some((ev::FINDING_UPDATED, *id))
-        }
+        Applied::Updated(id)
+        | Applied::Fixed(id)
+        | Applied::Regression(id)
+        | Applied::Dismissed(id) => Some((ev::FINDING_UPDATED, *id)),
         Applied::Rejected | Applied::Kept(_) => None,
     };
     if let Some((name, id)) = event {
@@ -613,6 +655,7 @@ pub fn applied_json(a: &Applied) -> Value {
         Applied::Fixed(id) => json!({"effect": "fixed", "finding_id": id}),
         Applied::Regression(id) => json!({"effect": "regression", "finding_id": id}),
         Applied::Kept(id) => json!({"effect": "kept", "reason": "not_covered", "finding_id": id}),
+        Applied::Dismissed(id) => json!({"effect": "dismissed", "finding_id": id}),
     }
 }
 

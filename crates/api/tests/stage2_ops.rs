@@ -292,17 +292,14 @@ async fn scans_start_checks_repository_access_models_and_the_daily_cap() {
         1
     );
 
-    // Public, but no usable models.
+    // Public, but no LLM provider configured at all (ADR 0043).
     make_public(&app, project).await;
     let r = resolver
         .client
         .call("scans.start", json!({"project_id": project}))
         .await;
     r.expect_code(400, "validation_failed");
-    assert_eq!(
-        field_reason(&r),
-        ("models".into(), "no_usable_models".into())
-    );
+    assert_eq!(field_reason(&r), ("models".into(), "no_connector".into()));
 
     configure_models(&mut admin.client).await;
     admin
@@ -1311,5 +1308,344 @@ async fn the_app_role_can_create_a_scan() {
         .await
         .unwrap();
     assert_eq!(phases, 0, "phase rows are the worker's");
+    app.finish().await;
+}
+
+/// ADR 0042/0043: a tools-only scan needs no model and has its own daily cap; it shares the
+/// one-active-scan rule. `scans.availability` answers per type with the reason `scans.start`
+/// would refuse with, for members only.
+#[tokio::test]
+async fn tools_only_scans_need_no_model_and_availability_mirrors_the_refusals() {
+    let Some(app) = TestApp::with(opts()).await else {
+        return;
+    };
+    let mut admin = setup_admin(&app).await;
+    let resolver_id = create_user(&mut admin.client, "resolver", "user").await;
+    let reader_id = create_user(&mut admin.client, "reader", "user").await;
+    let outsider_id = create_user(&mut admin.client, "outsider", "user").await;
+    let project = create_project(&mut admin.client, "Tools").await;
+    set_member(&mut admin.client, project, resolver_id, "resolver").await;
+    set_member(&mut admin.client, project, reader_id, "reader").await;
+    let mut resolver = login_user_full(&app, "resolver", resolver_id).await;
+    let mut reader = login_user_full(&app, "reader", reader_id).await;
+    let mut outsider = login_user_full(&app, "outsider", outsider_id).await;
+    let start = |kind: &'static str| json!({"project_id": project, "kind": kind});
+    let q = json!({"project_id": project});
+    let by_kind = |v: &Value, kind: &str| -> Value {
+        v["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["kind"] == kind)
+            .cloned()
+            .unwrap()
+    };
+
+    // Non-member: not found. Reader: not allowed for every type.
+    outsider
+        .client
+        .call("scans.availability", q.clone())
+        .await
+        .expect_code(404, "not_found");
+    let r = reader.client.call("scans.availability", q.clone()).await;
+    r.expect(200);
+    for k in r.json()["kinds"].as_array().unwrap() {
+        assert_eq!(k["available"], false);
+        assert_eq!(k["reason"], "not_allowed");
+    }
+    // Repository not verified: every type, the same order as scans.start.
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    r.expect(200);
+    assert_eq!(
+        by_kind(&r.json(), "tools_only")["reason"],
+        "project_not_ready"
+    );
+    make_public(&app, project).await;
+
+    // No LLM provider: full and quick are unavailable, tools-only is available.
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    r.expect(200);
+    let v = r.json();
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 3);
+    for kind in ["full", "quick"] {
+        let k = by_kind(&v, kind);
+        assert_eq!(
+            (&k["available"], &k["reason"], &k["needs_model"]),
+            (&json!(false), &json!("no_connector"), &json!(true)),
+            "{kind}"
+        );
+    }
+    let t = by_kind(&v, "tools_only");
+    assert_eq!(
+        (&t["available"], &t["needs_model"], &t["daily_cap"]),
+        (&json!(true), &json!(false), &json!(24))
+    );
+    assert!(t.get("reason").is_none_or(Value::is_null), "{t}");
+    // The scan needs no model, but the role rules still hold: a reader may not start it, a
+    // non-member gets not-found, and nothing is queued.
+    reader
+        .client
+        .call("scans.start", start("tools_only"))
+        .await
+        .expect_code(403, "forbidden");
+    outsider
+        .client
+        .call("scans.start", start("tools_only"))
+        .await
+        .expect_code(404, "not_found");
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM scans WHERE project_id = $1")
+        .bind(project)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0);
+    for kind in ["full", "quick"] {
+        let r = resolver.client.call("scans.start", start(kind)).await;
+        assert_eq!(field_reason(&r), ("models".into(), "no_connector".into()));
+    }
+    // A connector with the critic only: quick names the missing group.
+    configure_groups(&mut admin.client, &["critic"]).await;
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    let k = by_kind(&r.json(), "quick");
+    assert_eq!(
+        (&k["reason"], &k["group"]),
+        (&json!("no_usable_models"), &json!("reporter"))
+    );
+
+    // The tools-only scan starts without any usable model.
+    admin
+        .client
+        .call(
+            "scan_settings.put",
+            json!({"manual_scans_per_day": 1, "tools_only_scans_per_day": 2}),
+        )
+        .await
+        .expect(200);
+    let r = resolver
+        .client
+        .call("scans.start", start("tools_only"))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["kind"], "tools_only");
+    let ceiling: i64 =
+        sqlx::query_scalar("SELECT cost_ceiling_micros FROM scans WHERE kind = 'tools_only'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(ceiling, 0, "a tools-only scan has no model budget");
+    // One active scan of any of the three types.
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    assert_eq!(by_kind(&r.json(), "tools_only")["reason"], "scan_active");
+    resolver
+        .client
+        .call("scans.start", start("tools_only"))
+        .await
+        .expect_code(409, "conflict");
+    configure_models(&mut admin.client).await;
+    resolver
+        .client
+        .call("scans.start", start("quick"))
+        .await
+        .expect_code(409, "conflict");
+    finish_scans(&app, project).await;
+
+    // D10: tools-only scans have their own cap and do not use the manual one.
+    resolver
+        .client
+        .call("scans.start", start("tools_only"))
+        .await
+        .expect(200);
+    finish_scans(&app, project).await;
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    let v = r.json();
+    let t = by_kind(&v, "tools_only");
+    assert_eq!(
+        (
+            &t["available"],
+            &t["reason"],
+            &t["used_today"],
+            &t["daily_cap"]
+        ),
+        (&json!(false), &json!("cap_reached"), &json!(2), &json!(2))
+    );
+    assert!(t["retry_after_seconds"].as_u64().unwrap() > 0);
+    assert_eq!(by_kind(&v, "full")["available"], true, "{v}");
+    assert_eq!(by_kind(&v, "full")["used_today"], 0);
+    resolver
+        .client
+        .call("scans.start", start("tools_only"))
+        .await
+        .expect_code(429, "too_many_requests");
+    resolver
+        .client
+        .call("scans.start", start("full"))
+        .await
+        .expect(200);
+    finish_scans(&app, project).await;
+    // Admins are never capped and see no cap.
+    let r = admin.client.call("scans.availability", q.clone()).await;
+    let t = by_kind(&r.json(), "tools_only");
+    assert_eq!(
+        (&t["available"], &t["daily_cap"]),
+        (&json!(true), &Value::Null)
+    );
+
+    // The per-project override of the cap is validated and wins.
+    let r = admin
+        .client
+        .call(
+            "projects.scan_config.put",
+            json!({"project_id": project, "patch": {"tools_only_scans_per_day": 1001}}),
+        )
+        .await;
+    r.expect_code(400, "validation_failed");
+    let r = admin
+        .client
+        .call(
+            "projects.scan_config.put",
+            json!({"project_id": project, "patch": {"tools_only_scans_per_day": 5}}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["effective"]["tools_only_scans_per_day"], 5);
+    let r = resolver.client.call("scans.availability", q.clone()).await;
+    assert_eq!(by_kind(&r.json(), "tools_only")["available"], true);
+
+    // Schedules accept the type.
+    let r = admin
+        .client
+        .call(
+            "projects.schedules.put",
+            json!({"project_id": project, "cron": "0 3 * * *", "enabled": true, "kind": "tools_only"}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["kind"], "tools_only");
+    app.finish().await;
+}
+
+/// ADR 0043: unverified findings stay out of the main counts and list (except leaked secrets and
+/// vulnerable dependencies, marked as not verified by a model), have their own filter and
+/// counter, and have no rule severity to override.
+#[tokio::test]
+async fn unverified_findings_are_counted_apart() {
+    let Some(app) = TestApp::with(opts()).await else {
+        return;
+    };
+    let mut admin = setup_admin(&app).await;
+    let reader_id = create_user(&mut admin.client, "reader", "user").await;
+    let resolver_id = create_user(&mut admin.client, "resolver", "user").await;
+    let outsider_id = create_user(&mut admin.client, "outsider", "user").await;
+    let project = create_project(&mut admin.client, "Counts").await;
+    set_member(&mut admin.client, project, reader_id, "reader").await;
+    set_member(&mut admin.client, project, resolver_id, "resolver").await;
+    let mut reader = login_user_full(&app, "reader", reader_id).await;
+    let mut resolver = login_user_full(&app, "resolver", resolver_id).await;
+    let mut outsider = login_user_full(&app, "outsider", outsider_id).await;
+    // A verified finding (exploitable, high) and three unverified ones.
+    let verified = insert_finding(&app, project, 1).await;
+    let mut unverified = Vec::new();
+    for (n, class, sev) in [
+        (2, "sql_injection", "medium"),
+        (3, "hardcoded_secret", "high"),
+        (4, "vulnerable_dependency", "critical"),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "UPDATE findings SET outcome = 'unverified', level = 'code_only', \
+               severity_source = 'tool', severity = $2, computed_severity = $2, cwe_class = $3, \
+               severity_estimate = '{\"tool\": \"semgrep\", \"rule_id\": \"r\", \"label\": \"WARNING\"}' \
+             WHERE id = $1 RETURNING id",
+        )
+        .bind(insert_finding(&app, project, n).await)
+        .bind(sev)
+        .bind(class)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        unverified.push(id);
+    }
+
+    outsider
+        .client
+        .call("findings.counts", json!({"project_id": project}))
+        .await
+        .expect_code(404, "not_found");
+    let r = reader
+        .client
+        .call("findings.counts", json!({"project_id": project}))
+        .await;
+    r.expect(200);
+    let c = r.json();
+    assert_eq!(c["open"]["total"], 3, "{c}");
+    assert_eq!(
+        (
+            &c["open"]["high"],
+            &c["open"]["critical"],
+            &c["open"]["medium"]
+        ),
+        (&json!(2), &json!(1), &json!(0))
+    );
+    assert_eq!(c["not_model_verified"], 2);
+    assert_eq!(c["unverified"]["total"], 3);
+    assert_eq!(c["unverified"]["medium"], 1);
+
+    let list = |scope: Option<&str>| {
+        let mut p = json!({"project_id": project});
+        if let Some(s) = scope {
+            p["scope"] = json!(s);
+        }
+        p
+    };
+    let r = reader.client.call("findings.list", list(None)).await;
+    r.expect(200);
+    assert_eq!(
+        r.json()["total"],
+        3,
+        "the unverified injection is not listed"
+    );
+    let items = r.json()["items"].as_array().unwrap().clone();
+    assert!(items.iter().all(|i| i["counted"] == true));
+    let secret = items.iter().find(|i| i["number"] == 3).unwrap();
+    assert_eq!(
+        (&secret["outcome"], &secret["severity_source"]),
+        (&json!("unverified"), &json!("tool"))
+    );
+    let r = reader
+        .client
+        .call("findings.list", list(Some("unverified")))
+        .await;
+    assert_eq!(r.json()["total"], 3);
+    let r = reader.client.call("findings.list", list(Some("all"))).await;
+    assert_eq!(r.json()["total"], 4);
+    let r = reader
+        .client
+        .call("findings.get", json!({"id": unverified[0]}))
+        .await;
+    r.expect(200);
+    let f = r.json();
+    assert_eq!(
+        (
+            &f["counted"],
+            &f["severity_source"],
+            &f["severity_estimate"]["tool"]
+        ),
+        (&json!(false), &json!("tool"), &json!("semgrep"))
+    );
+    let r = reader
+        .client
+        .call("findings.get", json!({"id": verified}))
+        .await;
+    assert_eq!(r.json()["severity_source"], "rule");
+    assert!(r.json().get("severity_estimate").is_none_or(Value::is_null));
+
+    // No rule severity to override on an unverified finding.
+    resolver
+        .client
+        .call(
+            "findings.severity.propose",
+            json!({"id": unverified[0], "severity": "low", "reason": "test only"}),
+        )
+        .await
+        .expect_code(409, "conflict");
     app.finish().await;
 }

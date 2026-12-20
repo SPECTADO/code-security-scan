@@ -136,6 +136,7 @@ fn hit_of(i: &Value, opts: &ParseOptions) -> Option<AnalyserHit> {
         start_line: start,
         end_line: end,
         tool_severity: severity,
+        cvss_score: None,
         message,
         cwe,
         package: None,

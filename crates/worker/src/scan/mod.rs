@@ -32,6 +32,7 @@ pub mod source;
 pub mod state;
 pub mod tarball;
 pub mod task;
+pub mod tools_only;
 pub mod verdicts;
 
 use std::sync::Arc;

@@ -106,8 +106,10 @@ struct Planned {
 }
 
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
-    if scan.kind == app_core::domain::ScanKind::Quick {
-        return super::quick::plan(env, scan).await;
+    match scan.kind {
+        app_core::domain::ScanKind::Quick => return super::quick::plan(env, scan).await,
+        app_core::domain::ScanKind::ToolsOnly => return super::tools_only::plan(env, scan).await,
+        _ => {}
     }
     let cfg = scan.config();
     let snapshot = scan
@@ -761,6 +763,12 @@ pub(super) async fn rescan_existing(
         )
         .await?
         .is_some();
+        // ADR 0043: an open unverified finding has no verdict of its own; it is always
+        // re-examined (the task applies a cached verdict for its identity without a model
+        // call), never "reused" into a verified one.
+        let open_unverified = f.outcome == FindingOutcome::Unverified
+            && matches!(f.state, FindingState::New | FindingState::Confirmed);
+        let cache_hit = cache_hit && !open_unverified;
         match verdict::rescan(f.state, false, changed, cache_hit) {
             RescanAction::ReuseVerdict => {
                 let mut conn = env.pool.acquire().await?;

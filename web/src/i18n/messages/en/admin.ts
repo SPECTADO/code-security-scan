@@ -327,6 +327,7 @@ export const admin = {
   "admin.audit.action.finding.created": "Finding created",
   "admin.audit.action.finding.fixed": "Finding fixed",
   "admin.audit.action.finding.regression": "Finding reappeared",
+  "admin.audit.action.finding.dismissed": "Unverified finding dismissed by the Critic",
   "admin.audit.action.threat_model.propose": "Threat model change proposed",
   "admin.audit.action.threat_model.approve": "Threat model approved",
   "admin.audit.action.threat_model.reject": "Threat model proposal rejected",

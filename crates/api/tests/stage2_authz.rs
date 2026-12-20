@@ -350,7 +350,7 @@ async fn every_stage2_method_enforces_its_access_rule() {
     let stage2: Vec<_> = api::ws::methods::all().filter(|m| m.stage == 2).collect();
     assert_eq!(
         stage2.len(),
-        57,
+        59,
         "stage-2 method count changed: update this test and the design"
     );
 

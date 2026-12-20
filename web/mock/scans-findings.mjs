@@ -28,6 +28,8 @@ const STEPPER = [
 const USD = 1_000_000;
 const SEV = ["info", "low", "medium", "high", "critical"];
 
+const SKIPPED_IN_TOOLS_ONLY = ["prepare", "mapping", "hunt", "isotest", "report"];
+
 export function createScanMock(ctx) {
   const {
     err,
@@ -42,6 +44,7 @@ export function createScanMock(ctx) {
     randomUUID,
     now,
     ago,
+    modelState,
   } = ctx;
 
   const scans = []; // all projects, newest first by created_at
@@ -250,6 +253,9 @@ test("quote in customer breaks out of the string", async () => {
       severity: "high",
       computed_severity: "high",
       severity_rule_version: 1,
+      severity_source: "rule",
+      severity_estimate: null,
+      counted: true,
       active_override: null,
       pending_override: null,
       facts: facts(),
@@ -432,6 +438,47 @@ test("quote in customer breaks out of the string", async () => {
       finished_at: ago(11.98),
     });
 
+    const toolsOnlyPhases = () =>
+      phaseList("cleanup", "all", 12).map((x) =>
+        SKIPPED_IN_TOOLS_ONLY.includes(x.phase)
+          ? { ...x, status: "skipped", detail: { reason: "tools_only" } }
+          : x,
+      );
+    const toolsOnlySummary = (o = {}) => ({
+      new: 2,
+      fixed: 0,
+      regressions: 0,
+      protected: 0,
+      needs_review: 0,
+      open: 11,
+      by_severity: { critical: 1, high: 2, medium: 4, low: 3, info: 1 },
+      unverified_new: 5,
+      unverified_open: 9,
+      unverified_dismissed: 1,
+      tools_only: {
+        tools: {
+          semgrep: "done",
+          gitleaks: "done",
+          trivy: "done",
+          gosec: "failed",
+          osv_scanner: "done",
+        },
+        hits: 31,
+        unverified_created: 3,
+        counted_created: 2,
+        seen_existing: 21,
+        fixed_not_reopened: 1,
+        reused_verdicts: 2,
+        known_rejected: 4,
+        hits_without_class: 0,
+        over_cap: 0,
+        not_looked_for: ["authz", "business_logic"],
+        statement:
+          "Tools-only scan: the static analysers' reports were stored as unverified findings without any model verification.",
+      },
+      ...o,
+    });
+
     // project 1: a finished quick scan and a partial one whose model connector was unreachable
     const quickPhases = (partial) =>
       phaseList("cleanup", "all", 30).map((x) =>
@@ -504,6 +551,19 @@ test("quote in customer breaks out of the string", async () => {
       }),
       delta: { new: 0, fixed: 0, regressions: 0, open: 7 },
       finished_at: ago(2.98),
+    });
+    // project 1: a tools-only scan (ADR 0042): no model was called, nothing was verified
+    mkScan(p0, {
+      kind: "tools_only",
+      created_at: ago(0.5),
+      status: "completed",
+      budget: budget(0, 0, 0),
+      requested_by: ref(alice?.id),
+      phases: toolsOnlyPhases(),
+      estimate: null,
+      summary: toolsOnlySummary(),
+      delta: { new: 5, fixed: 0, regressions: 0, open: 11 },
+      finished_at: ago(0.49),
     });
     p0.firstScan = sDone.id;
     p0.lastScan = sPartial.id;
@@ -726,6 +786,7 @@ test("quote in customer breaks out of the string", async () => {
       severity: "low",
       computed_severity: "low",
       state: "false_positive",
+      state_changed_by: ref(alice?.id),
       false_positive_reason: "The route is compiled out of production builds (see build tags).",
       file_path: "src/debug.ts",
       start_line: 1,
@@ -792,6 +853,122 @@ test("quote in customer breaks out of the string", async () => {
       start_line: 3,
       end_line: 30,
       level: "code_only",
+    });
+    // unverified findings (ADR 0043): reported by the analysers, no model has seen them
+    const unverified = (o) =>
+      mkFinding(p0, {
+        outcome: "unverified",
+        level: "code_only",
+        severity_source: "tool",
+        counted: false,
+        facts: null,
+        cvss_vector: null,
+        cvss_score: null,
+        ...o,
+      });
+    unverified({
+      title: "Use of eval with a non-literal argument",
+      agent_class: "injection",
+      cwe: "CWE-95",
+      cwe_class: "code_injection",
+      severity: "high",
+      computed_severity: "high",
+      file_path: "src/reports/builder.ts",
+      start_line: 41,
+      end_line: 41,
+      severity_estimate: {
+        tool: "semgrep",
+        rule_id: "javascript.lang.security.audit.eval-detected",
+        label: "ERROR",
+        cvss_score: null,
+      },
+    });
+    unverified({
+      title: "Weak random number generator used for a token",
+      agent_class: "secrets_crypto",
+      cwe: "CWE-338",
+      cwe_class: "weak_randomness",
+      severity: "medium",
+      computed_severity: "medium",
+      file_path: "internal/session/token.go",
+      start_line: 18,
+      end_line: 18,
+      severity_estimate: { tool: "gosec", rule_id: "G404", label: "MEDIUM", cvss_score: null },
+    });
+    unverified({
+      title: "Cookie set without the HttpOnly flag",
+      agent_class: "configuration",
+      cwe: "CWE-1004",
+      cwe_class: "insecure_cookie",
+      severity: "low",
+      computed_severity: "low",
+      file_path: "src/auth/session.ts",
+      start_line: 12,
+      end_line: 14,
+      severity_estimate: {
+        tool: "semgrep",
+        rule_id: "javascript.express.security.audit.express-cookie-settings",
+        label: "WARNING",
+        cvss_score: null,
+      },
+    });
+    // secrets and vulnerable dependencies always count, and say they are not model-verified
+    unverified({
+      title: "Hard-coded cloud access key",
+      agent_class: "secrets_crypto",
+      cwe: "CWE-798",
+      cwe_class: "hardcoded_secret",
+      severity: "high",
+      computed_severity: "high",
+      counted: true,
+      file_path: "deploy/ci.env.example",
+      start_line: 3,
+      end_line: 3,
+      severity_estimate: {
+        tool: "gitleaks",
+        rule_id: "aws-access-token",
+        label: null,
+        cvss_score: null,
+      },
+    });
+    unverified({
+      title: "Vulnerable dependency: minimist 1.2.5 (prototype pollution)",
+      agent_class: "dependencies",
+      cwe: "CWE-1321",
+      cwe_class: "vulnerable_dependency",
+      severity: "critical",
+      computed_severity: "critical",
+      counted: true,
+      file_path: "package-lock.json",
+      start_line: null,
+      end_line: null,
+      severity_estimate: {
+        tool: "trivy",
+        rule_id: "CVE-2021-44906",
+        label: "CRITICAL",
+        cvss_score: 9.8,
+      },
+    });
+    unverified({
+      title: "Possible SQL injection in report builder",
+      agent_class: "injection",
+      cwe: "CWE-89",
+      cwe_class: "sql_injection",
+      severity: "medium",
+      computed_severity: "medium",
+      state: "false_positive",
+      state_changed_by: null,
+      false_positive_reason:
+        "The Critic traced the query: the value is an integer constant, not user input.",
+      file_path: "src/reports/query.ts",
+      start_line: 9,
+      end_line: 9,
+      severity_estimate: {
+        tool: "semgrep",
+        rule_id: "javascript.lang.security.audit.sqli.node-postgres-sqli",
+        label: "ERROR",
+        cvss_score: null,
+      },
     });
     const f1 = findings.find((f) => f.number === 1);
     tests.set(f1.id, {
@@ -1066,6 +1243,8 @@ test("quote in customer breaks out of the string", async () => {
     level: f.level,
     severity: f.severity,
     computed_severity: f.computed_severity,
+    severity_source: f.severity_source,
+    counted: f.counted,
     override_active: !!f.active_override,
     assignee: f.assignee,
     changed_since_decision: f.changed_since_decision,
@@ -1109,6 +1288,8 @@ test("quote in customer breaks out of the string", async () => {
   const SKIPPED_IN_QUICK = ["prepare", "mapping", "isotest"];
   function simulate(s, project) {
     const quick = s.kind === "quick";
+    const toolsOnly = s.kind === "tools_only";
+    const skipped = toolsOnly ? SKIPPED_IN_TOOLS_ONLY : quick ? SKIPPED_IN_QUICK : [];
     let step = 0;
     s.timer = setInterval(() => {
       step += 1;
@@ -1124,21 +1305,25 @@ test("quote in customer breaks out of the string", async () => {
         s.finished_at = now();
         s.phases = s.phases.map((x) => ({
           ...x,
-          status: quick && SKIPPED_IN_QUICK.includes(x.phase) ? "skipped" : "done",
+          status: skipped.includes(x.phase) ? "skipped" : "done",
           finished_at: now(),
           detail: null,
         }));
-        s.budget = budget(quick ? 0.7 : 4.8);
-        s.summary = quick
+        s.budget = toolsOnly ? budget(0, 0, 0) : budget(quick ? 0.7 : 4.8);
+        if (toolsOnly) newUnverified(project, s);
+        s.summary = toolsOnly
           ? {
-              new: 1,
+              new: 0,
               fixed: 0,
               regressions: 0,
               protected: 0,
               needs_review: 0,
               open: 8,
-              by_severity: { high: 1 },
-              quick: {
+              by_severity: { high: 1, medium: 3, low: 3, info: 1 },
+              unverified_new: 1,
+              unverified_open: 10,
+              unverified_dismissed: 0,
+              tools_only: {
                 tools: {
                   semgrep: "done",
                   gitleaks: "done",
@@ -1146,26 +1331,57 @@ test("quote in customer breaks out of the string", async () => {
                   gosec: "skipped",
                   osv_scanner: "done",
                 },
-                hits: 6,
-                candidates: 4,
-                merged_hits: 2,
+                hits: 12,
+                unverified_created: 1,
+                counted_created: 0,
+                seen_existing: 11,
+                fixed_not_reopened: 0,
+                reused_verdicts: 0,
+                known_rejected: 0,
                 hits_without_class: 0,
                 over_cap: 0,
                 not_looked_for: ["authz", "business_logic"],
                 statement:
-                  "Only what the static analysers reported was verified; authorisation and business-logic flaws were not looked for.",
+                  "Tools-only scan: the static analysers' reports were stored as unverified findings without any model verification.",
               },
             }
-          : {
-              new: 1,
-              fixed: 0,
-              regressions: 0,
-              protected: 0,
-              needs_review: 0,
-              open: 8,
-              by_severity: { critical: 1, high: 3, medium: 3, low: 1 },
-            };
-        s.delta = { new: 1, fixed: 0, regressions: 0, open: 8 };
+          : quick
+            ? {
+                new: 1,
+                fixed: 0,
+                regressions: 0,
+                protected: 0,
+                needs_review: 0,
+                open: 8,
+                by_severity: { high: 1 },
+                quick: {
+                  tools: {
+                    semgrep: "done",
+                    gitleaks: "done",
+                    trivy: "done",
+                    gosec: "skipped",
+                    osv_scanner: "done",
+                  },
+                  hits: 6,
+                  candidates: 4,
+                  merged_hits: 2,
+                  hits_without_class: 0,
+                  over_cap: 0,
+                  not_looked_for: ["authz", "business_logic"],
+                  statement:
+                    "Only what the static analysers reported was verified; authorisation and business-logic flaws were not looked for.",
+                },
+              }
+            : {
+                new: 1,
+                fixed: 0,
+                regressions: 0,
+                protected: 0,
+                needs_review: 0,
+                open: 8,
+                by_severity: { critical: 1, high: 3, medium: 3, low: 1 },
+              };
+        s.delta = { new: toolsOnly ? 0 : 1, fixed: 0, regressions: 0, open: 8 };
         publishProject("scan.finished", project, {
           project_id: project.id,
           scan_id: s.id,
@@ -1178,7 +1394,7 @@ test("quote in customer breaks out of the string", async () => {
       s.phases = STEPPER.map((x, i) => ({
         phase: x,
         status:
-          quick && SKIPPED_IN_QUICK.includes(x) && i < step
+          skipped.includes(x) && i < step
             ? "skipped"
             : i < step - 1
               ? "done"
@@ -1204,6 +1420,85 @@ test("quote in customer breaks out of the string", async () => {
         total: STEPPER.length,
       });
     }, 600);
+  }
+
+  /** A tools-only scan stores one new unverified finding (the mock's stand-in for its hits). */
+  function newUnverified(project, s) {
+    const f = mkFinding(project, {
+      title: "Insecure deserialisation of a session blob",
+      agent_class: "injection",
+      cwe: "CWE-502",
+      cwe_class: "insecure_deserialisation",
+      severity: "medium",
+      computed_severity: "medium",
+      outcome: "unverified",
+      level: "code_only",
+      severity_source: "tool",
+      counted: false,
+      file_path: "src/session/store.ts",
+      start_line: 27,
+      end_line: 27,
+      first_seen_scan_id: s.id,
+      last_seen_scan_id: s.id,
+      severity_estimate: {
+        tool: "semgrep",
+        rule_id: "javascript.lang.security.audit.unsafe-deserialization",
+        label: "WARNING",
+        cvss_score: null,
+      },
+    });
+    publishProject("finding.created", project, { project_id: project.id, finding_id: f.id });
+  }
+
+  // --- availability (ADR 0043) -------------------------------------------------------------------
+
+  const GROUPS_NEEDED = {
+    full: ["mapping", "planner", "hunters", "critic", "reporter"],
+    quick: ["critic", "reporter"],
+    tools_only: [],
+  };
+  const secondsToUtcMidnight = () => {
+    const d = new Date();
+    const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+    return Math.max(1, Math.round((next - d.getTime()) / 1000));
+  };
+
+  /** Mirrors the backend order: not_allowed, project_not_ready, cap_reached, models, scan_active. */
+  function availabilityOf(u, project, kind) {
+    const admin = u.role === "admin";
+    const groups = GROUPS_NEEDED[kind];
+    const poolKinds = kind === "tools_only" ? ["tools_only"] : ["full", "quick"];
+    const used = scans.filter(
+      (x) =>
+        x.project_id === project.id &&
+        x.trigger === "manual" &&
+        poolKinds.includes(x.kind) &&
+        Date.now() - Date.parse(x.created_at) < 86400000,
+    ).length;
+    const cap = admin ? null : kind === "tools_only" ? 24 : 4;
+    const out = {
+      kind,
+      available: true,
+      reason: null,
+      group: null,
+      retry_after_seconds: null,
+      used_today: used,
+      daily_cap: cap,
+      needs_model: groups.length > 0,
+    };
+    const no = (reason, extra = {}) => ({ ...out, available: false, reason, ...extra });
+    if (access(u, project) === "reader") return no("not_allowed");
+    if (!projectView(u, project).scan_ready) return no("project_not_ready");
+    if (cap !== null && used >= cap)
+      return no("cap_reached", { retry_after_seconds: secondsToUtcMidnight() });
+    if (groups.length > 0) {
+      const state = modelState(project.id, groups);
+      if (!state.hasConnector) return no("no_connector");
+      if (state.missing) return no("no_usable_models", { group: state.missing });
+    }
+    if (scans.some((x) => x.project_id === project.id && ["queued", "running"].includes(x.status)))
+      return no("scan_active");
+    return out;
   }
 
   // --- coverage -----------------------------------------------------------------------------------
@@ -1302,28 +1597,32 @@ test("quote in customer breaks out of the string", async () => {
       };
     },
     "scans.get": ({ u, p }) => scanView(scanFor(u, p.id)),
+    "scans.availability": ({ u, p }) => {
+      const project = projectFor(u, p.project_id);
+      return {
+        project_id: project.id,
+        kinds: ["full", "quick", "tools_only"].map((k) => availabilityOf(u, project, k)),
+      };
+    },
     "scans.start": ({ u, p }) => {
       const project = projectFor(u, p.project_id);
       requireResolver(u, project);
       const kind = p.kind ?? "full";
-      if (kind !== "full" && kind !== "quick")
+      if (!["full", "quick", "tools_only"].includes(kind))
         throw err(400, "validation_failed", { fields: [{ field: "kind", reason: "not_allowed" }] });
-      if (
-        scans.some((s) => s.project_id === project.id && ["queued", "running"].includes(s.status))
-      )
-        throw err(409, "conflict");
-      if (!projectView(u, project).scan_ready)
-        throw err(400, "validation_failed", {
-          fields: [{ field: "credential_required", reason: "required" }],
-        });
-      const recent = scans.filter(
-        (s) =>
-          s.project_id === project.id &&
-          s.trigger === "manual" &&
-          Date.now() - Date.parse(s.created_at) < 86400000,
-      ).length;
-      if (u.role !== "admin" && recent >= 4)
-        throw err(429, "too_many_requests", { retry_after_seconds: 3600 });
+      const a = availabilityOf(u, project, kind);
+      if (!a.available) {
+        if (a.reason === "project_not_ready")
+          throw err(400, "validation_failed", {
+            fields: [{ field: "credential_required", reason: "required" }],
+          });
+        if (a.reason === "cap_reached")
+          throw err(429, "too_many_requests", { retry_after_seconds: a.retry_after_seconds });
+        if (a.reason === "no_connector" || a.reason === "no_usable_models")
+          throw err(400, "validation_failed", { fields: [{ field: "models", reason: a.reason }] });
+        if (a.reason === "scan_active") throw err(409, "conflict");
+        throw err(403, "forbidden");
+      }
       const s = mkScan(project, {
         kind,
         created_at: now(),
@@ -1332,7 +1631,7 @@ test("quote in customer breaks out of the string", async () => {
         phase: "queued",
         phases: [],
         finished_at: null,
-        budget: budget(0, 0),
+        budget: kind === "tools_only" ? budget(0, 0, 0) : budget(0, 0),
         requested_by: ref(u.id),
         summary: null,
         delta: null,
@@ -1454,6 +1753,10 @@ test("quote in customer breaks out of the string", async () => {
     "findings.list": ({ u, p }) => {
       projectFor(u, p.project_id);
       let items = findings.filter((f) => f.project_id === p.project_id);
+      // ADR 0043: counted findings by default; unverified ones have their own scope.
+      const scope = p.scope ?? "counted";
+      if (scope === "counted") items = items.filter((f) => f.counted);
+      else if (scope === "unverified") items = items.filter((f) => f.outcome === "unverified");
       const inList = (key, val) => (items = items.filter((f) => val.includes(f[key])));
       if (p.states?.length) inList("state", p.states);
       if (p.outcomes?.length) inList("outcome", p.outcomes);
@@ -1485,6 +1788,33 @@ test("quote in customer breaks out of the string", async () => {
         return SEV.indexOf(b.severity) - SEV.indexOf(a.severity) || a.number - b.number;
       });
       return page(items.map(listFinding), p);
+    },
+    "findings.counts": ({ u, p }) => {
+      projectFor(u, p.project_id);
+      const zero = () => ({ critical: 0, high: 0, medium: 0, low: 0, info: 0, total: 0 });
+      const out = {
+        project_id: p.project_id,
+        open: zero(),
+        protected: 0,
+        needs_review: 0,
+        not_model_verified: 0,
+        unverified: zero(),
+      };
+      const add = (c, sev) => {
+        c[sev] += 1;
+        c.total += 1;
+      };
+      for (const f of findings) {
+        if (f.project_id !== p.project_id || !["new", "confirmed"].includes(f.state)) continue;
+        const unverified = f.outcome === "unverified";
+        if (unverified) add(out.unverified, f.severity);
+        if (!f.counted) continue;
+        if (f.outcome === "protected") out.protected += 1;
+        else add(out.open, f.severity);
+        if (f.outcome === "needs_review") out.needs_review += 1;
+        if (unverified) out.not_model_verified += 1;
+      }
+      return out;
     },
     "findings.get": ({ u, p }) => {
       const [f] = findFinding(u, p);
@@ -1591,6 +1921,7 @@ test("quote in customer breaks out of the string", async () => {
         if (!String(p.note ?? "").trim())
           throw err(400, "validation_failed", { fields: [{ field: "note", reason: "required" }] });
         f.state = "false_positive";
+        f.state_changed_by = ref(u.id);
         f.false_positive_reason = String(p.note).trim();
         ev(f, "state_changed", u, { from: "new", to: "false_positive", reason: p.note });
       }
@@ -1639,7 +1970,7 @@ test("quote in customer breaks out of the string", async () => {
         throw err(400, "validation_failed", {
           fields: [{ field: "reason", reason: reason ? "too_short" : "required" }],
         });
-      if (f.pending_override) throw err(409, "conflict");
+      if (f.pending_override || f.outcome === "unverified") throw err(409, "conflict");
       const o = {
         id: randomUUID(),
         finding_id: f.id,

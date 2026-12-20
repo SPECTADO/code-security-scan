@@ -6,7 +6,7 @@
 //! The rules come from `crate::findings`; the repository applies them again where a wrong call
 //! would store an illegal state (lifecycle transitions, effective severity, override expiry).
 
-use api_types::findings::FindingSort;
+use api_types::findings::{FindingScope, FindingSort, SeverityCounts};
 use serde_json::{Value, json};
 use sqlx::{Connection, FromRow, PgConnection, PgPool, QueryBuilder};
 use time::{Date, OffsetDateTime};
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::domain::{
     AgentClass, CandidateStatus, ControlKind, ControlStatus, EventActorKind, EvidenceRole,
     FindingEventKind, FindingOutcome, FindingState, NeedsReviewReason, OverrideStatus, Severity,
-    TestFramework, TestRunPurpose, TestRunResult, VerificationLevel,
+    SeveritySource, TestFramework, TestRunPurpose, TestRunResult, VerificationLevel,
 };
 use crate::error::{self, AppError, AppResult};
 use crate::findings::{FindingsError, lifecycle, overrides, severity, verdict};
@@ -103,6 +103,12 @@ pub struct FindingRow {
     /// it. A quick scan re-examines only findings that name a rule of a tool that completed in
     /// that scan (ADR 0040, D6).
     pub analyser_rules: Vec<String>,
+    /// `tool` while `severity` is an analyser's estimate (unverified findings, ADR 0043).
+    pub severity_source: SeveritySource,
+    /// Basis of the tool estimate (`api_types::findings::SeverityEstimate` as JSON).
+    pub severity_estimate: Option<Value>,
+    /// Counts among the regular findings (generated column, ADR 0043).
+    pub counted: bool,
 }
 
 /// What the Critic's verdict sets on a new or re-examined finding (computed by
@@ -127,6 +133,11 @@ pub struct VerdictUpdate {
     pub code_context_fingerprint: String,
     pub context_unit_refs: Vec<String>,
     pub scan_id: Uuid,
+    /// `rule` for every Critic verdict; `tool` only for an unverified finding a tools-only scan
+    /// creates (ADR 0043). [`apply_verdict`] always stores `rule`.
+    pub severity_source: SeveritySource,
+    /// The tool estimate's basis (unverified findings); `None` keeps a stored one.
+    pub severity_estimate: Option<Value>,
 }
 
 /// A new finding (state `new`; `number` is assigned by [`insert`]).
@@ -145,6 +156,9 @@ pub struct NewFinding {
     pub end_line: Option<i32>,
     pub entry_points: Vec<String>,
     pub title: String,
+    /// Set only for an unverified finding (the tool's rule text, masked and capped by the
+    /// caller); the Reporter writes it otherwise.
+    pub description: Option<String>,
     pub verdict: VerdictUpdate,
 }
 
@@ -163,6 +177,8 @@ pub struct FindingFilter {
     pub review_due: Option<bool>,
     pub path_prefix: Option<String>,
     pub text: Option<String>,
+    /// Default [`FindingScope::Counted`] (ADR 0043).
+    pub scope: Option<FindingScope>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -277,7 +293,7 @@ macro_rules! finding_cols {
          description, impact, fix_proposal, report_language, accepted_risk_reason, review_date, \
          false_positive_reason, assignee_id, first_seen_scan_id, last_seen_scan_id, \
          last_verified_scan_id, changed_since_decision, state_changed_by, state_changed_at, \
-         created_at, updated_at, analyser_rules"
+         created_at, updated_at, analyser_rules, severity_source, severity_estimate, counted"
     };
 }
 
@@ -357,6 +373,9 @@ struct FindingDb {
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
     analyser_rules: Vec<String>,
+    severity_source: String,
+    severity_estimate: Option<Value>,
+    counted: bool,
 }
 
 impl FindingDb {
@@ -413,6 +432,13 @@ impl FindingDb {
             created_at: self.created_at,
             updated_at: self.updated_at,
             analyser_rules: self.analyser_rules,
+            severity_source: parse(
+                &self.severity_source,
+                SeveritySource::parse,
+                "severity source",
+            )?,
+            severity_estimate: self.severity_estimate,
+            counted: self.counted,
         })
     }
 }
@@ -529,6 +555,15 @@ fn check_severity(update: &VerdictUpdate) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether a verdict with `outcome` counts as a model's verification (`last_verified_scan_id`):
+/// not for an undecided Critic and not for an analyser-only finding.
+fn model_verified(outcome: FindingOutcome) -> bool {
+    !matches!(
+        outcome,
+        FindingOutcome::NeedsReview | FindingOutcome::Unverified
+    )
 }
 
 fn sorted_unique(v: &[String]) -> Vec<String> {
@@ -787,6 +822,16 @@ pub async fn closed_findings(pool: &PgPool, project_id: Uuid) -> AppResult<Vec<F
 
 fn push_filter(qb: &mut QueryBuilder<sqlx::Postgres>, f: &FindingFilter) {
     qb.push(" WHERE project_id = ").push_bind(f.project_id);
+    // ADR 0043: the regular findings by default; unverified ones have their own scope.
+    match f.scope.unwrap_or(FindingScope::Counted) {
+        FindingScope::Counted => {
+            qb.push(" AND counted");
+        }
+        FindingScope::Unverified => {
+            qb.push(" AND outcome = 'unverified'");
+        }
+        FindingScope::All => {}
+    }
     fn any(qb: &mut QueryBuilder<sqlx::Postgres>, col: &str, values: Vec<&'static str>) {
         if !values.is_empty() {
             qb.push(format_args!(" AND {col} = ANY("))
@@ -908,16 +953,16 @@ pub async fn insert(conn: &mut PgConnection, new: &NewFinding) -> AppResult<Find
         .bind(new.project_id)
         .fetch_one(&mut *tx)
         .await?;
-        let verified = (v.outcome != FindingOutcome::NeedsReview).then_some(v.scan_id);
+        let verified = model_verified(v.outcome).then_some(v.scan_id);
         let row = sqlx::query_as::<_, FindingDb>(concat!(
             "INSERT INTO findings (project_id, number, fingerprint, agent_class, cwe, cwe_class, \
            file_path, submodule_path, symbol, start_line, end_line, entry_points, \
            context_unit_refs, outcome, needs_review_reason, needs_review_note, level, severity, \
            computed_severity, severity_rule_version, facts, cvss_vector, cvss_score, \
            exploit_path, code_context_fingerprint, title, first_seen_scan_id, last_seen_scan_id, \
-           last_verified_scan_id) \
+           last_verified_scan_id, severity_source, severity_estimate, description) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-           $19, $20, $21, $22, $23, $24, $25, $26, $27, $27, $28) RETURNING ",
+           $19, $20, $21, $22, $23, $24, $25, $26, $27, $27, $28, $29, $30, $31) RETURNING ",
             finding_cols!()
         ))
         .bind(new.project_id)
@@ -948,6 +993,9 @@ pub async fn insert(conn: &mut PgConnection, new: &NewFinding) -> AppResult<Find
         .bind(&new.title)
         .bind(v.scan_id)
         .bind(verified)
+        .bind(v.severity_source.as_str())
+        .bind(&v.severity_estimate)
+        .bind(&new.description)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -970,6 +1018,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewFinding) -> AppResult<Find
                 "level": row.level,
                 "severity": row.severity,
                 "needs_review_reason": row.needs_review_reason,
+                "severity_source": row.severity_source,
             }),
         )
         .await?;
@@ -1065,6 +1114,15 @@ pub async fn apply_verdict(
     update: &VerdictUpdate,
 ) -> AppResult<FindingRow> {
     check_severity(update)?;
+    // A verdict never makes a finding unverified (ADR 0043): only a tools-only scan creates
+    // unverified findings, and it never updates an existing one.
+    if update.outcome == FindingOutcome::Unverified
+        || update.severity_source != SeveritySource::Rule
+    {
+        return Err(AppError::Internal(
+            "a verdict cannot set the outcome unverified or a tool estimate".into(),
+        ));
+    }
     in_tx(conn, async |tx| {
     let before = lock(tx, id).await?;
     let level = verdict::merged_level(before.level, update.level, update.outcome);
@@ -1118,7 +1176,7 @@ pub async fn apply_verdict(
             before.state,
             FindingState::FalsePositive | FindingState::AcceptedRisk
         ) && before.code_context_fingerprint != update.code_context_fingerprint);
-    let verified = update.outcome != FindingOutcome::NeedsReview;
+    let verified = model_verified(update.outcome);
 
     let after = sqlx::query_as::<_, FindingDb>(concat!(
         "UPDATE findings SET outcome = $2, needs_review_reason = $3, needs_review_note = $4, \
@@ -1126,7 +1184,8 @@ pub async fn apply_verdict(
            facts = $9, cvss_vector = $10, cvss_score = $11, exploit_path = $12, \
            code_context_fingerprint = $13, context_unit_refs = $14, last_seen_scan_id = $15, \
            last_verified_scan_id = CASE WHEN $16 THEN $15 ELSE last_verified_scan_id END, \
-           active_override_id = $17, changed_since_decision = $18 \
+           active_override_id = $17, changed_since_decision = $18, severity_source = 'rule', \
+           severity_estimate = coalesce($19, severity_estimate) \
          WHERE id = $1 RETURNING ",
         finding_cols!()
     ))
@@ -1148,6 +1207,7 @@ pub async fn apply_verdict(
     .bind(verified)
     .bind(active)
     .bind(changed_since_decision)
+    .bind(&update.severity_estimate)
     .fetch_one(&mut *tx)
     .await?
     .into_row()?;
@@ -1460,6 +1520,118 @@ pub async fn mark_changed_since_decision(
         AppError::conflict("only a false-positive or accepted-risk decision can be stale")
     })?
     .into_row()
+}
+
+/// ADR 0043: the Critic refuted an **unverified** finding that no resolver decided on (state
+/// `new`). The scanner closes it as `false_positive` with `reason` (the only scanner-made
+/// `false_positive`, see `lifecycle::check_dismissal`); its outcome stays `unverified`, its
+/// severity the tool estimate. A resolver can reopen it like any false positive. Event
+/// `state_changed` (actor system, `dismissed_by: critic`). `conflict` when the finding is not an
+/// unverified `new` finding any more.
+pub async fn dismiss_unverified(
+    conn: &mut PgConnection,
+    id: Uuid,
+    scan_id: Uuid,
+    reason: &str,
+) -> AppResult<FindingRow> {
+    in_tx(conn, async |tx| {
+        let before = lock(tx, id).await?;
+        lifecycle::check_dismissal(before.state, before.outcome).map_err(|_| {
+            AppError::conflict("the finding is not an undecided unverified finding")
+        })?;
+        let reason: String = reason
+            .trim()
+            .chars()
+            .take(lifecycle::MAX_REASON_CHARS)
+            .collect();
+        let reason = if reason.is_empty() {
+            "Refuted by the Critic.".to_owned()
+        } else {
+            reason
+        };
+        let after = sqlx::query_as::<_, FindingDb>(concat!(
+            "UPDATE findings SET state = 'false_positive', state_changed_by = NULL, \
+               state_changed_at = now(), false_positive_reason = $2, last_seen_scan_id = $3, \
+               changed_since_decision = false \
+             WHERE id = $1 RETURNING ",
+            finding_cols!()
+        ))
+        .bind(id)
+        .bind(&reason)
+        .bind(scan_id)
+        .fetch_one(&mut *tx)
+        .await?
+        .into_row()?;
+        event(
+            tx,
+            id,
+            Some(scan_id),
+            FindingEventKind::StateChanged,
+            None,
+            json!({"from": before.state, "to": after.state, "reason": reason,
+                   "dismissed_by": "critic"}),
+        )
+        .await?;
+        Ok(after)
+    })
+    .await
+}
+
+/// `findings.counts` (ADR 0043), counted in SQL over the open findings (`new`, `confirmed`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Counts {
+    /// Counted, not protected.
+    pub open: SeverityCounts,
+    pub protected: i64,
+    pub needs_review: i64,
+    /// Counted and unverified (leaked secrets, vulnerable dependencies).
+    pub not_model_verified: i64,
+    /// Every open unverified finding, by tool-estimated severity.
+    pub unverified: SeverityCounts,
+}
+
+fn add_severity(c: &mut SeverityCounts, severity: &str, n: i64) {
+    match severity {
+        "critical" => c.critical += n,
+        "high" => c.high += n,
+        "medium" => c.medium += n,
+        "low" => c.low += n,
+        _ => c.info += n,
+    }
+    c.total += n;
+}
+
+pub async fn counts(pool: &PgPool, project_id: Uuid) -> AppResult<Counts> {
+    let rows: Vec<(String, String, bool, i64)> = sqlx::query_as(
+        "SELECT severity, outcome, counted, count(*) FROM findings \
+         WHERE project_id = $1 AND state IN ('new', 'confirmed') \
+         GROUP BY severity, outcome, counted",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let mut c = Counts::default();
+    for (severity, outcome, counted, n) in rows {
+        let unverified = outcome == FindingOutcome::Unverified.as_str();
+        if unverified {
+            add_severity(&mut c.unverified, &severity, n);
+        }
+        if !counted {
+            continue;
+        }
+        if outcome == FindingOutcome::Protected.as_str() {
+            c.protected += n;
+        } else {
+            add_severity(&mut c.open, &severity, n);
+        }
+        if outcome == FindingOutcome::NeedsReview.as_str() {
+            c.needs_review += n;
+        }
+        if unverified {
+            c.not_model_verified += n;
+        }
+    }
+    Ok(c)
 }
 
 /// Where a moved finding now lives (§ 14.1 secondary match).

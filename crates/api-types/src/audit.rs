@@ -156,7 +156,7 @@ pub mod actions {
     pub const SCAN_CANCEL: &str = "scan.cancel";
     pub const SCAN_FINISH: &str = "scan.finish";
     pub const SCAN_SCHEDULE_SKIPPED: &str = "scan.schedule_skipped";
-    // stage 2: findings (system: created, fixed, regression)
+    // stage 2: findings (system: created, fixed, regression, dismissed)
     pub const FINDING_STATE_CHANGE: &str = "finding.state_change";
     pub const FINDING_ASSIGN: &str = "finding.assign";
     pub const FINDING_COMMENT: &str = "finding.comment";
@@ -168,6 +168,9 @@ pub mod actions {
     pub const FINDING_CREATED: &str = "finding.created";
     pub const FINDING_FIXED: &str = "finding.fixed";
     pub const FINDING_REGRESSION: &str = "finding.regression";
+    /// The Critic refuted an unverified (analyser-only) finding; closed as a false positive by
+    /// the scanner (ADR 0043).
+    pub const FINDING_DISMISSED: &str = "finding.dismissed";
     // stage 2: threat model (system: propose)
     pub const THREAT_MODEL_PROPOSE: &str = "threat_model.propose";
     pub const THREAT_MODEL_APPROVE: &str = "threat_model.approve";

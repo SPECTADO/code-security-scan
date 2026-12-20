@@ -362,3 +362,11 @@ building-block survey. Summary in `docs/design/stage2.md` § 26 and the update n
   the Critic verifies each one. The searching agents are not called. Findings share the lifecycle
   of the full scan; a quick scan never closes findings it cannot detect. Schedules may choose the
   scan type.
+
+## Decision added on 2026-12-20 (tools-only scan, ADR 0042)
+
+- **D15** A fourth scan type, "tools-only scan": only the analysers and basic rules, no model call.
+  Hits are stored as findings marked "unverified", with the tool's severity, kept out of the main
+  counts (leaked secrets and vulnerable dependencies are shown among regular findings with a
+  label). A later quick or full scan verifies them. Scan types that need a model are disabled
+  until a provider and models are configured.

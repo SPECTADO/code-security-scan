@@ -2,8 +2,11 @@
 //!
 //! Every tick claims the due schedules of active projects (`FOR UPDATE SKIP LOCKED`, so several
 //! worker replicas never start the same run twice) and starts a scan for each. A run is
-//! **skipped** (audit `scan.schedule_skipped`) when another scan of the project is active or the
-//! project cannot be scanned (ADR 0039: no credential and the repository not verified public).
+//! **skipped** (audit `scan.schedule_skipped`) when another scan of the project is active, the
+//! project cannot be scanned (ADR 0039: no credential and the repository not verified public),
+//! or the schedule's scan type needs models that are not configured (ADR 0043: reason
+//! `no_connector` or `no_usable_models`, as `scans.start` refuses; a tools-only schedule needs
+//! none).
 //! Either way `next_run_at` advances to the next occurrence in the schedule's time zone.
 
 use std::time::Duration;
@@ -12,6 +15,7 @@ use api_types::audit::actions;
 use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
 use app_core::audit::{self, Actor, AuditEvent};
+use app_core::availability;
 use app_core::domain::ScanTrigger;
 use app_core::domain::jobs::{
     MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB, QUEUE_DEFAULT,
@@ -52,6 +56,11 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
             Some(p) if !p.scan_ready() => skip_reason = Some("repository_not_ready"),
             Some(p) => {
                 let eff = settings::effective(&mut tx, p.id).await?;
+                // A scan type whose models are not configured cannot run (ADR 0043): skipped
+                // with the same typed reason `scans.start` refuses with. Tools-only never is.
+                let blocked = availability::model_block(pool, p.id, s.kind, eff.isolated_tests)
+                    .await?
+                    .map(|b| b.reason());
                 let new = NewScan::full(
                     p.id,
                     ScanTrigger::Schedule,
@@ -61,12 +70,15 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
                     &eff,
                 )
                 .with_kind(s.kind);
-                match scans::create(&mut tx, &new).await {
-                    Ok(row) => scan_id = Some(row.id),
-                    Err(e) if e.code() == api_types::ErrorCode::Conflict => {
-                        skip_reason = Some("scan_active");
-                    }
-                    Err(e) => return Err(e.into()),
+                match blocked {
+                    Some(reason) => skip_reason = Some(reason),
+                    None => match scans::create(&mut tx, &new).await {
+                        Ok(row) => scan_id = Some(row.id),
+                        Err(e) if e.code() == api_types::ErrorCode::Conflict => {
+                            skip_reason = Some("scan_active");
+                        }
+                        Err(e) => return Err(e.into()),
+                    },
                 }
             }
         }
@@ -77,7 +89,11 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
                 &RequestContext::default(),
                 &AuditEvent::new(Actor::system(), actions::SCAN_SCHEDULE_SKIPPED)
                     .target("scan_schedule", s.id)
-                    .summary(json!({"project_id": s.project_id, "reason": reason})),
+                    .summary(json!({
+                        "project_id": s.project_id,
+                        "reason": reason,
+                        "kind": s.kind.as_str(),
+                    })),
             )
             .await?;
         }
@@ -85,19 +101,23 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
             report.started.push(id);
         }
         schedules::record_run(&mut tx, s.id, now, scan_id, next).await?;
-        if let Err(e) = app_core::events::publish(
-            &mut tx,
-            ev::PROJECT_SCHEDULE_UPDATED,
-            Some(s.project_id),
-            json!({"schedule_id": s.id}),
-        )
-        .await
-        {
-            tracing::warn!(error = %e, "schedule event not published");
-        }
+        publish_schedule(&mut tx, s.project_id, s.id).await;
     }
     tx.commit().await?;
     Ok(report)
+}
+
+async fn publish_schedule(tx: &mut sqlx::PgConnection, project_id: uuid::Uuid, id: uuid::Uuid) {
+    if let Err(e) = app_core::events::publish(
+        tx,
+        ev::PROJECT_SCHEDULE_UPDATED,
+        Some(project_id),
+        json!({"schedule_id": id}),
+    )
+    .await
+    {
+        tracing::warn!(error = %e, "schedule event not published");
+    }
 }
 
 /// Enqueues the daily maintenance jobs (one per UTC day; the dedupe key keeps replicas from

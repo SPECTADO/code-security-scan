@@ -28,6 +28,7 @@ import {
 } from "./logic";
 import { BudgetGauge } from "./parts";
 import { QuickResultCard } from "./QuickCards";
+import { ToolsOnlyResultCard } from "./ToolsOnlyCards";
 
 function Stat({ label, value, tone }: { label: string; value: number | null; tone?: string }) {
   const { formatNumber } = useI18n();
@@ -38,6 +39,30 @@ function Stat({ label, value, tone }: { label: string; value: number | null; ton
         {value === null ? "—" : formatNumber(value)}
       </span>
     </div>
+  );
+}
+
+/** Unverified findings of the scan (ADR 0043): created, still open, dismissed by the Critic. */
+function UnverifiedSummaryCard({ scan }: { scan: Scan }) {
+  const { t } = useI18n();
+  const s = readSummary(scan.summary);
+  if (!s) return null;
+  const parts = [s.unverifiedNew, s.unverifiedOpen, s.unverifiedDismissed];
+  if (parts.every((v) => v === null || v === 0)) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>{t("scans.summary.unverified_title")}</CardTitle>
+          <CardDescription>{t("scans.summary.unverified_text")}</CardDescription>
+        </div>
+      </CardHeader>
+      <div className="grid grid-cols-1 divide-y divide-border border-t border-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <Stat label={t("scans.summary.unverified_new")} value={s.unverifiedNew} />
+        <Stat label={t("scans.summary.unverified_open")} value={s.unverifiedOpen} />
+        <Stat label={t("scans.summary.unverified_dismissed")} value={s.unverifiedDismissed} />
+      </div>
+    </Card>
   );
 }
 
@@ -88,7 +113,9 @@ export function SummaryTab({ project, scan }: { project: Project; scan: Scan }) 
           </CardContent>
         )}
       </Card>
+      <UnverifiedSummaryCard scan={scan} />
       <QuickResultCard scan={scan} />
+      <ToolsOnlyResultCard scan={scan} />
       {summary && total > 0 ? (
         <Card>
           <CardHeader>

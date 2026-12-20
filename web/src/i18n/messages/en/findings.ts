@@ -6,6 +6,7 @@ export const findings = {
   "findings.tab.open": "Open",
   "findings.tab.protected": "Protected",
   "findings.tab.closed": "Closed",
+  "findings.tab.unverified": "Unverified",
   "findings.count": "{n} findings",
   "findings.load_error": "The findings could not be loaded",
   "findings.no_results_title": "No matching findings",
@@ -67,6 +68,7 @@ export const findings = {
   "findings.outcome.exploitable": "Exploitable",
   "findings.outcome.protected": "Protected",
   "findings.outcome.needs_review": "Needs review",
+  "findings.outcome.unverified": "Unverified",
   "findings.level.code_only": "Code only",
   "findings.level.critic": "Verified by Critic",
   "findings.level.isolated_test": "Isolated test",
@@ -323,4 +325,33 @@ export const findings = {
   "findings.cr.reason_help": "Why the threat model should change. Shown to the administrator.",
   "findings.cr.submit": "Send proposal",
   "findings.cr.sent": "The proposal was sent to an administrator.",
+
+  // unverified findings (ADR 0043)
+  "findings.empty_unverified_title": "No unverified findings",
+  "findings.empty_unverified_text":
+    "Findings that the analysers reported and no model has verified appear here, after a tools-only scan.",
+  "findings.tab.unverified_hint":
+    "Reported by static analysers only, not verified by a model. Kept out of the main counts.",
+  "findings.sev.tool_estimate": "tool estimate",
+  "findings.sev.tool_estimate_hint":
+    "The severity is the analyser's own estimate; no model has verified it.",
+  "findings.not_model_verified": "Not verified by a model",
+  "findings.not_model_verified_hint":
+    "Counted among the regular findings, but no model has verified it yet.",
+  "findings.unverified.title": "Not verified by a model",
+  "findings.unverified.text":
+    "A static analyser reported this finding and no model has examined it, so it may be noise. Its severity is the tool's estimate. A quick or full scan verifies it, and dismisses it if it is refuted.",
+  "findings.unverified.counted":
+    "It still counts among the regular findings, because leaked secrets and vulnerable dependencies are always counted.",
+  "findings.unverified.uncounted": "It is kept out of the regular counts until it is verified.",
+  "findings.unverified.no_severity_proposal":
+    "A severity change cannot be proposed until a model has verified the finding.",
+  "findings.unverified.estimate_title": "Severity estimate",
+  "findings.unverified.estimate_tool": "Tool",
+  "findings.unverified.estimate_rule": "Rule",
+  "findings.unverified.estimate_label": "Tool's severity label",
+  "findings.unverified.estimate_cvss": "CVSS score",
+  "findings.closed.dismissed": "Dismissed automatically",
+  "findings.closed.dismissed_text":
+    "The Critic refuted this unverified finding during a scan. You can reopen it if you disagree.",
 } as const;

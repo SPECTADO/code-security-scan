@@ -330,6 +330,7 @@ export const admin: Record<keyof typeof en, string> = {
   "admin.audit.action.finding.created": "Nález vytvořen",
   "admin.audit.action.finding.fixed": "Nález opraven",
   "admin.audit.action.finding.regression": "Nález se znovu objevil",
+  "admin.audit.action.finding.dismissed": "Neověřený nález zamítnut Kritikem",
   "admin.audit.action.threat_model.propose": "Navržena změna modelu hrozeb",
   "admin.audit.action.threat_model.approve": "Model hrozeb schválen",
   "admin.audit.action.threat_model.reject": "Návrh modelu hrozeb zamítnut",

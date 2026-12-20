@@ -50,6 +50,9 @@ pub enum VerdictEffect {
     /// Close as `fixed` (Critic evidence attached), subject to the isolated test fix check
     /// ([`fix_check`]).
     Fixed,
+    /// ADR 0043: the Critic refuted an **unverified** `new` finding (reported by an analyser
+    /// only): the scanner closes it as `false_positive` (`lifecycle::check_dismissal`).
+    Dismiss,
 }
 
 fn needs_review(reason: NeedsReviewReason) -> VerdictEffect {
@@ -95,6 +98,16 @@ pub fn effect(result: CriticResult, existing: Option<Existing>) -> FindingsResul
         CriticResult::IterationLimit => needs_review(NeedsReviewReason::IterationLimit),
         CriticResult::Refuted { fixed } => match reexamined {
             None => VerdictEffect::Reject,
+            // ADR 0043: an analyser-only finding nobody decided on was never verified, so a
+            // refutation rejects it (closed as a false positive by the scanner), unless the code
+            // changed and the Critic says it was fixed.
+            Some(e) if e.outcome == FindingOutcome::Unverified && e.state == FindingState::New => {
+                if fixed == Some(true) && e.code_changed {
+                    VerdictEffect::Fixed
+                } else {
+                    VerdictEffect::Dismiss
+                }
+            }
             // Fixed only with a code change; a refutation of a previously verified finding is not
             // trusted on its own, and "fixed" without a code change is a changed opinion.
             Some(e) if fixed == Some(true) && e.code_changed => VerdictEffect::Fixed,
@@ -306,6 +319,15 @@ mod tests {
                         let e = effect(r, Some(existing(state, outcome, code_changed))).unwrap();
                         // An open finding is never rejected by a re-examination.
                         assert_ne!(e, VerdictEffect::Reject, "{r:?}");
+                        // Only an undecided unverified finding is dismissed (ADR 0043).
+                        assert_eq!(
+                            e == VerdictEffect::Dismiss,
+                            outcome == FindingOutcome::Unverified
+                                && state == FindingState::New
+                                && matches!(r, CriticResult::Refuted { fixed }
+                                    if fixed != Some(true) || !code_changed),
+                            "{r:?} {state} {outcome} {code_changed}"
+                        );
                         // Fixed only for refuted + fixed=true + code change.
                         assert_eq!(
                             e == VerdictEffect::Fixed,
@@ -345,6 +367,41 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// ADR 0043: a refuted unverified finding nobody decided on is dismissed (never fixed
+    /// without a code change); every other verdict makes it a regular finding, never
+    /// `unverified` again; a confirmed one is treated like any verified finding.
+    #[test]
+    fn unverified_findings_are_verified_or_dismissed() {
+        for r in all_results() {
+            for code_changed in [false, true] {
+                let new = existing(FindingState::New, FindingOutcome::Unverified, code_changed);
+                let e = effect(r, Some(new)).unwrap();
+                match r {
+                    CriticResult::Refuted { fixed } => {
+                        if fixed == Some(true) && code_changed {
+                            assert_eq!(e, VerdictEffect::Fixed);
+                        } else {
+                            assert_eq!(e, VerdictEffect::Dismiss, "{r:?} {code_changed}");
+                        }
+                    }
+                    _ => assert!(matches!(e, VerdictEffect::Set { outcome, .. }
+                        if outcome != FindingOutcome::Unverified)),
+                }
+                let confirmed = existing(
+                    FindingState::Confirmed,
+                    FindingOutcome::Unverified,
+                    code_changed,
+                );
+                let e = effect(r, Some(confirmed)).unwrap();
+                assert_ne!(e, VerdictEffect::Dismiss);
+                if matches!(r, CriticResult::Refuted { fixed } if fixed != Some(true) || !code_changed)
+                {
+                    assert_eq!(e, needs_review(NeedsReviewReason::CriticUndecided));
                 }
             }
         }

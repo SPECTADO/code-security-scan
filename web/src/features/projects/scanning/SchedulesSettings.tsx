@@ -41,7 +41,8 @@ import { Switch, SwitchField } from "@/components/ui/switch";
 import { useTopic } from "@/features/admin/hooks";
 import { fieldReason, serverFieldErrors } from "@/features/admin/scan-settings/reasons";
 import { FormError } from "@/features/auth/shared";
-import type { ChoosableKind } from "@/features/scans/logic";
+import { useScanAvailability } from "@/features/scans/availability";
+import { blocksSchedule, type ChoosableKind, isChoosableKind } from "@/features/scans/logic";
 import { ScanKindChoice } from "@/features/scans/parts";
 import { type MessageKey, useI18n } from "@/i18n";
 import { CRON_PRESETS, describeCron, isValidTimeZone, minGapMinutes, nextRuns } from "./cron";
@@ -98,10 +99,12 @@ function ScheduleDialog({
     setTz(schedule?.time_zone ?? "UTC");
     setBranch(schedule?.branch ?? "");
     setEnabled(schedule?.enabled ?? true);
-    setKind(schedule?.kind === "quick" ? "quick" : "full");
+    setKind(isChoosableKind(schedule?.kind) ? schedule.kind : "full");
     setTouched(false);
   }, [open, schedule]);
 
+  // A schedule is checked when it fires: only the missing models make a type unusable here.
+  const availability = useScanAvailability(project.id, open);
   const put = useRpcMutation("projects.schedules.put", {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["projects.schedules.list"] });
@@ -244,7 +247,16 @@ function ScheduleDialog({
                 ))}
               </datalist>
             </Field>
-            <ScanKindChoice name="schedule-kind" value={kind} onChange={setKind} />
+            <ScanKindChoice
+              name="schedule-kind"
+              value={kind}
+              onChange={setKind}
+              project={project}
+              availability={availability.data?.kinds}
+              loading={availability.isPending}
+              failed={availability.isError}
+              blocks={blocksSchedule}
+            />
             <Field
               id="sch-branch"
               label={t("scan_settings.schedule_branch")}
@@ -312,7 +324,7 @@ function ScheduleCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="text-sm font-semibold">{cronText(s.cron)}</h3>
-            <Badge tone={s.kind === "quick" ? "accent" : "outline"}>
+            <Badge tone={s.kind === "full" ? "outline" : "accent"}>
               {t(`scans.kind.${s.kind}`)}
             </Badge>
             {!s.enabled ? <Badge tone="neutral">{t("scan_settings.schedule_paused")}</Badge> : null}

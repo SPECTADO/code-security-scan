@@ -15,6 +15,7 @@ export interface ScanSettingsForm {
   carry_over_first: boolean;
   decision_mode_default: DecisionMode;
   manual_scans_per_day: string;
+  tools_only_scans_per_day: string;
   reverify_per_day: string;
 }
 
@@ -31,6 +32,7 @@ export function settingsForm(s: ScanSettings): ScanSettingsForm {
     carry_over_first: s.carry_over_first,
     decision_mode_default: s.decision_mode_default,
     manual_scans_per_day: String(s.manual_scans_per_day),
+    tools_only_scans_per_day: String(s.tools_only_scans_per_day),
     reverify_per_day: String(s.reverify_per_day),
   };
 }
@@ -43,6 +45,7 @@ export type SettingsField =
   | "reverify_ceiling"
   | "llm_debug_log_days"
   | "manual_scans_per_day"
+  | "tools_only_scans_per_day"
   | "reverify_per_day";
 
 /** Client-side range checks (the API checks again): field -> `required` / `invalid_format` / `out_of_range`. */
@@ -69,6 +72,7 @@ export function validateSettings(f: ScanSettingsForm): Partial<Record<SettingsFi
   int("critic_reserve_pct", 0, 100);
   int("llm_debug_log_days", 0, 90);
   int("manual_scans_per_day", 0, 1000);
+  int("tools_only_scans_per_day", 0, 1000);
   int("reverify_per_day", 0, 1000);
   return e;
 }
@@ -103,6 +107,9 @@ export function buildSettingsPatch(
   const manual = parseInteger(f.manual_scans_per_day);
   if (typeof manual === "number" && manual !== s.manual_scans_per_day)
     p.manual_scans_per_day = manual;
+  const toolsOnly = parseInteger(f.tools_only_scans_per_day);
+  if (typeof toolsOnly === "number" && toolsOnly !== s.tools_only_scans_per_day)
+    p.tools_only_scans_per_day = toolsOnly;
   const rv = parseInteger(f.reverify_per_day);
   if (typeof rv === "number" && rv !== s.reverify_per_day) p.reverify_per_day = rv;
   return p;

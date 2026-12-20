@@ -32,14 +32,23 @@ The plan has four stages (details in [`BRIEF.md`](BRIEF.md)).
 | 3 | Pull request scans and live verification against a stage environment | NOT implemented |
 | 4 | SSO (OIDC) and further integrations | NOT implemented |
 
-Two scan types exist: a **full scan** (LLM agents map the application and hunt for flaws, a Critic
-verifies each candidate) and a **quick scan** (ADR 0040: the classic analysers semgrep, gitleaks,
-trivy, gosec and osv-scanner find, the Critic verifies; it does not look for access-control or
-business-logic flaws and never closes a finding its analysers do not cover). The web UI offers the
-type in the start-scan dialog and in the schedule form, marks quick scans in the list and states on
-the scan detail what a quick scan did not look for. Scans need at least one LLM connector with priced models assigned to the agent groups (an
-administrator sets this up under Administration > LLM; a quick scan needs only the `critic` and
-`reporter` groups). Scan containers need the stage-2 services
+Three scan types can be started: a **full scan** (LLM agents map the application and hunt for
+flaws, a Critic verifies each candidate), a **quick scan** (ADR 0040: the classic analysers
+semgrep, gitleaks, trivy, gosec and osv-scanner find, the Critic verifies; it does not look for
+access-control or business-logic flaws and never closes a finding its analysers do not cover) and a
+**tools-only scan** (ADR 0042/0043: the same analysers without any model call; their reports are
+stored as *unverified* findings with the tool's severity estimate, kept out of the main counts
+except leaked secrets and vulnerable dependencies, and verified by a later quick or full scan). The
+web UI offers every type in the start-scan dialog and in the schedule form with a one-line
+explanation, shows a type that cannot be started inactive with the reason from the backend (for an
+administrator with a link to LLM connectors or agent groups), marks quick and tools-only scans in
+the list, and states on the scan detail what they did not look for and that a tools-only scan
+verified nothing. Unverified findings have their own tab and counter in the findings list and are
+kept out of the overview counts (which come from `findings.counts`), except leaked secrets and
+vulnerable dependencies, which show a "not verified by a model" label. Full and quick scans need at least one LLM connector with
+priced models assigned to the agent groups (an administrator sets this up under Administration >
+LLM; a quick scan needs only the `critic` and `reporter` groups); a tools-only scan needs none, and
+`scans.availability` tells the UI which types can be started and why not. Scan containers need the stage-2 services
 of `docker-compose.yml` (`scan-broker`, `css-egress`, `docker-socket-proxy`); see
 [`docs/deployment.md`](docs/deployment.md).
 

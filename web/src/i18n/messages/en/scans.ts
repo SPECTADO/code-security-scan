@@ -28,6 +28,7 @@ export const scans = {
   "scans.kind.full": "Full scan",
   "scans.kind.reverify": "Re-verification",
   "scans.kind.quick": "Quick scan",
+  "scans.kind.tools_only": "Tools-only scan",
   "scans.kind.legend": "Scan type",
   "scans.kind.full_text":
     "Searches the whole project with every agent. Slower and costlier; finds logic and access-control flaws too.",
@@ -83,9 +84,9 @@ export const scans = {
   "scans.start_ceiling": "Cost ceiling",
   "scans.start_estimate": "Previous scan cost",
   "scans.start_no_estimate": "No estimate yet",
-  "scans.start_cap": "Manual scans today",
+  "scans.start_cap": "Scans of this type",
   "scans.start_cap_admin": "Administrators are not limited",
-  "scans.start_cap_used": "{used} of {cap} in the last 24 hours",
+  "scans.start_cap_used": "{used} of {cap} today",
   "scans.start_config_note":
     "Branch, models and ceilings are set by an administrator. When the ceiling is reached the scan stops and is shown as partial, with the list of what was not scanned.",
   "scans.err.conflict": "A scan of this project is already queued or running.",
@@ -323,7 +324,8 @@ export const scans = {
 
   // project overview (OverviewTab)
   "overview.open_title": "Open findings",
-  "overview.open_text": "Exploitable and needs-review findings that are still open, by severity.",
+  "overview.open_text":
+    "Open findings that count: verified ones, plus leaked secrets and vulnerable dependencies, by severity.",
   "overview.empty_title": "No open findings",
   "overview.empty_text":
     "Nothing exploitable is open in this project. Start a scan to check the current code.",
@@ -341,4 +343,72 @@ export const scans = {
   "overview.approvals_threat_model": "A proposed threat model is waiting for approval.",
   "overview.approvals_open": "Review",
   "overview.approvals_none": "Nothing is waiting for approval.",
+
+  // tools-only scan, availability (ADR 0042, ADR 0043)
+  "scans.kind.tools_only_text":
+    "Stores what the static analysers report, without any model. Free and fast, but nothing is verified: expect noise, and no logic or access-control flaws are looked for.",
+  "scans.kind.unavailable": "Not available now",
+  "scans.kind.needs_model": "Needs a language model",
+  "scans.kind.no_model_needed": "No model needed",
+  "scans.kind.checking": "Checking what can be started…",
+  "scans.kind.check_failed":
+    "Could not check which scan types can be started. The server still checks every start.",
+  "scans.unavail.not_allowed": "Only resolvers and administrators can start scans of this project.",
+  "scans.unavail.project_not_ready":
+    "The repository is not verified as public and the project has no GitHub credential.",
+  "scans.unavail.cap_reached":
+    "The daily limit of this scan type is reached ({used} of {cap} today). It resets in {time}.",
+  "scans.unavail.cap_reached_unknown":
+    "The daily limit of this scan type is reached ({used} today).",
+  "scans.unavail.no_connector": "No LLM provider is configured, so this scan type cannot run.",
+  "scans.unavail.no_connector_member":
+    "No LLM provider is configured, so this scan type cannot run. Ask an administrator to set one up.",
+  "scans.unavail.no_usable_models":
+    "No usable model is configured for the {group} agent group, so this scan type cannot run.",
+  "scans.unavail.no_usable_models_member":
+    "No usable model is configured for the {group} agent group, so this scan type cannot run. Ask an administrator to set the models up.",
+  "scans.unavail.scan_active": "A scan of this project is already queued or running.",
+  "scans.unavail.fix_connectors": "Set up LLM connectors",
+  "scans.unavail.fix_groups": "Set up agent groups",
+  "scans.unavail.fix_project": "Open project settings",
+  "scans.tools_only_title": "Tools-only scan",
+  "scans.err.no_connector":
+    "No LLM provider is configured. An administrator must add a connector first.",
+  "scans.start_cap_today": "{used} of {cap} today",
+  "scans.start_cost": "Cost",
+  "scans.start_cost_none": "None: no model is called",
+  "scans.tools_only.title": "Tools-only scan: nothing was verified by a model",
+  "scans.tools_only.text":
+    "The findings of this scan are what the static analysers reported, stored as unverified with the tool's own severity estimate. They are noisy and kept out of the main counts, except leaked secrets and vulnerable dependencies. This scan did not look for logic or access-control flaws. Run a quick or full scan to verify them.",
+  "scans.tools_only.show": "Show unverified findings",
+  "scans.tools_only.no_cost": "No model was called, so this scan cost nothing.",
+  "scans.tools_only.result_title": "What the analysers reported",
+  "scans.tools_only.result_text":
+    "How the hits of the classic analysers became unverified findings.",
+  "scans.tools_only.hits": "Hits",
+  "scans.tools_only.created": "New unverified",
+  "scans.tools_only.counted": "New, counted anyway",
+  "scans.tools_only.seen": "Existing, seen again",
+  "scans.tools_only.fixed_kept": "Fixed, left closed",
+  "scans.tools_only.reused": "Verdicts reused",
+  "scans.tools_only.rejected": "Known as rejected",
+  "scans.tools_only.no_class": "Without a class",
+  "scans.tools_only.ns_intro":
+    "A tools-only scan plans no files or units, so there is no coverage tree. This is what it did not look for.",
+  "scans.tools_only.ns_title": "Not looked for, not verified",
+  "scans.tools_only.ns_text": "Gaps of a tools-only scan, with the reason of each.",
+  "scans.tools_only.class_not_looked": "not looked for in a tools-only scan",
+  "scans.tools_only.no_verification": "Verification by a model",
+  "scans.tools_only.no_verification_text": "none: every finding it created stays unverified",
+  "scans.summary.unverified_title": "Not verified by a model",
+  "scans.summary.unverified_new": "New unverified",
+  "scans.summary.unverified_open": "Unverified, open",
+  "scans.summary.unverified_dismissed": "Dismissed by the Critic",
+  "scans.summary.unverified_text":
+    "Findings reported by the analysers that no model has confirmed. A quick or full scan verifies them.",
+  "overview.unverified_title": "Not verified",
+  "overview.unverified_count": "{n} unverified, shown apart",
+  "overview.unverified_text": "{n} reported by tools only, not verified by a model",
+  "overview.not_model_verified":
+    "{n} of the open findings above are leaked secrets or vulnerable dependencies that no model has verified.",
 } as const;

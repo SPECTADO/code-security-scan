@@ -30,6 +30,9 @@ export const scanSettings = {
   "scan_settings.sec_daily_hint": "Protects against runaway cost. Administrators are not limited.",
   "scan_settings.manual_per_day": "Manual scans per project and day",
   "scan_settings.manual_per_day_help": "0 turns manual scans off for non-administrators.",
+  "scan_settings.tools_only_per_day": "Tools-only scans per project and day",
+  "scan_settings.tools_only_per_day_help":
+    "Counted apart from manual scans, because they call no model and cost nothing.",
   "scan_settings.reverify_per_day": "Re-verifications per project and day",
   "scan_settings.reverify_per_day_help": "Requests to re-examine a finding.",
   "scan_settings.sec_sandbox": "Sandbox",

@@ -92,6 +92,7 @@ fn dto(
         decision_mode_default: row.decision_mode_default,
         manual_scans_per_day: row.manual_scans_per_day,
         reverify_per_day: row.reverify_per_day,
+        tools_only_scans_per_day: row.tools_only_scans_per_day,
         updated_by: user_ref(users, row.updated_by),
         updated_at: row.updated_at,
     }
@@ -118,6 +119,7 @@ fn settings_fields(r: &ScanSettingsRow) -> Map<String, Value> {
         "decision_mode_default": r.decision_mode_default,
         "manual_scans_per_day": r.manual_scans_per_day,
         "reverify_per_day": r.reverify_per_day,
+        "tools_only_scans_per_day": r.tools_only_scans_per_day,
     });
     match v {
         Value::Object(m) => m,
@@ -179,6 +181,12 @@ fn validate_settings(p: &UpdateScanSettingsRequest) -> AppResult<()> {
         p.reverify_per_day.is_none_or(|d| (0..=1000).contains(&d)),
         "reverify_per_day",
         "out_of_range",
+    )
+    .check(
+        p.tools_only_scans_per_day
+            .is_none_or(|d| (0..=1000).contains(&d)),
+        "tools_only_scans_per_day",
+        "out_of_range",
     );
     if let Some(h) = &p.egress_hosts {
         check_hosts(&mut v, "egress_hosts", h, MAX_GLOBAL_EGRESS);
@@ -217,6 +225,7 @@ pub async fn put(
         decision_mode_default: p.decision_mode_default,
         manual_scans_per_day: p.manual_scans_per_day,
         reverify_per_day: p.reverify_per_day,
+        tools_only_scans_per_day: p.tools_only_scans_per_day,
     };
     let mut tx = state.pool.begin().await?;
     let change = settings::update(&mut tx, &patch, who.user.id).await?;
@@ -327,6 +336,7 @@ async fn project_dto(
         decision_mode: eff.decision_mode,
         manual_scans_per_day: eff.manual_scans_per_day,
         reverify_per_day: eff.reverify_per_day,
+        tools_only_scans_per_day: eff.tools_only_scans_per_day,
     };
     let admin_part = |r: Option<&ProjectScanConfigRow>| {
         admin.then(|| ProjectScanConfigAdmin {
@@ -350,6 +360,7 @@ async fn project_dto(
             deprioritised_paths: r.deprioritised_paths.clone(),
             manual_scans_per_day: r.manual_scans_per_day,
             reverify_per_day: r.reverify_per_day,
+            tools_only_scans_per_day: r.tools_only_scans_per_day,
             submodules: r.submodules,
             admin: admin_part(Some(r)),
             effective,
@@ -371,6 +382,7 @@ async fn project_dto(
             deprioritised_paths: Vec::new(),
             manual_scans_per_day: None,
             reverify_per_day: None,
+            tools_only_scans_per_day: None,
             submodules: api_types::settings::SubmoduleMode::List,
             admin: admin_part(None),
             effective,
@@ -456,6 +468,13 @@ fn validate_project(p: &UpdateProjectScanConfigRequest) -> AppResult<()> {
             .is_none_or(|d| (0..=1000).contains(&d)),
         "reverify_per_day",
         "out_of_range",
+    )
+    .check(
+        p.tools_only_scans_per_day
+            .flatten()
+            .is_none_or(|d| (0..=1000).contains(&d)),
+        "tools_only_scans_per_day",
+        "out_of_range",
     );
     if let Some(h) = &p.extra_egress_hosts {
         check_hosts(&mut v, "extra_egress_hosts", h, MAX_PROJECT_EGRESS);
@@ -501,6 +520,7 @@ fn project_fields(r: Option<&ProjectScanConfigRow>) -> Map<String, Value> {
         "deprioritised_paths": r.deprioritised_paths,
         "manual_scans_per_day": r.manual_scans_per_day,
         "reverify_per_day": r.reverify_per_day,
+        "tools_only_scans_per_day": r.tools_only_scans_per_day,
         "submodules": r.submodules,
     });
     match v {
@@ -549,6 +569,7 @@ pub async fn project_put(
         deprioritised_paths: req.deprioritised_paths,
         manual_scans_per_day: req.manual_scans_per_day,
         reverify_per_day: req.reverify_per_day,
+        tools_only_scans_per_day: req.tools_only_scans_per_day,
         submodules: req.submodules,
     };
     let mut tx = state.pool.begin().await?;

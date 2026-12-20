@@ -66,8 +66,8 @@ function invalidateMethods(qc: QueryClient, methods: readonly MethodName[]): voi
  * purpose (every params of the method); WP9/WP10 may narrow them to the event's ids.
  */
 export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>> = {
-  "scan.created": ["scans.list"],
-  "scan.updated": ["scans.list", "scans.get"],
+  "scan.created": ["scans.list", "scans.availability"],
+  "scan.updated": ["scans.list", "scans.get", "scans.availability"],
   "scan.progress": ["scans.list", "scans.get", "scans.usage"],
   "scan.finished": [
     "scans.list",
@@ -76,26 +76,48 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
     "scans.coverage",
     "scans.candidates",
     "scans.analyser_hits",
+    "scans.availability",
     "findings.list",
+    "findings.counts",
   ],
-  "finding.created": ["findings.list"],
-  "finding.updated": ["findings.list", "findings.get", "findings.history", "findings.test.get"],
+  "finding.created": ["findings.list", "findings.counts"],
+  "finding.updated": [
+    "findings.list",
+    "findings.counts",
+    "findings.get",
+    "findings.history",
+    "findings.test.get",
+  ],
   "finding.commented": ["findings.comments.list", "findings.history"],
   "threat_model.proposed": ["threat_models.get", "threat_models.versions", "threat_models.diff"],
   "threat_model.updated": ["threat_models.get", "threat_models.versions", "threat_models.diff"],
   "threat_model.change_request.updated": ["threat_models.change_requests.list"],
-  "severity_override.updated": ["findings.get", "findings.list", "findings.history"],
-  "project.scan_config.updated": ["projects.scan_config.get", "projects.registries.list"],
+  "severity_override.updated": [
+    "findings.get",
+    "findings.list",
+    "findings.counts",
+    "findings.history",
+  ],
+  "project.scan_config.updated": [
+    "projects.scan_config.get",
+    "projects.registries.list",
+    "scans.availability",
+  ],
   // ADR 0039: the worker's anonymous check changed `repo_visibility` / `scan_ready`.
-  "project.repo_visibility.updated": ["projects.list", "projects.get"],
+  "project.repo_visibility.updated": ["projects.list", "projects.get", "scans.availability"],
   "project.schedule.updated": ["projects.schedules.list"],
-  "llm_connector.created": ["llm_connectors.list"],
-  "llm_connector.updated": ["llm_connectors.list", "llm_connectors.get"],
-  "llm_connector.deleted": ["llm_connectors.list", "llm_connectors.get", "llm_models.list"],
+  "llm_connector.created": ["llm_connectors.list", "scans.availability"],
+  "llm_connector.updated": ["llm_connectors.list", "llm_connectors.get", "scans.availability"],
+  "llm_connector.deleted": [
+    "llm_connectors.list",
+    "llm_connectors.get",
+    "llm_models.list",
+    "scans.availability",
+  ],
   "llm_connector.tested": ["llm_connectors.list", "llm_connectors.get"],
-  "llm_model.updated": ["llm_models.list", "agent_configs.get"],
-  "agent_config.updated": ["agent_configs.get"],
-  "scan_settings.updated": ["scan_settings.get"],
+  "llm_model.updated": ["llm_models.list", "agent_configs.get", "scans.availability"],
+  "agent_config.updated": ["agent_configs.get", "scans.availability"],
+  "scan_settings.updated": ["scan_settings.get", "scans.availability"],
 };
 
 /** Events are invalidation hints (ws-protocol.md § 7): refetch through authorised methods. */

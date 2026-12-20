@@ -80,14 +80,19 @@ schedules,scans,findings,threat_models}.rs`.
   run per 15 minutes (field `cron` reason `too_frequent`), at most 20 per project
   (`schedules` / `too_many`). Updates are scoped to the project named in the call. Responses list
   the next five runs.
-- `kind`: `full` or `quick` (design § 6.8); omitted means `full` for a new schedule and keeps the
-  stored type on an update; `reverify` is `validation_failed` field `kind` reason `not_allowed`.
-  The type is in the audit summary and in `ScanSchedule.kind`.
+- `kind`: `full`, `quick` (design § 6.8) or `tools_only` (§ 6.9); omitted means `full` for a new
+  schedule and keeps the stored type on an update; `reverify` is `validation_failed` field `kind`
+  reason `not_allowed`. The type is in the audit summary and in `ScanSchedule.kind`.
+- A due schedule whose type needs models that are not configured is skipped and audited as
+  `scan.schedule_skipped` with `reason` `no_connector` or `no_usable_models` and the `kind` (as
+  `scans.start` would refuse); other skip reasons: `scan_active`, `repository_not_ready`,
+  `project_archived`.
 
 ## Scans
 
-- `scans.start {project_id, kind?}` (resolver): `kind` is `full` (default) or `quick`
-  (design § 6.8); everything else comes from the admin's configuration. In order:
+- `scans.start {project_id, kind?}` (resolver): `kind` is `full` (default), `quick`
+  (design § 6.8) or `tools_only` (§ 6.9: no model call, no connector or model needed, cost
+  ceiling 0); everything else comes from the admin's configuration. In order:
   0. **type**: `reverify` is refused with `validation_failed` field `kind` reason `not_allowed`
      (an unknown value is `bad_request`);
   1. **repository access** (ADR 0039): a GitHub credential or a repository verified public
@@ -95,15 +100,30 @@ schedules,scans,findings,threat_models}.rs`.
      `credential_required`; when the visibility is `unknown`, a fresh check is queued first and
      committed even though the call is refused;
   2. **daily cap** (D10): at most `manual_scans_per_day` user-started manual scans per project
-     per UTC calendar day, full and quick together (admins' scans count, but admins are never
-     refused);
-  3. **models**: every group the type needs has a usable model, else `validation_failed` field
-     `models` reason `no_usable_models`, message `no usable model is configured for the <group>
-     group`. Full: `mapping`, `planner`, `first_pass`, `hunters`, `critic`, `reporter` (and
-     `test_writer` when isolated tests are on); quick: `critic` and `reporter`;
-  4. one active full or quick scan per project (`conflict`).
+     per UTC calendar day, full and quick together; tools-only scans have their own
+     `tools_only_scans_per_day` (default 24) and do not count toward the first (admins' scans
+     count, but admins are never refused); beyond it `too_many_requests` with
+     `retry_after_seconds` until the next UTC midnight;
+  3. **models**: no enabled LLM connector at all -> `validation_failed` field `models` reason
+     `no_connector` (message `no LLM provider is configured`); else every group the type needs has
+     a usable model, else reason `no_usable_models`, message `no usable model is configured for
+     the <group> group`. Full: `mapping`, `planner`, `first_pass`, `hunters`, `critic`,
+     `reporter` (and `test_writer` when isolated tests are on); quick: `critic` and `reporter`;
+     tools-only: none;
+  4. one active full, quick or tools-only scan per project and branch (`conflict`).
   The scan, its phases and the first phase job are written in one transaction; audit
   `scan.start`, event `scan.created`.
+- `scans.availability {project_id}` (member; non-members `not_found`): for each startable type
+  (`full`, `quick`, `tools_only`) `{kind, available, reason, group, retry_after_seconds,
+  used_today, daily_cap, needs_model}`. `reason` is the first that applies, in this order:
+  `not_allowed` (reader), `project_not_ready` (the repository-access rule of step 1; nothing is
+  queued), `cap_reached` (with `retry_after_seconds`), `no_connector`, `no_usable_models` (with
+  `group`, the first group without a usable model), `scan_active`; `null` when available.
+  `daily_cap` is `null` for administrators (never capped); `used_today` counts the project's
+  user-started manual scans under the type's cap since UTC midnight (full and quick share one
+  count). The same rules as `scans.start`
+  (`app_core::availability`); the UI disables a type and shows the reason (en/cs message keys are
+  the UI's).
 - `scans.cancel` (resolver) records the cancel request (the worker stops at its next check);
   `conflict` once the scan ended. Audit `scan.cancel`, event `scan.updated`.
 - `scans.llm_payload.get` (admin, step-up) is audited as `llm_payload.view` (call id only);
@@ -120,6 +140,20 @@ schedules,scans,findings,threat_models}.rs`.
 - `findings.resolve_review` on an open `needs_review` finding only (`conflict` otherwise):
   `confirm` (outcome exploitable, state confirmed), `false_positive` (`note` is the required
   reason) or `reverify` (as `findings.reverify`).
+- `findings.list` returns the counted findings by default; `scope` `unverified` returns only
+  findings with outcome `unverified`, `all` everything. Items carry `severity_source` (`rule` or
+  `tool`: the tool's estimate of an unverified finding) and `counted`; `findings.get` adds
+  `severity_estimate` (`{tool, rule_id, label, cvss_score}`). An unverified leaked secret or
+  vulnerable dependency is counted (show it as "not verified by a model"); other unverified
+  findings are not.
+- `findings.counts {project_id}` (member): open (`new`, `confirmed`) findings: `open` (counted,
+  not protected, by severity with `total`), `protected`, `needs_review`, `not_model_verified`
+  (counted unverified findings, included in `open`), `unverified` (all open unverified findings by
+  severity). The project overview reads this instead of counting by outcome.
+- `findings.severity.propose` on an unverified finding: `conflict` (it has a tool estimate, not a
+  rule severity; verify it first).
+- A refuted unverified finding is closed by the scanner as `false_positive` (reason = the Critic's
+  note, `state_changed_by` empty, audit `finding.dismissed`); a resolver may reopen it.
 - `findings.reverify`: an open finding; the repository-access rule of `scans.start`; at most
   `reverify_per_day` per project per UTC day (admins not refused); one active per finding
   (`conflict`); ceiling `reverify_ceiling_micros`; history event `reverify_requested`, audit

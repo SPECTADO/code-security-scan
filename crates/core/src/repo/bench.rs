@@ -19,7 +19,7 @@ pub struct BenchRunRow {
     pub prompt_versions: Value,
     pub summary: Value,
     pub complete: bool,
-    /// `full` or `quick`.
+    /// `full`, `quick` or `tools_only`.
     pub scan_kind: String,
     pub created_at: OffsetDateTime,
 }
@@ -33,7 +33,7 @@ pub struct NewBenchRun {
     pub prompt_versions: Value,
     pub summary: Value,
     pub complete: bool,
-    /// `full` or `quick` (the table's CHECK).
+    /// `full`, `quick` or `tools_only` (the table's CHECK).
     pub scan_kind: String,
 }
 

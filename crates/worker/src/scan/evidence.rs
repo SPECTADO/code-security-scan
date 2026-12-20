@@ -17,6 +17,11 @@ const CONTEXT: i32 = 2;
 const MAX_LINES: i32 = 40;
 /// Most excerpts of one finding.
 const MAX_EXCERPTS: usize = 20;
+/// Most characters kept of one excerpt line (minified files have lines of 100,000 characters and
+/// more); a cut line ends in `…`.
+const MAX_LINE_CHARS: usize = 400;
+/// Most characters of one excerpt (`finding_evidence.excerpt` accepts 20,000).
+const MAX_EXCERPT_CHARS: usize = 16_000;
 
 /// The excerpt of `file` around `start..=end` (1-based), with line numbers as cut, masked.
 pub fn excerpt(
@@ -37,7 +42,31 @@ pub fn excerpt(
     let from = (s - CONTEXT).max(1);
     let to = (e + CONTEXT).min(n).min(from + MAX_LINES - 1);
     let body: Vec<&str> = lines[(from - 1) as usize..to as usize].to_vec();
-    Some((m.mask(&body.join("\n")), from, to))
+    // Masked whole first, so a cut can never leave part of a secret unmasked; then capped.
+    let masked = m.mask(&body.join("\n"));
+    Some((cap(&masked), from, to))
+}
+
+/// Caps every line at [`MAX_LINE_CHARS`] and the whole text at [`MAX_EXCERPT_CHARS`].
+fn cap(text: &str) -> String {
+    let mut out = String::new();
+    let mut total = 0usize;
+    for (i, line) in text.split('\n').enumerate() {
+        let mut l: String = line.chars().take(MAX_LINE_CHARS).collect();
+        if line.chars().nth(MAX_LINE_CHARS).is_some() {
+            l.push('…');
+        }
+        let n = l.chars().count() + usize::from(i > 0);
+        if total + n > MAX_EXCERPT_CHARS {
+            break;
+        }
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&l);
+        total += n;
+    }
+    out
 }
 
 /// One evidence row (or none when the file cannot be read inside the snapshot).
@@ -163,6 +192,37 @@ mod tests {
         let (_, f2, t2) = excerpt(&d, "a.ts", Some(1), Some(100), &m).unwrap();
         assert_eq!((f2, t2), (1, 40));
         assert!(excerpt(&d, "../a.ts", Some(1), None, &m).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A minified file (lines of tens of thousands of characters) gives an excerpt the
+    /// database accepts (`char_length(excerpt) <= 20000`), with the secret still masked even
+    /// when it sits beyond the cut.
+    #[test]
+    fn excerpts_of_minified_files_are_capped_by_characters() {
+        let d = std::env::temp_dir().join(format!("css-ev-min-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let long = format!("{}{FAKE_KEY}{}", "é".repeat(399), "x".repeat(30_000));
+        let body: String = (0..40).map(|_| format!("{long}\n")).collect();
+        std::fs::write(d.join("app.min.js"), body).unwrap();
+        let mut m = Masker::new();
+        m.add(FAKE_KEY);
+        let (t, from, to) = excerpt(&d, "app.min.js", Some(1), Some(40), &m).unwrap();
+        assert_eq!((from, to), (1, 40));
+        assert!(
+            t.chars().count() <= MAX_EXCERPT_CHARS,
+            "{}",
+            t.chars().count()
+        );
+        assert!(
+            !t.contains("AKIA"),
+            "a cut must not reveal part of a secret"
+        );
+        let first = t.lines().next().unwrap();
+        assert!(first.ends_with('…'));
+        assert_eq!(first.chars().count(), MAX_LINE_CHARS + 1);
+        // Short lines are untouched.
+        assert_eq!(cap("a\nb"), "a\nb");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

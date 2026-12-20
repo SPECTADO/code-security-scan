@@ -8,17 +8,18 @@
 //! access -> step-up -> validation -> write.
 
 use api_types::audit::actions;
-use api_types::llm::AgentGroup;
 use api_types::scans::{
     AnalyserHitInfo, AnalyserHitsQuery, Candidate, CoverageNode, LlmCallInfo, LlmCallsQuery,
-    LlmCallsResponse, LlmPayload, LlmPayloadParams, Scan, ScanBudget, ScanCoverageQuery,
-    ScanCoverageResponse, ScanItemsQuery, ScanKind, ScanListItem, ScanListQuery, ScanListResponse,
-    ScanPhaseInfo, ScanSubmodule, ScanTrigger, ScanUsage, StartScanParams, SubmoduleStatus,
+    LlmCallsResponse, LlmPayload, LlmPayloadParams, Scan, ScanAvailability, ScanAvailabilityQuery,
+    ScanBudget, ScanCoverageQuery, ScanCoverageResponse, ScanItemsQuery, ScanKind,
+    ScanKindAvailability, ScanListItem, ScanListQuery, ScanListResponse, ScanPhaseInfo,
+    ScanSubmodule, ScanTrigger, ScanUnavailableReason, ScanUsage, StartScanParams, SubmoduleStatus,
     UsageRow,
 };
 use api_types::ws::stage2_events as ev;
 use api_types::{ErrorCode, IdParams, Page};
 use app_core::audit::{self, AuditEvent};
+use app_core::availability::{self, ModelBlock};
 use app_core::domain::ParseStatus;
 use app_core::domain::jobs::{phase_job, repo_visibility_job};
 use app_core::repo::scans::{self as scan_repo, NewScan, ScanRow};
@@ -214,16 +215,39 @@ pub(crate) async fn check_daily_cap(
     if who.is_admin() {
         return Ok(());
     }
-    let now = OffsetDateTime::now_utc();
-    let midnight = now.replace_time(time::Time::MIDNIGHT);
-    let started = scan_repo::count_user_started_since(conn, project_id, kind, midnight).await?;
+    let (started, retry) = cap_usage(conn, project_id, kind).await?;
     if started >= i64::from(limit) {
-        let next = midnight + time::Duration::days(1);
-        let retry = (next - now).whole_seconds().max(1) as u64;
         return Err(AppError::throttled(ErrorCode::TooManyRequests, retry));
     }
     Ok(())
 }
+
+/// User-started scans counted toward `kind`'s cap today (UTC) and the seconds until the next
+/// UTC midnight.
+async fn cap_usage(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    kind: ScanKind,
+) -> AppResult<(i64, u64)> {
+    let now = OffsetDateTime::now_utc();
+    let midnight = now.replace_time(time::Time::MIDNIGHT);
+    let started = scan_repo::count_user_started_since(conn, project_id, kind, midnight).await?;
+    let next = midnight + time::Duration::days(1);
+    Ok((started, (next - now).whole_seconds().max(1) as u64))
+}
+
+/// The daily cap of user-started scans of `kind` (D10): full and quick scans share
+/// `manual_scans_per_day`; tools-only scans have `tools_only_scans_per_day` (ADR 0043).
+pub(crate) fn daily_cap(kind: ScanKind, s: &EffectiveSettings) -> i16 {
+    match kind {
+        ScanKind::ToolsOnly => s.tools_only_scans_per_day,
+        _ => s.manual_scans_per_day,
+    }
+}
+
+/// The scan types `scans.start` and schedules accept, in the order `scans.availability` lists
+/// them.
+pub(crate) const STARTABLE: [ScanKind; 3] = [ScanKind::Full, ScanKind::Quick, ScanKind::ToolsOnly];
 
 /// The effective settings of a project (`not_found` once archived).
 pub(crate) async fn effective(state: &AppState, project_id: Uuid) -> AppResult<EffectiveSettings> {
@@ -231,46 +255,31 @@ pub(crate) async fn effective(state: &AppState, project_id: Uuid) -> AppResult<E
     settings::effective(&mut conn, project_id).await
 }
 
-/// The agent groups a scan of `kind` calls (§ 4.9): a full scan all but `decision` (the test
-/// writer only with isolated tests on); a re-verification hunters, the critic and the test
-/// writer (§ 11.5); a quick scan the critic and the reporter (§ 6.8, ADR 0040).
-pub(crate) fn required_groups(kind: ScanKind, isolated_tests: bool) -> Vec<AgentGroup> {
-    let wanted = |g: AgentGroup| match kind {
-        ScanKind::Full => g != AgentGroup::Decision,
-        ScanKind::Reverify => matches!(
-            g,
-            AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter
-        ),
-        ScanKind::Quick => matches!(g, AgentGroup::Critic | AgentGroup::Reporter),
-    };
-    AgentGroup::ALL
-        .iter()
-        .copied()
-        .filter(|g| wanted(*g) && (*g != AgentGroup::TestWriter || isolated_tests))
-        .collect()
-}
-
-/// Refuses a scan whose agent groups have no usable model (§ 4.9), naming the first group the
-/// scan type needs.
+/// Refuses a scan whose agent groups have no usable model (§ 4.9, `app_core::availability`):
+/// `validation_failed`, field `models`, reason `no_connector` (no LLM provider configured at all)
+/// or `no_usable_models` (message naming the first group the scan type needs). A tools-only scan
+/// is never refused here.
 pub(crate) async fn require_usable_models(
     state: &AppState,
     project_id: Uuid,
     s: &EffectiveSettings,
     kind: ScanKind,
 ) -> AppResult<()> {
-    let required = required_groups(kind, s.isolated_tests);
-    let blocking = super::agent_configs::blocking_group(&state.pool, project_id, &required).await?;
-    match blocking {
-        Some(g) => Err(AppError::Client {
-            code: ErrorCode::ValidationFailed,
-            message: format!("no usable model is configured for the {} group", g.as_str()),
-            fields: vec![api_types::FieldError {
-                field: "models".into(),
-                reason: "no_usable_models".into(),
-            }],
-            retry_after_seconds: None,
-        }),
-        _ => Ok(()),
+    match availability::model_block(&state.pool, project_id, kind, s.isolated_tests).await? {
+        Some(b) => Err(model_refusal(b)),
+        None => Ok(()),
+    }
+}
+
+fn model_refusal(b: ModelBlock) -> AppError {
+    AppError::Client {
+        code: ErrorCode::ValidationFailed,
+        message: b.message(),
+        fields: vec![api_types::FieldError {
+            field: "models".into(),
+            reason: b.reason().into(),
+        }],
+        retry_after_seconds: None,
     }
 }
 
@@ -296,7 +305,8 @@ pub(crate) async fn create_scan(
     Ok((row, pending))
 }
 
-/// The scan type `scans.start` and schedules accept: `full` (default) or `quick` (ADR 0040).
+/// The scan type `scans.start` and schedules accept: `full` (default), `quick` (ADR 0040) or
+/// `tools_only` (ADR 0042).
 /// `reverify` is started from a finding only: `validation_failed` (`kind`, `not_allowed`).
 pub(crate) fn startable_kind(kind: Option<ScanKind>) -> AppResult<ScanKind> {
     match kind.unwrap_or(ScanKind::Full) {
@@ -305,10 +315,11 @@ pub(crate) fn startable_kind(kind: Option<ScanKind>) -> AppResult<ScanKind> {
     }
 }
 
-/// `scans.start` — resolver. `{project_id, kind?}`: the scan type (`full` by default, or
-/// `quick`); branch, models and ceilings come from the admin's configuration. A quick scan
-/// counts toward the same daily cap as a full one and cannot run beside one (one active
-/// full or quick scan per project).
+/// `scans.start` — resolver. `{project_id, kind?}`: the scan type (`full` by default, `quick`
+/// or `tools_only`); branch, models and ceilings come from the admin's configuration. A quick
+/// scan counts toward the same daily cap as a full one; a tools-only scan has its own cap and
+/// needs no model (ADR 0043). One full, quick or tools-only scan per project and branch at a
+/// time. The refusals are those `scans.availability` reports, in the same order.
 pub async fn start(
     state: &AppState,
     who: &Authenticated,
@@ -321,12 +332,13 @@ pub async fn start(
     let kind = startable_kind(p.kind)?;
     require_repository_access(state, project_id).await?;
     let s = effective(state, project_id).await?;
+    let cap = daily_cap(kind, &s);
     check_daily_cap(
         &mut *state.pool.acquire().await?,
         who,
         project_id,
         kind,
-        s.manual_scans_per_day,
+        cap,
     )
     .await?;
     require_usable_models(state, project_id, &s, kind).await?;
@@ -341,7 +353,7 @@ pub async fn start(
     .with_kind(kind);
     let mut tx = state.pool.begin().await?;
     scan_repo::lock_scan_starts(&mut tx, project_id).await?;
-    check_daily_cap(&mut tx, who, project_id, kind, s.manual_scans_per_day).await?;
+    check_daily_cap(&mut tx, who, project_id, kind, cap).await?;
     let (row, pending) = create_scan(state, &mut tx, &new).await?;
     audit::record(
         &mut *tx,
@@ -359,6 +371,69 @@ pub async fn start(
     tx.commit().await?;
     state.emit([pending]);
     scan_view(state, &row, who.is_admin()).await
+}
+
+/// `scans.availability` — member. Per startable scan type: can the caller start it now, and if
+/// not the first reason in the order `scans.start` checks (role, repository, daily cap, models,
+/// active scan). The single source of truth the UI mirrors (ADR 0043, § 6.9); nothing is
+/// queued or changed.
+pub async fn availability(
+    state: &AppState,
+    who: &Authenticated,
+    _ctx: &RequestContext,
+    p: ScanAvailabilityQuery,
+) -> AppResult<ScanAvailability> {
+    who.require_full()?;
+    let project_id = p.project_id;
+    let access = rbac::require_project(state, who, project_id, Need::Read).await?;
+    let project = repo::projects::find_active(&state.pool, project_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let s = effective(state, project_id).await?;
+    let active = availability::scan_active(&state.pool, project_id, &s.branch).await?;
+    let mut conn = state.pool.acquire().await?;
+    let mut kinds = Vec::with_capacity(STARTABLE.len());
+    for kind in STARTABLE {
+        let (used, retry) = cap_usage(&mut conn, project_id, kind).await?;
+        let cap = (!who.is_admin()).then(|| daily_cap(kind, &s));
+        let block =
+            availability::model_block(&state.pool, project_id, kind, s.isolated_tests).await?;
+        let cap_reached = cap.is_some_and(|c| used >= i64::from(c));
+        let reason = if access == api_types::ProjectAccess::Reader {
+            Some(ScanUnavailableReason::NotAllowed)
+        } else if !project.scan_ready() {
+            Some(ScanUnavailableReason::ProjectNotReady)
+        } else if cap_reached {
+            Some(ScanUnavailableReason::CapReached)
+        } else if let Some(b) = block {
+            Some(match b {
+                ModelBlock::NoConnector => ScanUnavailableReason::NoConnector,
+                ModelBlock::NoUsableModels(_) => ScanUnavailableReason::NoUsableModels,
+            })
+        } else if active {
+            Some(ScanUnavailableReason::ScanActive)
+        } else {
+            None
+        };
+        kinds.push(ScanKindAvailability {
+            kind,
+            available: reason.is_none(),
+            group: match (reason, block) {
+                (
+                    Some(ScanUnavailableReason::NoUsableModels),
+                    Some(ModelBlock::NoUsableModels(g)),
+                ) => Some(g),
+                _ => None,
+            },
+            retry_after_seconds: (reason == Some(ScanUnavailableReason::CapReached))
+                .then_some(retry),
+            reason,
+            used_today: used,
+            daily_cap: cap,
+            needs_model: availability::needs_model(kind),
+        });
+    }
+    Ok(ScanAvailability { project_id, kinds })
 }
 
 /// `scans.cancel` — resolver. Sets the cancel request; the worker stops the scan at the next

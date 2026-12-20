@@ -230,6 +230,8 @@ fn update(
             "src/a.ts#a".into(),
         ],
         scan_id: scan,
+        severity_source: SeveritySource::Rule,
+        severity_estimate: None,
     }
 }
 
@@ -247,6 +249,7 @@ fn new_finding(project: Uuid, fp: char, v: VerdictUpdate) -> NewFinding {
         end_line: Some(12),
         entry_points: vec!["http:GET /b".into(), "http:GET /a".into()],
         title: format!("SQL injection {fp}"),
+        description: None,
         verdict: v,
     }
 }

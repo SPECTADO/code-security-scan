@@ -73,7 +73,15 @@ export function stage2Schemas(c: CommonSchemas) {
     "nested",
     "too_large",
   ]);
-  const ScanKind = enumOf("ScanKind", ["full", "reverify", "quick"]);
+  const ScanKind = enumOf("ScanKind", ["full", "reverify", "quick", "tools_only"]);
+  const ScanUnavailableReason = enumOf("ScanUnavailableReason", [
+    "no_connector",
+    "no_usable_models",
+    "project_not_ready",
+    "cap_reached",
+    "scan_active",
+    "not_allowed",
+  ]);
   const ScanTrigger = enumOf("ScanTrigger", ["manual", "schedule", "bench", "reverify"]);
   const ScanStatus = enumOf("ScanStatus", [
     "queued",
@@ -189,7 +197,14 @@ export function stage2Schemas(c: CommonSchemas) {
     "false_positive",
     "accepted_risk",
   ]);
-  const FindingOutcome = enumOf("FindingOutcome", ["exploitable", "protected", "needs_review"]);
+  const FindingOutcome = enumOf("FindingOutcome", [
+    "exploitable",
+    "protected",
+    "needs_review",
+    "unverified",
+  ]);
+  const SeveritySource = enumOf("SeveritySource", ["rule", "tool"]);
+  const FindingScope = enumOf("FindingScope", ["counted", "unverified", "all"]);
   const NeedsReviewReason = enumOf("NeedsReviewReason", [
     "critic_undecided",
     "iteration_limit",
@@ -485,6 +500,7 @@ export function stage2Schemas(c: CommonSchemas) {
     decision_mode_default: req(DecisionMode),
     manual_scans_per_day: req(num),
     reverify_per_day: req(num),
+    tools_only_scans_per_day: req(num),
     updated_by: nul(c.UserRef),
     updated_at: req(str),
   });
@@ -501,6 +517,7 @@ export function stage2Schemas(c: CommonSchemas) {
     decision_mode_default: opt(DecisionMode),
     manual_scans_per_day: opt(num),
     reverify_per_day: opt(num),
+    tools_only_scans_per_day: opt(num),
   });
   const ProjectScanConfigAdmin = obj("ProjectScanConfigAdmin", {
     install_command: nul(str),
@@ -516,6 +533,7 @@ export function stage2Schemas(c: CommonSchemas) {
     decision_mode: req(DecisionMode),
     manual_scans_per_day: req(num),
     reverify_per_day: req(num),
+    tools_only_scans_per_day: req(num),
   });
   const ProjectScanConfig = obj("ProjectScanConfig", {
     project_id: req(str),
@@ -531,6 +549,7 @@ export function stage2Schemas(c: CommonSchemas) {
     deprioritised_paths: req(arrayOf(str)),
     manual_scans_per_day: nul(num),
     reverify_per_day: nul(num),
+    tools_only_scans_per_day: nul(num),
     submodules: req(SubmoduleMode),
     admin: nul(ProjectScanConfigAdmin),
     effective: req(EffectiveScanConfig),
@@ -554,6 +573,7 @@ export function stage2Schemas(c: CommonSchemas) {
     deprioritised_paths: opt(arrayOf(str)),
     manual_scans_per_day: optNul(num),
     reverify_per_day: optNul(num),
+    tools_only_scans_per_day: optNul(num),
     submodules: opt(SubmoduleMode),
   });
   const UpdateProjectScanConfigParams = obj("UpdateProjectScanConfigParams", {
@@ -686,6 +706,23 @@ export function stage2Schemas(c: CommonSchemas) {
   const StartScanParams = obj("StartScanParams", {
     project_id: req(str),
     kind: optNul(ScanKind),
+  });
+  const ScanAvailabilityQuery = obj("ScanAvailabilityQuery", {
+    project_id: req(str),
+  });
+  const ScanKindAvailability = obj("ScanKindAvailability", {
+    kind: req(ScanKind),
+    available: req(bool),
+    reason: nul(ScanUnavailableReason),
+    group: nul(AgentGroup),
+    retry_after_seconds: nul(num),
+    used_today: req(num),
+    daily_cap: nul(num),
+    needs_model: req(bool),
+  });
+  const ScanAvailability = obj("ScanAvailability", {
+    project_id: req(str),
+    kinds: req(arrayOf(ScanKindAvailability)),
   });
   const ScanCoverageQuery = obj("ScanCoverageQuery", {
     scan_id: req(str),
@@ -901,6 +938,31 @@ export function stage2Schemas(c: CommonSchemas) {
     last_result: nul(TestRunResult),
     runs: req(num),
   });
+  const SeverityEstimate = obj("SeverityEstimate", {
+    tool: req(AnalyserTool),
+    rule_id: req(str),
+    label: nul(str),
+    cvss_score: nul(num),
+  });
+  const SeverityCounts = obj("SeverityCounts", {
+    critical: req(num),
+    high: req(num),
+    medium: req(num),
+    low: req(num),
+    info: req(num),
+    total: req(num),
+  });
+  const FindingCountsQuery = obj("FindingCountsQuery", {
+    project_id: req(str),
+  });
+  const FindingCounts = obj("FindingCounts", {
+    project_id: req(str),
+    open: req(SeverityCounts),
+    protected: req(num),
+    needs_review: req(num),
+    not_model_verified: req(num),
+    unverified: req(SeverityCounts),
+  });
   const FindingListItem = obj("FindingListItem", {
     id: req(str),
     number: req(num),
@@ -917,6 +979,8 @@ export function stage2Schemas(c: CommonSchemas) {
     level: req(VerificationLevel),
     severity: req(Severity),
     computed_severity: req(Severity),
+    severity_source: req(SeveritySource),
+    counted: req(bool),
     override_active: req(bool),
     assignee: nul(c.UserRef),
     changed_since_decision: req(bool),
@@ -932,6 +996,7 @@ export function stage2Schemas(c: CommonSchemas) {
     levels: opt(arrayOf(VerificationLevel)),
     classes: opt(arrayOf(AgentClass)),
     regression: optNul(bool),
+    scope: optNul(FindingScope),
     assignee_id: optNul(str),
     changed_since_decision: optNul(bool),
     review_due: optNul(bool),
@@ -970,6 +1035,9 @@ export function stage2Schemas(c: CommonSchemas) {
     severity: req(Severity),
     computed_severity: req(Severity),
     severity_rule_version: req(num),
+    severity_source: req(SeveritySource),
+    severity_estimate: nul(SeverityEstimate),
+    counted: req(bool),
     active_override: nul(SeverityOverride),
     pending_override: nul(SeverityOverride),
     facts: nul(FindingFacts),
@@ -1255,6 +1323,7 @@ export function stage2Schemas(c: CommonSchemas) {
     ScanErrorCode,
     SubmoduleStatus,
     ScanKind,
+    ScanUnavailableReason,
     ScanTrigger,
     ScanStatus,
     ScanPhase,
@@ -1272,6 +1341,8 @@ export function stage2Schemas(c: CommonSchemas) {
     CandidateStatus,
     FindingState,
     FindingOutcome,
+    SeveritySource,
+    FindingScope,
     NeedsReviewReason,
     VerificationLevel,
     Severity,
@@ -1341,6 +1412,9 @@ export function stage2Schemas(c: CommonSchemas) {
     ScanListQuery,
     ScanListResponse,
     StartScanParams,
+    ScanAvailabilityQuery,
+    ScanKindAvailability,
+    ScanAvailability,
     ScanCoverageQuery,
     CoverageNode,
     ScanCoverageResponse,
@@ -1372,6 +1446,10 @@ export function stage2Schemas(c: CommonSchemas) {
     FindingTestSummary,
     FindingListItem,
     FindingListQuery,
+    SeverityEstimate,
+    SeverityCounts,
+    FindingCountsQuery,
+    FindingCounts,
     FindingGetParams,
     Finding,
     FindingHistoryQuery,
@@ -1446,6 +1524,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "scans.list": m(ScanListQuery, ScanListResponse),
     "scans.get": m(c.IdParams, Scan),
     "scans.start": m(StartScanParams, Scan),
+    "scans.availability": m(ScanAvailabilityQuery, ScanAvailability),
     "scans.cancel": m(c.IdParams, Scan),
     "scans.coverage": m(ScanCoverageQuery, ScanCoverageResponse),
     "scans.candidates": m(ScanItemsQuery, CandidatePage),
@@ -1454,6 +1533,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "scans.llm_calls": m(LlmCallsQuery, LlmCallsResponse),
     "scans.llm_payload.get": m(LlmPayloadParams, LlmPayload),
     "findings.list": m(FindingListQuery, FindingListItemPage),
+    "findings.counts": m(FindingCountsQuery, FindingCounts),
     "findings.get": m(FindingGetParams, Finding),
     "findings.history": m(FindingHistoryQuery, FindingHistoryResponse),
     "findings.comments.list": m(c.IdParams, arrayOf(FindingComment)),
@@ -1522,6 +1602,9 @@ export type Stage2Mirror = {
   ScanListQuery: S.ScanListQuery;
   ScanListResponse: S.ScanListResponse;
   StartScanParams: S.StartScanParams;
+  ScanAvailabilityQuery: S.ScanAvailabilityQuery;
+  ScanKindAvailability: S.ScanKindAvailability;
+  ScanAvailability: S.ScanAvailability;
   ScanCoverageQuery: S.ScanCoverageQuery;
   CoverageNode: S.CoverageNode;
   ScanCoverageResponse: S.ScanCoverageResponse;
@@ -1553,6 +1636,10 @@ export type Stage2Mirror = {
   FindingTestSummary: S.FindingTestSummary;
   FindingListItem: S.FindingListItem;
   FindingListQuery: S.FindingListQuery;
+  SeverityEstimate: S.SeverityEstimate;
+  SeverityCounts: S.SeverityCounts;
+  FindingCountsQuery: S.FindingCountsQuery;
+  FindingCounts: S.FindingCounts;
   FindingGetParams: S.FindingGetParams;
   Finding: S.Finding;
   FindingHistoryQuery: S.FindingHistoryQuery;

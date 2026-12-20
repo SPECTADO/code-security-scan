@@ -108,6 +108,9 @@ pub struct ScanSettings {
     pub decision_mode_default: DecisionMode,
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
+    /// User-started tools-only scans per project and UTC day (D10, ADR 0043); a separate cap
+    /// from `manual_scans_per_day`.
+    pub tools_only_scans_per_day: i16,
     pub updated_by: Option<UserRef>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: Timestamp,
@@ -144,6 +147,8 @@ pub struct UpdateScanSettingsRequest {
     pub manual_scans_per_day: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverify_per_day: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_only_scans_per_day: Option<i16>,
 }
 
 /// Admin-only part of a project's scan configuration.
@@ -165,6 +170,7 @@ pub struct EffectiveScanConfig {
     pub decision_mode: DecisionMode,
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
+    pub tools_only_scans_per_day: i16,
 }
 
 /// A project's scan configuration. Commands and egress hosts only for admins (`admin`, § 21.1).
@@ -183,6 +189,7 @@ pub struct ProjectScanConfig {
     pub deprioritised_paths: Vec<String>,
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
+    pub tools_only_scans_per_day: Option<i16>,
     /// Git submodule policy (D12).
     pub submodules: SubmoduleMode,
     pub admin: Option<ProjectScanConfigAdmin>,
@@ -263,6 +270,12 @@ pub struct UpdateProjectScanConfigRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub reverify_per_day: Option<Option<i16>>,
+    #[serde(
+        default,
+        with = "crate::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tools_only_scans_per_day: Option<Option<i16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submodules: Option<SubmoduleMode>,
 }
@@ -282,7 +295,7 @@ pub struct ScanSchedule {
     pub cron: String,
     pub time_zone: String,
     pub branch: Option<String>,
-    /// `full` or `quick` (ADR 0040).
+    /// `full`, `quick` (ADR 0040) or `tools_only` (ADR 0042).
     pub kind: crate::scans::ScanKind,
     pub enabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]

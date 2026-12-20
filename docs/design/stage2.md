@@ -100,8 +100,8 @@ Three independent dimensions describe a finding (D3; kept apart on purpose):
 
 | dimension | values | set by |
 |---|---|---|
-| lifecycle `state` | `new`, `confirmed`, `fixed`, `false_positive`, `accepted_risk` (plus the `regression` flag) | resolvers; the scanner sets `new`, `fixed` and the regression flag |
-| verification `outcome` | `exploitable`, `protected`, `needs_review` | the Critic (resolvers resolve `needs_review`) |
+| lifecycle `state` | `new`, `confirmed`, `fixed`, `false_positive`, `accepted_risk` (plus the `regression` flag) | resolvers; the scanner sets `new`, `fixed` and the regression flag, and `false_positive` only for an unverified finding the Critic refuted (§ 6.9) |
+| verification `outcome` | `exploitable`, `protected`, `needs_review`, `unverified` | the Critic (resolvers resolve `needs_review`); `unverified` = reported by the analysers only, set by a tools-only scan (§ 6.9, ADR 0043) |
 | verification `level` | `code_only`, `critic`, `isolated_test`, `live` (stage 4) | the pipeline |
 
 `code_only` is the level of a `needs_review` finding the Critic could not decide. The scanner writes
@@ -192,6 +192,7 @@ CREATE TABLE scan_settings (            -- exactly one row, id = 1
   decision_mode_default text NOT NULL DEFAULT 'off' CHECK (... 'off','shadow','active'),  -- § 18
   manual_scans_per_day smallint NOT NULL DEFAULT 4,         -- resolver/admin-started scans per project (§ 24, cost abuse)
   reverify_per_day smallint NOT NULL DEFAULT 20,            -- re-verification requests per project
+  tools_only_scans_per_day smallint NOT NULL DEFAULT 24,    -- user-started tools-only scans (§ 6.9, D10, ADR 0043)
   updated_by uuid NULL, updated_at timestamptz
 );
 CREATE TABLE project_scan_configs (     -- one row per project, NULL column = inherit global
@@ -205,6 +206,7 @@ CREATE TABLE project_scan_configs (     -- one row per project, NULL column = in
   extra_egress_hosts text[] NOT NULL DEFAULT '{}',
   deprioritised_paths text[] NOT NULL DEFAULT '{}',        -- globs moved to the end, never excluded (D1)
   manual_scans_per_day smallint NULL, reverify_per_day smallint NULL,   -- NULL = inherit
+  tools_only_scans_per_day smallint NULL,                  -- NULL = inherit (§ 6.9)
   submodules text NOT NULL DEFAULT 'list' CHECK (submodules IN ('list','fetch_github')),  -- D12, § 7.6
   updated_by uuid NULL, updated_at timestamptz
 );
@@ -364,6 +366,7 @@ CREATE TABLE analyser_hits (id bigint identity PK, scan_id uuid REFERENCES scans
   tool text, rule_id text, file_path text, start_line int, end_line int, tool_severity text,
   message text CHECK (char_length(message) <= 2000), cwe text[] NOT NULL DEFAULT '{}',
   package text NULL, package_version text NULL, advisory_id text NULL,   -- trivy, osv-scanner
+  cvss_score text NULL,                      -- advisory CVSS base score '0'..'10' (tool estimate, § 6.9)
   secret_redacted boolean NOT NULL DEFAULT false, hit_fingerprint text NOT NULL,
   disposition text NOT NULL DEFAULT 'pending' CHECK (disposition IN ('pending','used_in_candidate',
   'dismissed_by_hunter','not_reviewed')));
@@ -400,7 +403,7 @@ CREATE TABLE findings (
   context_unit_refs text[] NOT NULL,         -- frozen unit set of the context fingerprint (§ 14.2)
   state text NOT NULL DEFAULT 'new' CHECK (state IN ('new','confirmed','fixed','false_positive','accepted_risk')),
   is_regression boolean NOT NULL DEFAULT false,
-  outcome text NOT NULL CHECK (outcome IN ('exploitable','protected','needs_review')),
+  outcome text NOT NULL CHECK (outcome IN ('exploitable','protected','needs_review','unverified')),  -- unverified: § 6.9
   needs_review_reason text NULL CHECK (needs_review_reason IN ('critic_undecided',
      'iteration_limit','conflicting_ensemble','verification_failed','context_too_large')),
   needs_review_note text NULL,
@@ -408,6 +411,10 @@ CREATE TABLE findings (
   severity text NOT NULL CHECK (severity IN ('critical','high','medium','low','info')),   -- effective
   computed_severity text NOT NULL,           -- rule output from facts (before protected/override)
   severity_rule_version smallint NOT NULL,
+  severity_source text NOT NULL DEFAULT 'rule' CHECK (severity_source IN ('rule','tool')),  -- tool: analyser estimate (§ 6.9)
+  severity_estimate jsonb NULL,              -- {tool, rule_id, label, cvss_score}: basis of a tool estimate
+  counted boolean GENERATED ALWAYS AS (outcome <> 'unverified'
+     OR cwe_class IN ('hardcoded_secret','vulnerable_dependency')) STORED,  -- main counts (§ 6.9)
   active_override_id uuid NULL,
   facts jsonb NOT NULL, cvss_vector text NULL, cvss_score numeric(3,1) NULL,
   exploit_path jsonb NULL, code_context_fingerprint text NOT NULL,
@@ -424,8 +431,11 @@ CREATE TABLE findings (
   CHECK (state <> 'accepted_risk' OR accepted_risk_reason IS NOT NULL),
   CHECK (state <> 'false_positive' OR false_positive_reason IS NOT NULL),
   CHECK ((outcome = 'needs_review') = (needs_review_reason IS NOT NULL)),
-  CHECK (outcome <> 'protected' OR level <> 'code_only')  -- migration 20261220000009, § 29.1 item 20
+  CHECK (outcome <> 'protected' OR level <> 'code_only'),  -- migration 20261220000009, § 29.1 item 20
+  CHECK (outcome <> 'unverified' OR level = 'code_only'),   -- migration 20261220000011, § 6.9
+  CHECK (severity_source = 'rule' OR outcome = 'unverified')
 );
+CREATE INDEX findings_counted_idx ON findings (project_id, counted, state, severity);
 CREATE INDEX findings_list_idx ON findings (project_id, state, severity);
 CREATE INDEX findings_outcome_idx ON findings (project_id, outcome);
 CREATE INDEX findings_assignee_idx ON findings (assignee_id) WHERE assignee_id IS NOT NULL;
@@ -1089,11 +1099,99 @@ detail carries the counters (`hits`, `hits_without_class`, `hits_unresolved`, `i
 `quick`; `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`).
 Schedules carry a `kind` (default `full`). A quick scan counts toward `manual_scans_per_day`
 together with full scans (D10) and shares the one-active-scan rule (`scans_one_active_uq` covers
-`full` and `quick`).
+`full`, `quick` and `tools_only`). Open unverified findings (§ 6.9) are picked up through the
+coverage rule: a hit of the same identity merges into the finding (its analyser rules recorded),
+and `rescan_existing` always re-examines a covered unverified finding with the Critic (never reuses
+a verdict into it; a decided verdict cached for its identity and code is applied by the task
+without a model call).
 
 **Benchmark.** `scanctl bench run --kind quick` runs the suite with quick scans; `raw.json` and
 `bench_runs.scan_kind` record the type, the score report prints it, and quick runs are reported
 separately. The D7 threshold and the decision-layer gate (§ 18) read full-scan runs only.
+
+### 6.9 Tools-only scan (ADR 0042, D15; ADR 0043)
+
+A tools-only scan runs the classic analysers and stores what they report **without any model
+call**: no agent, no LLM connector, no budget. It is the scan type usable before an LLM provider is
+configured. It shares the scan row (`scans.kind = 'tools_only'`), lifecycle, fingerprints and
+permissions of the other types.
+
+**Phases.** `source`, `sandbox`, `index` ∥ `analysers`, `plan`, `finalise`, `cleanup`. `prepare`,
+`mapping`, `hunt`, `isotest` and `report` are `skipped` with the reason `tools_only`. The `source`
+phase resolves no models: `config_snapshot` has no `models` and `decision_mode_applied = off`.
+The cost ceiling is 0 and the token ceiling none. The worker also refuses to build an LLM client
+for a tools-only scan (`ScanRuntime::llm`), so a phase that reached for a model by mistake fails
+instead of calling one.
+
+**Plan.** Hits are classified, resolved to identities and merged across tools exactly as in a
+quick scan (§ 6.8, `quick::group_hits`); at most 500 identities (`tools_only::MAX_FINDINGS`) in tier
+order, the rest stay `pending`. No candidate rows and no tasks are written; the merged hits are
+marked `used_in_candidate`. Per identity:
+
+- an existing `fixed` finding is left alone: a tools-only scan never reopens (only a Critic verdict
+  does, as a regression);
+- any other existing finding is only marked seen (`last_seen_scan_id`; `last_verified_scan_id` is
+  not touched); for an unverified one the hit's analyser rules are recorded (`analyser_rules`, the
+  quick-scan coverage rule). State, outcome, level and severity never change, so a verified finding
+  is never downgraded and nothing is closed (D6);
+- a new identity whose decided Critic verdict is cached for the same code (§ 14.3) gets that verdict
+  applied without a model call (a refuted one is not stored);
+- otherwise an **unverified finding** is created: outcome `unverified`, level `code_only`, state
+  `new`; the title from the tool's rule, the description "reported by static analysis only" plus
+  the tools' rule and message lines (masked, at most 8000 characters; the Reporter is not called);
+  evidence the reported lines; facts `{}`; the tool estimate as severity.
+
+**Tool estimate.** `severity_source = 'tool'` and `severity_estimate = {tool, rule_id, label,
+cvss_score}` of the most severe hit (rule id and label are tool output: masked like every stored
+analyser text, capped at 200 and 32 characters). Per hit: the advisory's CVSS base score when the tool reports
+one (`analyser_hits.cvss_score`: trivy the highest V4/V3 score of its sources, osv-scanner the
+group's maximum severity) by the CVSS bands (0 info, 0.1–3.9 low, 4.0–6.9 medium, 7.0–8.9 high,
+9.0–10 critical); else the tool label (`CRITICAL` critical; `HIGH`, `ERROR` high; `MEDIUM`,
+`MODERATE`, `WARNING` medium; `LOW`, `INFO`, `NOTE` low); else the tool default (gitleaks high,
+others medium). The UI labels it "tool estimate". A Critic verdict replaces it by the fixed rule
+(§ 12) and sets `severity_source = 'rule'`; the estimate stays as history. A severity override is
+refused while the finding is unverified (`conflict`).
+
+**Counting.** `findings.counted` decides what is a regular finding: every finding except
+unverified ones, but unverified leaked secrets (`hardcoded_secret`) and vulnerable dependencies
+(`vulnerable_dependency`) count, marked "not verified by a model". `findings.list` returns counted
+findings unless `scope` is `unverified` or `all`; `findings.counts` returns the open counted
+findings by severity (protected apart), `needs_review`, `not_model_verified` and the open unverified
+findings by severity. Scan summaries count `new`, `open` and `severity_open` over counted findings
+and add `unverified_new`, `unverified_open` and `unverified_dismissed`. `finding.created` is
+published for counted findings only; every creation is audited (`finding.created` with the
+outcome).
+
+**Verification later.** A quick (§ 6.8) or full scan picks open unverified findings up for the
+Critic (quick: only those its completed analysers cover, ADR 0041). A confirmation turns the finding
+into a regular one in place (outcome, level, rule severity). A refutation of a `new` unverified
+finding **dismisses** it: state `false_positive`, the Critic's reason, no acting user, history
+`state_changed` with `dismissed_by: critic`, audit `finding.dismissed`; with "fixed" and changed
+code it becomes `fixed`. A user-confirmed unverified finding is never dismissed (it becomes
+`needs_review`). A later tools-only scan reporting a dismissed finding only marks it seen.
+
+**Starting, availability and caps.** `scans.start {kind: "tools_only"}` needs no connector, model
+or budget. `scans.availability {project_id}` (member) returns per startable type whether the caller
+can start it now and else the first reason in `scans.start`'s order: `not_allowed` (reader),
+`project_not_ready` (repository access, ADR 0039), `cap_reached` (with `retry_after_seconds`),
+`no_connector` (no enabled connector), `no_usable_models` (with the first missing `group`),
+`scan_active`; plus `used_today`, `daily_cap` (absent for admins) and `needs_model`. The rules live
+in `app_core::availability`, which `scans.start`, `scans.availability` and the scheduler share; a
+model type is refused with `validation_failed`, field `models`, reason `no_connector` or
+`no_usable_models`, and a schedule of it is skipped and audited with the same reason. Whether a
+worker runs is not reported (no cheap, reliable signal). D10: tools-only scans have their own cap
+`tools_only_scans_per_day` (default 24, 0–1000, global and per project); they do not count toward
+`manual_scans_per_day`; admins are not capped; they share `scans_one_active_uq`.
+
+**Summary.** `summary.tools_only = {tools: {tool: status}, hits, unverified_created,
+counted_created, seen_existing, fixed_not_reopened, reused_verdicts, known_rejected,
+hits_without_class, over_cap, not_looked_for, statement}`; `statement` says that the reports were
+stored without model verification, that authorization, business-logic and other cross-application
+flaws were not looked for, and names the analysers that did not complete.
+
+**Benchmark.** `scanctl bench run --kind tools_only`; runs are recorded and reported per type
+(`bench_runs.scan_kind`), unverified findings score as reported, and only full runs feed the
+decision-layer gate.
 
 ---
 
@@ -1168,7 +1266,7 @@ it can create a privileged container; the broker is the component that guarantee
 | `semgrep` | `semgrep/semgrep:1.188.0@sha256:6b9720fe…` (re-resolve at implementation) | `--metrics off --disable-version-check --config /rules --json` |
 | `gitleaks` | `ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0…` | `dir` mode, `--redact`, JSON report to stdout |
 | `trivy` | `ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47…` | `fs`, JSON, `--skip-version-check --disable-telemetry`, DB from the read-only volume `css_trivy_db` (offline flags verified against the docs at implementation) |
-| `gosec` | `ghcr.io/securego/gosec:2.30.0@sha256:7bcf1edb…` | `-fmt=json -no-fail -quiet ./...` in `/work/src`, only when the tree has a root `go.mod`; `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local`, module cache from the prepare volume when present (without it, packages that cannot be type-checked are listed as "type check incomplete") |
+| `gosec` | `ghcr.io/securego/gosec:2.30.0@sha256:7bcf1edb…` | `-fmt=json -no-fail ./...` in `/work/src` (report on stdout, progress log on stderr; never `-quiet`, which prints nothing when nothing is found), only when the tree has a root `go.mod`; `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local`, module cache from the prepare volume when present (without it, packages that cannot be type-checked are listed as "type check incomplete") |
 | `osv_scanner` | `ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc…` | `scan source --offline --no-call-analysis=all --allow-no-lockfiles --format json --recursive /work/src`, DB from the read-only volume `css_osv_db` (`OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv/db`); exit 0, 1 (vulnerabilities) and 128 (no packages) are success |
 
 Exact image versions and digests for node and golang are chosen at implementation under
@@ -1565,7 +1663,7 @@ fixed (re-examination only): true | false | unknown
 |---|---|---|
 | `exploitable` | finding created: outcome `exploitable`, level `critic` | stays; outcome `exploitable`; facts and severity updated |
 | `protected` | finding created: outcome `protected`, level `critic`, controls stored | outcome `protected` (shown apart, lowered severity) |
-| `refuted` | not a finding; candidate `rejected` (listed in the scan detail, kept for the benchmark and audit) | if `fixed = true` **and** the code changed since the last verification (the code context fingerprint over the finding's frozen unit set differs, § 14.2, or a unit of that set is gone): state `fixed` (closed, Critic evidence attached); otherwise `needs_review` with `critic_undecided` (a refutation of a previously verified finding is not trusted on its own, and "fixed" without any code change, e.g. after a threat model or prompt change invalidated the cache, is a changed opinion, not a fix) |
+| `refuted` | not a finding; candidate `rejected` (listed in the scan detail, kept for the benchmark and audit) | if `fixed = true` **and** the code changed since the last verification (the code context fingerprint over the finding's frozen unit set differs, § 14.2, or a unit of that set is gone): state `fixed` (closed, Critic evidence attached); otherwise `needs_review` with `critic_undecided` (a refutation of a previously verified finding is not trusted on its own, and "fixed" without any code change, e.g. after a threat model or prompt change invalidated the cache, is a changed opinion, not a fix). Exception: an open `new` finding with outcome `unverified` (only the analysers reported it, § 6.9) is dismissed as `false_positive` with the Critic's reason (`fixed` with changed code: state `fixed`) |
 | `undecided` | finding created: outcome `needs_review`, level `code_only`, reason and note | outcome `needs_review` |
 | task failed (all models failed, schema invalid twice, iteration cap) | finding created: `needs_review` with `verification_failed` or `iteration_limit` | `needs_review` with the same reason |
 
@@ -1600,8 +1698,10 @@ context; at most one active per finding and `reverify_per_day` per project).
 ### 11.6 Exploit path as evidence
 
 The worker cuts `finding_evidence` excerpts for source, steps, sink and controls from the snapshot
-(± 5 lines, at most 200 lines per excerpt). These excerpts are what findings keep of the code after
-the clone is deleted.
+(± 2 lines, at most 40 lines and 20 excerpts per finding; `scan::evidence`). An excerpt is masked
+whole first and then capped: at most 400 characters per line (a cut line ends in `…`) and 16,000
+characters in all, so minified files stay within the column limit. These excerpts are what
+findings keep of the code after the clone is deleted.
 
 ---
 
@@ -1802,6 +1902,7 @@ transition writes a `finding_events` row and an audit entry):
 | `new`/`confirmed` -> `fixed` | scanner only | Critic confirmed the fix (§ 14.4); resolvers cannot close a finding by hand (rule "never close without the Critic"); they request re-verification instead |
 | `false_positive`/`accepted_risk` -> `new` | resolver, admin | reopen, reason required |
 | `fixed` -> `new` (+ regression) | scanner | found again and verified |
+| `new` -> `false_positive` (unverified only) | scanner | the Critic refuted an unverified finding nobody decided on; reason = the Critic's note, no acting user, audit `finding.dismissed` (§ 6.9, ADR 0043) |
 
 Other actions: assign/unassign (resolver, admin; assignee must be an admin or a member of the
 project), comment (resolver, admin; readers read), request re-verification (resolver, admin), propose
@@ -1870,9 +1971,11 @@ creates the scan (trigger `schedule`, the schedule's branch or the project's) un
 active for project and branch (`scans_one_active_uq`; the run is then recorded as skipped), and sets
 `next_run_at` to the next occurrence after now. Missed runs during downtime collapse into one run.
 Scheduled scans use the admin's configuration only; archived projects are skipped. Each schedule
-has a `kind`, `full` (default) or `quick` (§ 6.8), so a project can run a quick scan often and a
-full scan rarely; `projects.schedules.put` without `kind` keeps the stored type (new schedule:
-`full`).
+has a `kind`, `full` (default), `quick` (§ 6.8) or `tools_only` (§ 6.9), so a project can run a
+quick scan often and a full scan rarely; `projects.schedules.put` without `kind` keeps the stored
+type (new schedule: `full`). A schedule whose type needs models that are not configured is skipped
+and audited (`scan.schedule_skipped`, reason `no_connector` or `no_usable_models`, with the kind),
+the same check `scans.start` makes; a tools-only schedule needs none.
 
 ---
 
@@ -2070,16 +2173,18 @@ the existing "file downloads" category).
 | `projects.registries.put` | project-admin+reauth | creates or replaces one; `token` write-only (absent = keep, `null` = remove); a changed `url`/`kind`/`scope` clears the stored token unless a new one is sent; at most 10 per project |
 | `projects.registries.delete` | project-admin | deletes the row and its secret |
 | `projects.schedules.list` | member | |
-| `projects.schedules.put` / `.delete` | project-admin | `put` takes `kind?` (`full`/`quick`; `reverify` -> `not_allowed`) |
+| `projects.schedules.put` / `.delete` | project-admin | `put` takes `kind?` (`full`/`quick`/`tools_only`; `reverify` -> `not_allowed`) |
 | `scans.list` | member | `{project_id, status?, before?, limit}` keyset by `created_at` |
 | `scans.get` | member | phases, budget, partial reasons, estimate, summary, threat-model flags |
-| `scans.start` | resolver | `{project_id, kind?}`: `kind` `full` (default) or `quick` (§ 6.8; `reverify` -> `validation_failed`, `kind`, `not_allowed`); everything else from the admin's configuration (branch, models, ceiling); `conflict` if a full or quick scan is active; refuses when the type's required groups have no usable model (`validation_failed`, `models`, `no_usable_models`; full: every group but `decision`, `test_writer` only with isolated tests; quick: `critic`, `reporter`); `validation_failed` (`repository`, `credential_required`) when the project has no credential and its repository is not verified public (ADR 0039, § 6.1); `too_many_requests` beyond `manual_scans_per_day` for the project (admins are not limited, D10) |
+| `scans.start` | resolver | `{project_id, kind?}`: `kind` `full` (default), `quick` (§ 6.8) or `tools_only` (§ 6.9) (`reverify` -> `validation_failed`, `kind`, `not_allowed`); everything else from the admin's configuration (branch, models, ceiling); `conflict` if a full, quick or tools-only scan is active; refuses a type that needs models when none is configured (`validation_failed`, `models`, `no_connector` when no LLM connector is enabled, else `no_usable_models` when a required group has no usable model; full: every group but `decision`, `test_writer` only with isolated tests; quick: `critic`, `reporter`; tools-only: none); `validation_failed` (`repository`, `credential_required`) when the project has no credential and its repository is not verified public (ADR 0039, § 6.1); `too_many_requests` beyond `manual_scans_per_day` (full and quick) or `tools_only_scans_per_day` (tools-only) for the project (admins are not limited, D10) |
+| `scans.availability` | member | `{project_id}` -> per startable type `{kind, available, reason?, group?, retry_after_seconds?, used_today, daily_cap?, needs_model}`; reasons `not_allowed`, `project_not_ready`, `cap_reached`, `no_connector`, `no_usable_models`, `scan_active` in `scans.start`'s order (§ 6.9); read-only |
 | `scans.cancel` | resolver | |
 | `scans.coverage` | member | `{scan_id, path_prefix?, gaps_only, page}` aggregated by directory/file, drill-down to units |
 | `scans.candidates` | member | rejected and unverified candidates of a scan (optional `statuses` filter) |
 | `scans.analyser_hits` | member | with dispositions; secrets redacted |
 | `scans.usage` | member | tokens and cost per group and model |
-| `findings.list` | member | filters: state, outcome, severity, level, class, regression, assignee, `changed_since_decision`, review due, path prefix, text; sort; offset pagination |
+| `findings.list` | member | filters: state, outcome, severity, level, class, regression, assignee, `changed_since_decision`, review due, path prefix, text, `scope` (`counted` default, `unverified`, `all`; § 6.9); sort; offset pagination |
+| `findings.counts` | member | `{project_id}` -> open counted findings by severity, `protected`, `needs_review`, `not_model_verified`, open unverified findings by severity (§ 6.9) |
 | `findings.get` | member | facts with reasons, CVSS, exploit path, evidence, controls, test summary, override status |
 | `findings.history` | member | `finding_events`, keyset |
 | `findings.comments.list` | member | |
@@ -2088,7 +2193,7 @@ the existing "file downloads" category).
 | `findings.assign` | resolver | |
 | `findings.resolve_review` | resolver | `{id, action: confirm \| false_positive \| reverify, note}` |
 | `findings.reverify` | resolver | creates a `reverify` scan (§ 11.5) with `reverify_ceiling_micros`; `conflict` if one is active for the finding; `too_many_requests` beyond `reverify_per_day` (admins are not limited, D10); same repository-access rule as `scans.start` |
-| `findings.severity.propose` | resolver | reason required |
+| `findings.severity.propose` | resolver | reason required; `conflict` on an unverified finding (tool estimate, § 6.9) |
 | `findings.severity.decide` | project-admin | approve/reject with note |
 | `findings.severity.withdraw` | resolver (own request) | |
 | `findings.test.get` | member | test code (plain text) and runs |
@@ -2155,7 +2260,7 @@ Feature folders: `web/src/features/scans/`, `web/src/features/findings/`,
   after}`),
   `scan_schedule.create|update|delete`, `scan.start|cancel` (user), `scan.finish` and
   `scan.schedule_skipped` (system), `finding.state_change|assign|comment|reverify|resolve_review`,
-  `finding.severity_propose|severity_decide|severity_withdraw`, `finding.created|fixed|regression`
+  `finding.severity_propose|severity_decide|severity_withdraw`, `finding.created|fixed|regression|dismissed`
   (system), `threat_model.propose` (system), `threat_model.approve|reject|edit`,
   `threat_model.change_request.create|decide`, `verdict_cache.invalidate`, `llm_payload.view`, `sandbox.create|destroy`
   (system), `bench.run` (cli).
@@ -3251,6 +3356,115 @@ Interfaces, implementers and consumers are indexed in `docs/design/stage2-interf
       (user 10001, read-only root, no capabilities, volume mounts only, network `none` for the
       scans, the osv volume writable only by the update; no request field); parser caps and the
       masking of every stored hit text.
+30. **Tools-only scan record (2026-12-20; ADR 0042, D15; ADR 0043).** Built as § 6.9.
+    - **Schema** (`migrations/20261220000011_tools_only_scan.sql`): `tools_only` in the kind CHECKs
+      of `scans`, `scan_schedules`, `bench_runs` and in `scans_one_active_uq`; outcome
+      `unverified` (level `code_only` by CHECK); `findings.severity_source`, `severity_estimate`
+      and the generated `counted` with `findings_counted_idx`; `analyser_hits.cvss_score`;
+      `tools_only_scans_per_day` in `scan_settings` (default 24) and `project_scan_configs`.
+      Existing grants cover the new columns.
+    - **Core:** `app_core::availability` (required groups per type, `model_block`,
+      `blocking_group` moved from the API, `scan_active`); `verdict::effect` gives
+      `Dismiss` for a refuted `new` unverified finding (`Fixed` when fixed and changed);
+      `lifecycle::check_dismissal`; `repo::findings::dismiss_unverified`, `counts`, the `scope`
+      filter (default `AND counted`); `apply_verdict` refuses `unverified` and tool severities and
+      always writes `severity_source = rule`.
+    - **Worker:** `scan::tools_only` (plan, tool estimate, summary); `quick::group_hits` shared by
+      both; `state` skips `prepare`, `mapping`, `hunt`, `isotest`, `report` with `tools_only`;
+      `source` resolves no models for it; `rescan_existing` re-examines open unverified findings
+      (never reuse); the re-examination task applies a cached decided verdict before calling the
+      Critic and frames the tool text as data; `verdicts::apply` handles `Dismiss` (quick scans
+      only for covered findings); `finalise` counts over `counted` and adds the unverified
+      counters; the scheduler skips model types without models (audited).
+    - **API:** `scans.availability`, `findings.counts` (both member); `scans.start` reasons
+      `no_connector` / `no_usable_models` and the separate tools-only cap; `findings.list`
+      `scope`; finding DTOs carry `severity_source`, `severity_estimate`, `counted`;
+      `findings.severity.propose` refuses unverified findings. Audit action `finding.dismissed`.
+    - **CLI and broker:** `scanctl bench run --kind tools_only` (reported per type, unverified
+      findings score as reported); `scanctl doctor` reports the osv-scanner DB (per-ecosystem
+      archive age via the broker helper `osv_metadata`, thresholds as trivy's, missing ecosystems
+      warn).
+    - **Tests:** `scan_flow` (no model call or resolution and no configured connector; skipped
+      phases; unverified findings with tool estimates and `counted`; a second run only marks seen;
+      never closes, reopens or downgrades; quick and full scans verify or dismiss unverified
+      findings; schedules of a model type without models are skipped with the typed reason);
+      `stage2_ops` (availability per role and reason, tools-only start without models, separate
+      cap, override validation, counts and `scope`, severity proposal refused);
+      `tools_only::tests`, `doctor::tests::osv_database_state`, verdict and lifecycle unit tests.
+      `scan_flow` limits concurrent test databases to three (`DB_SLOTS`): with five more tests the
+      parallel pools exceeded PostgreSQL's default 100 connections (`PoolTimedOut`).
+    - **Gate review (2026-12-20):** the worker now refuses to build an LLM client for a
+      tools-only scan (`ScanRuntime::llm`, unit test `a_tools_only_scan_never_gets_an_llm_client`),
+      a second guard behind the skipped phases and the zero cost ceiling; the rule id and label of
+      `severity_estimate` pass through the masking set like the other stored tool text
+      (`tools_only::tests`); `stage2_ops` also checks that a reader cannot start a tools-only scan
+      (403) and a non-member gets not-found.
+    - **Bug found in the dry run (2026-12-20):** a tools-only scan of a small public Go repository
+      failed in `plan` with `finding_evidence_excerpt_check`. Root cause: `evidence::excerpt`
+      capped excerpts by lines (40) but not by characters, and the repository's minified
+      JavaScript and CSS have single lines of 30,000 to 540,000 characters. Every scan type shares
+      this code; tools-only reached it first because every analyser hit gets evidence there. Fix:
+      the excerpt is masked whole first and then capped at 400 characters per line and 16,000 in
+      all (§ 11.6). Test `evidence::tests::excerpts_of_minified_files_are_capped_by_characters`.
+    - **Bug found while setting up the dry run (2026-12-20, from stage 2):** the broker's
+      configuration defaulted `SANDBOX_DEPLOYMENT` to `code-security-scan`, so `Broker::discover`
+      never took the label from the compose project as documented; two deployments on one Docker
+      host shared the `css.deployment` label and each broker's start-up sweep removed the other's
+      sandbox objects. The configured value is now empty unless set
+      (`config::tests::the_deployment_label_is_discovered_unless_configured`; the dry run's broker
+      reported its own project as the label).
+    - **Bug found in the dry run (2026-12-20, from the quick scan):** gosec was recorded `failed`
+      ("malformed Gosec output: empty output") on a Go repository. Root cause: the template passed
+      `-quiet`, which in gosec means "only show output when issues are found"; without the prepare
+      phase's module cache (quick and tools-only scans) no package type-checks, gosec finds
+      nothing and printed nothing. The flag is dropped (stdout stays the JSON report, the
+      progress log goes to stderr, which the broker keeps apart). Test
+      `templates::tests::gosec_always_prints_its_report`.
+    - **Not done:** a "no worker running" availability reason. The web UI is item 31.
+31. **Tools-only scan UI record (2026-12-20; ADR 0042, ADR 0043; § 22).** The web part of
+    item 30, built on `scans.availability`, `findings.counts` and the new finding fields.
+    - **Start dialog and schedule form** (`features/scans/ScansTab.tsx`, `parts.tsx`
+      `ScanKindChoice`, `availability.ts`, `UnavailableReason.tsx`): all three types with a
+      one-line explanation and "needs a language model" or "no model needed". A type the server
+      says cannot be started is inactive (dashed, radio disabled) with the reason in plain words;
+      an administrator also gets a link (LLM connectors for `no_connector`, agent groups for
+      `no_usable_models`, project settings for `project_not_ready`), others a sentence that says
+      to ask an administrator. The first startable type is preselected until the person chooses.
+      The cap row comes from the entry (`used_today` of `daily_cap`, per type; administrators are
+      not capped); tools-only shows "Cost: none". The schedule form disables a type only for the
+      reasons that belong to the type (`no_connector`, `no_usable_models`), not for the moment
+      (cap, scan running). The server still checks every start; `no_connector` is also mapped
+      in `scans/errors.ts`. Cache: the `scan.*`, `llm_connector.*`, `llm_model.updated`,
+      `agent_config.updated`, `scan_settings.updated` and `project.scan_config.updated` events
+      invalidate `scans.availability`; `finding.*` and `severity_override.updated` invalidate
+      `findings.counts` (`api/queries.ts`).
+    - **Scan list and detail:** a "Tools-only scan" badge in the list; the detail has the note
+      "nothing was verified by a model" with a link to the unverified findings, the budget card
+      says no model was called, the Summary tab shows the unverified counters
+      (`unverified_new`, `unverified_open`, `unverified_dismissed`) and the `summary.tools_only`
+      counters and tool runs (`ToolsOnlyCards.tsx`), and "Not scanned" lists what was not looked
+      for (no verification, authorisation, business logic, tools that did not complete) instead
+      of the coverage tree.
+    - **Findings:** a fourth tab "Unverified" (`scope: unverified`, open states) with its own
+      counter and an explanatory line; "Open" keeps the default scope and now includes the
+      outcome `unverified` (counted secrets and dependencies); "Closed" uses `scope: all` so a
+      finding the Critic dismissed stays visible. The outcome badge reads "Unverified", or "Not
+      verified by a model" when `counted`; severity of source `tool` is marked "tool estimate".
+      The detail page shows a banner with the tool, rule, label and CVSS score of
+      `severity_estimate`, says whether the finding counts, offers no severity proposal
+      (the API answers 409) and labels a false positive without an acting user "dismissed
+      automatically".
+    - **Overview:** the counters come from `findings.counts` (the old per-severity list calls
+      missed counted unverified findings); protected and unverified findings are linked apart,
+      and a note says how many open findings no model has verified.
+    - **Settings:** `tools_only_scans_per_day` in the global scan settings and the project
+      scanning settings.
+    - **Mock and tests:** `web/mock` implements `scans.availability` (from the mock's connectors
+      and agent groups), `findings.counts`, `scope`, tools-only starts and seed data;
+      `web/tests/tools-only.test.tsx`; the mock end-to-end script has a tools-only section that
+      disables the connectors through the UI and re-enables them.
+    - **Not done:** an indication that no worker is running (item 30); the tools-only scan is not
+      offered from a finding (re-verification stays a model scan).
 
 **Tests required per package**
 

@@ -39,6 +39,9 @@ impl ScanRuntime {
         env: &ScanEnv,
         scan: &ScanRow,
     ) -> anyhow::Result<(Arc<LlmClient>, agents::AgentSettings)> {
+        // A tools-only scan calls no model on any path (ADR 0042): refuse to build its client,
+        // so a phase that reached for a model by mistake fails instead of calling one.
+        refuse_tools_only(scan.kind)?;
         self.llm
             .get_or_try_init(|| async {
                 let snapshot = super::models::ModelSnapshot::of(&scan.config_snapshot);
@@ -93,6 +96,14 @@ impl ScanRuntime {
             *guard = Some(Arc::new(m2));
         }
     }
+}
+
+/// `Err` for a scan kind that must never call a model (`tools_only`, ADR 0042).
+fn refuse_tools_only(kind: app_core::domain::ScanKind) -> anyhow::Result<()> {
+    if kind == app_core::domain::ScanKind::ToolsOnly {
+        anyhow::bail!("a tools-only scan calls no model");
+    }
+    Ok(())
 }
 
 /// All runtimes of this replica.
@@ -168,4 +179,18 @@ fn spawn_cancel_watcher(env: Arc<ScanEnv>, rt: Weak<ScanRuntime>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::domain::ScanKind;
+
+    #[test]
+    fn a_tools_only_scan_never_gets_an_llm_client() {
+        assert!(refuse_tools_only(ScanKind::ToolsOnly).is_err());
+        for k in [ScanKind::Full, ScanKind::Quick, ScanKind::Reverify] {
+            assert!(refuse_tools_only(k).is_ok(), "{k}");
+        }
+    }
 }

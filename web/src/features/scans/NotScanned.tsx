@@ -25,6 +25,7 @@ import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { crumbs, nodeLabel, readSummary, submoduleNotScanned } from "./logic";
 import { QuickNotCoveredCard } from "./QuickCards";
+import { ToolsOnlyNotCoveredCard } from "./ToolsOnlyCards";
 
 const PER_PAGE = 50;
 
@@ -389,18 +390,27 @@ export function NotScannedTab({ scan }: { scan: Scan }) {
   const { t } = useI18n();
   const summary = readSummary(scan.summary);
   // A quick scan writes no coverage rows: the card states what it did not look for instead.
-  const quick = scan.kind === "quick";
+  const toolsOnly = scan.kind === "tools_only";
+  const quick = scan.kind === "quick" || toolsOnly;
   return (
     <div className="flex flex-col gap-4">
       {quick ? (
-        <Alert tone="info">{t("scans.quick.ns_intro")}</Alert>
+        <Alert tone="info">
+          {t(toolsOnly ? "scans.tools_only.ns_intro" : "scans.quick.ns_intro")}
+        </Alert>
       ) : scan.status === "partial" ? (
         <Alert tone="warn">{t("scans.ns.partial_note")}</Alert>
       ) : (
         <Alert tone="info">{t("scans.ns.intro")}</Alert>
       )}
       {summary?.libraryMode ? <Alert tone="info">{t("scans.ns.library_mode")}</Alert> : null}
-      {quick ? <QuickNotCoveredCard scan={scan} /> : <CoverageTree scan={scan} />}
+      {toolsOnly ? (
+        <ToolsOnlyNotCoveredCard scan={scan} />
+      ) : quick ? (
+        <QuickNotCoveredCard scan={scan} />
+      ) : (
+        <CoverageTree scan={scan} />
+      )}
       <UnverifiedCard scan={scan} />
       <NotReviewedHitsCard scan={scan} />
       <SubmodulesCard scan={scan} />

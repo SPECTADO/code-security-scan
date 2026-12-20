@@ -135,6 +135,7 @@ fn hit_of(it: &Value, opts: &ParseOptions) -> Option<(AnalyserHit, bool)> {
             start_line: Some(span.start_line),
             end_line: Some(span.end_line),
             tool_severity: None,
+            cvss_score: None,
             message,
             cwe: vec!["CWE-798".into()],
             package: None,

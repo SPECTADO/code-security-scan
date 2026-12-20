@@ -374,7 +374,12 @@ forms) in everything it returns.
 Leftovers: every sandbox object carries the labels `css.scan` and `css.deployment` (the compose
 project name; override with `SANDBOX_DEPLOYMENT` when several deployments share a Docker host).
 The broker removes its leftovers when it starts and every 10 minutes removes objects older than
-24 hours.
+24 hours. Builds before 2026-12-20 always used the label `code-security-scan` (the compose project
+was not used), so two deployments on one host removed each other's sandbox objects at start;
+leftovers of such a build keep that label and are not removed by a newer broker of another project
+name (`docker volume ls --filter label=css.deployment=code-security-scan`). Several deployments on
+one host also need their own `SANDBOX_TRIVY_DB_VOLUME`, `SANDBOX_OSV_DB_VOLUME` and
+`SANDBOX_TRIVY_NETWORK`, whose defaults are fixed names.
 
 **Host requirements.** The socket proxy still holds the host's Docker socket, which is
 root-equivalent on that host. Run scans on a dedicated host or VM with nothing else of value on
@@ -400,7 +405,9 @@ default 20 GiB), plus the images (about 3 GB) and the clones on `scan_scratch`.
 
 **Checking it:** `docker compose exec worker scanctl doctor` prints one line per check (broker
 reachable and token accepted, Docker reachable, css-egress healthy, each image present and usable,
-trivy database age, gVisor, the LLM connectors' last test) and exits non-zero when a check fails.
+trivy database age, osv-scanner database (ecosystems present and the oldest archive's age; a
+missing ecosystem warns, older than 48 h warns, older than 7 days fails), gVisor, the LLM
+connectors' last test) and exits non-zero when a check fails.
 
 ## Stage 2: LLM connectors, the first scan and benchmark runs
 
@@ -415,10 +422,15 @@ trivy database age, gVisor, the LLM connectors' last test) and exits non-zero wh
 2. *Administration > LLM > Agent groups*: assign models to `mapping`, `planner`, `first_pass`,
    `hunters`, `critic`, `reporter` (and `test_writer` when isolated tests are on). A full scan needs
    all of them; a quick scan (design § 6.8: the static analysers find, the Critic verifies) needs
-   only `critic` and `reporter`. A required group without a usable model blocks `scans.start`
-   with `validation_failed` (`models`, `no_usable_models`). `decision` is optional and only used when
+   only `critic` and `reporter`; a tools-only scan (design § 6.9: the analysers only, findings
+   stored unverified) needs no model at all and works before any connector exists. Without any
+   enabled connector `scans.start` refuses full and quick scans with `validation_failed`
+   (`models`, `no_connector`); a required group without a usable model with `no_usable_models`.
+   Schedules of such a type are skipped and audited (`scan.schedule_skipped`). `decision` is optional and only used when
    the decision mode is not `off` (design § 18).
-3. *Administration > Scan settings*: cost ceiling, wall-clock limit, daily caps.
+3. *Administration > Scan settings*: cost ceiling, wall-clock limit, daily caps
+   (`manual_scans_per_day` for full and quick scans, default 4; `tools_only_scans_per_day`,
+   default 24, counted separately; administrators are not capped).
 4. The project: a public GitHub repository needs no credential (the visibility check marks it
    `public`); a private one needs a GitHub credential. Set the branch to scan (the project's
    default branch; a branch that does not exist ends the scan with `clone_failed`).
@@ -455,9 +467,10 @@ docker compose run --rm --no-deps -v ./bench:/bench:ro -v ./bench-results:/resul
 neutral name; its scan uses the configured agent groups and scan settings. After each scan the
 runner checks that the worker read the same tree as the suite (`app_core::tree::hash`), so a stale
 `BENCH_APPS_DIR` fails the run instead of being scored. `bench score` writes `score.json` and a
-`bench_runs` row (`--no-db` to skip). `scanctl bench run --kind quick` measures quick scans; their
-runs are stored with `scan_kind = quick`, reported separately and never count for the
-decision-layer gate.
+`bench_runs` row (`--no-db` to skip). `scanctl bench run --kind quick` measures quick scans and
+`--kind tools_only` tools-only scans (unverified findings score as reported); their runs are
+stored with that `scan_kind`, reported separately per type and never count for the decision-layer
+gate.
 
 ## Troubleshooting
 

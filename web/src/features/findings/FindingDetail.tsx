@@ -93,6 +93,7 @@ function Header({
     computed_severity: finding.computed_severity,
     outcome: finding.outcome,
     override_active: finding.active_override !== null,
+    severity_source: finding.severity_source,
   });
   const primary =
     a.confirm || a.reopen || a.resolveReview ? (
@@ -188,7 +189,7 @@ function Header({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SeverityCell view={view} />
-          <OutcomeBadge outcome={finding.outcome} />
+          <OutcomeBadge outcome={finding.outcome} counted={finding.counted} />
           <LevelBadge level={finding.level} />
           <StateBadge state={finding.state} />
           {finding.is_regression ? <RegressionBadge /> : null}
@@ -243,6 +244,47 @@ function Header({
 }
 
 // --- banners ----------------------------------------------------------------------------------
+
+/** An unverified finding: not examined by a model, with the tool's severity estimate (ADR 0043). */
+function UnverifiedBanner({ finding }: { finding: Finding }) {
+  const { t, formatNumber } = useI18n();
+  const est = finding.severity_estimate;
+  return (
+    <Alert tone="warn">
+      <p className="font-medium text-foreground">{t("findings.unverified.title")}</p>
+      <p className="mt-0.5">{t("findings.unverified.text")}</p>
+      <p className="mt-1 text-muted-foreground">
+        {t(finding.counted ? "findings.unverified.counted" : "findings.unverified.uncounted")}
+      </p>
+      {est ? (
+        <p className="mt-2.5 text-xs font-medium text-foreground">
+          {t("findings.unverified.estimate_title")}
+        </p>
+      ) : null}
+      {est ? (
+        <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[0.8125rem]">
+          <dt className="text-muted-foreground">{t("findings.unverified.estimate_tool")}</dt>
+          <dd>{t(`scans.tool.${est.tool}` as MessageKey)}</dd>
+          <dt className="text-muted-foreground">{t("findings.unverified.estimate_rule")}</dt>
+          <dd className="min-w-0 font-mono text-xs break-all">{est.rule_id}</dd>
+          {est.label ? (
+            <>
+              <dt className="text-muted-foreground">{t("findings.unverified.estimate_label")}</dt>
+              <dd>{est.label}</dd>
+            </>
+          ) : null}
+          {est.cvss_score !== null ? (
+            <>
+              <dt className="text-muted-foreground">{t("findings.unverified.estimate_cvss")}</dt>
+              <dd className="tabular-nums">{formatNumber(est.cvss_score)}</dd>
+            </>
+          ) : null}
+        </dl>
+      ) : null}
+      <p className="mt-2 text-muted-foreground">{t("findings.unverified.no_severity_proposal")}</p>
+    </Alert>
+  );
+}
 
 function StatusBanners({
   project,
@@ -301,6 +343,9 @@ function StatusBanners({
           ) : null}
         </Alert>
       ) : null}
+      {finding.outcome === "unverified" && finding.state !== "fixed" ? (
+        <UnverifiedBanner finding={finding} />
+      ) : null}
       {finding.outcome === "protected" ? (
         <Alert tone="info">
           <p className="font-medium text-foreground">{t("findings.protected.title")}</p>
@@ -315,7 +360,15 @@ function StatusBanners({
           <p className="mt-1 text-muted-foreground">{t("findings.protected.excluded")}</p>
         </Alert>
       ) : null}
-      {finding.state === "false_positive" && finding.false_positive_reason ? (
+      {finding.state === "false_positive" && finding.state_changed_by === null ? (
+        <Alert tone="info">
+          <p className="font-medium text-foreground">{t("findings.closed.dismissed")}</p>
+          <p className="mt-0.5">{t("findings.closed.dismissed_text")}</p>
+          {finding.false_positive_reason ? (
+            <p className="mt-1 break-words whitespace-pre-wrap">{finding.false_positive_reason}</p>
+          ) : null}
+        </Alert>
+      ) : finding.state === "false_positive" && finding.false_positive_reason ? (
         <Alert tone="info">
           <p className="font-medium text-foreground">{t("findings.closed.false_positive")}</p>
           <p className="mt-0.5 break-words whitespace-pre-wrap">{finding.false_positive_reason}</p>

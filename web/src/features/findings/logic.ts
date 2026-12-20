@@ -14,6 +14,7 @@ import type {
   FindingState,
   PathStep,
   Severity,
+  SeveritySource,
   VerificationLevel,
 } from "@/api/types";
 import {
@@ -23,8 +24,9 @@ import {
   VERIFICATION_LEVEL_VALUES,
 } from "@/api/types";
 
-export type FindingTab = "open" | "protected" | "closed";
-export const FINDING_TABS: readonly FindingTab[] = ["open", "protected", "closed"];
+/** `unverified`: findings only the analysers reported (ADR 0043); kept out of the main counts. */
+export type FindingTab = "open" | "protected" | "unverified" | "closed";
+export const FINDING_TABS: readonly FindingTab[] = ["open", "protected", "unverified", "closed"];
 
 const OPEN_STATES: FindingState[] = ["new", "confirmed"];
 const CLOSED_STATES: FindingState[] = ["fixed", "false_positive", "accepted_risk"];
@@ -33,6 +35,7 @@ const CLOSED_STATES: FindingState[] = ["fixed", "false_positive", "accepted_risk
 export const TAB_STATES: Record<FindingTab, FindingState[]> = {
   open: OPEN_STATES,
   protected: OPEN_STATES,
+  unverified: OPEN_STATES,
   closed: CLOSED_STATES,
 };
 
@@ -134,7 +137,11 @@ export function hasActiveFilters(f: FindingFilters): boolean {
   );
 }
 
-/** The `findings.list` query of the filters; the tab decides states and outcomes. */
+/**
+ * The `findings.list` query of the filters; the tab decides states, outcomes and scope. The open
+ * tab lists the counted findings (verified ones, plus unverified secrets and dependencies); the
+ * unverified tab lists every unverified one; the closed tab also shows dismissed unverified ones.
+ */
 export function buildQuery(
   projectId: string,
   f: FindingFilters,
@@ -142,7 +149,7 @@ export function buildQuery(
 ): FindingListQuery {
   const outcomes: FindingOutcome[] | undefined =
     f.tab === "open"
-      ? ["exploitable", "needs_review"]
+      ? ["exploitable", "needs_review", "unverified"]
       : f.tab === "protected"
         ? ["protected"]
         : undefined;
@@ -154,6 +161,8 @@ export function buildQuery(
     per_page: paging.perPage,
   };
   if (outcomes) q.outcomes = outcomes;
+  if (f.tab === "unverified") q.scope = "unverified";
+  else if (f.tab === "closed") q.scope = "all";
   if (f.severities.length) q.severities = f.severities;
   if (f.levels.length) q.levels = f.levels;
   if (f.classes.length) q.classes = f.classes;
@@ -179,21 +188,31 @@ export function protectedSeverity(computed: Severity): Severity {
 
 export interface SeverityView {
   severity: Severity;
+  /** `tool`: the severity is an analyser's estimate, not the fixed rule's (ADR 0043). */
+  source: SeveritySource;
   /** Set when the shown severity differs from the computed one and why. */
   original: Severity | null;
   reason: "protected" | "override" | null;
 }
 
 export function severityView(
-  f: Pick<FindingListItem, "severity" | "computed_severity" | "outcome" | "override_active">,
+  f: Pick<FindingListItem, "severity" | "computed_severity" | "outcome" | "override_active"> & {
+    severity_source?: SeveritySource;
+  },
 ): SeverityView {
+  const source = f.severity_source ?? "rule";
   if (f.override_active && f.severity !== f.computed_severity) {
-    return { severity: f.severity, original: f.computed_severity, reason: "override" };
+    return { source, severity: f.severity, original: f.computed_severity, reason: "override" };
   }
   if (f.outcome === "protected" && f.severity !== f.computed_severity) {
-    return { severity: f.severity, original: f.computed_severity, reason: "protected" };
+    return { source, severity: f.severity, original: f.computed_severity, reason: "protected" };
   }
-  return { severity: f.severity, original: null, reason: f.override_active ? "override" : null };
+  return {
+    source,
+    severity: f.severity,
+    original: null,
+    reason: f.override_active ? "override" : null,
+  };
 }
 
 // --- state and actions ---------------------------------------------------------------------------
@@ -231,7 +250,8 @@ export function actionsFor(
     reopen: can && (f.state === "false_positive" || f.state === "accepted_risk"),
     resolveReview: can && open && f.outcome === "needs_review",
     reverify: can && open,
-    proposeSeverity: can && open && f.pending_override === null,
+    // The API refuses a severity change on an unverified finding (conflict): not offered.
+    proposeSeverity: can && open && f.pending_override === null && f.outcome !== "unverified",
     assign: can && open,
     comment: can,
     changeRequest: can,

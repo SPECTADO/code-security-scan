@@ -137,6 +137,7 @@ ws_methods! {
         "scans.list" => ops::scans::list, "member";
         "scans.get" => ops::scans::get, "member";
         "scans.start" => ops::scans::start, "resolver";
+        "scans.availability" => ops::scans::availability, "member";
         "scans.cancel" => ops::scans::cancel, "resolver";
         "scans.coverage" => ops::scans::coverage, "member";
         "scans.candidates" => ops::scans::candidates, "member";
@@ -145,6 +146,7 @@ ws_methods! {
         "scans.llm_calls" => ops::scans::llm_calls, "admin";
         "scans.llm_payload.get" => ops::scans::llm_payload_get, "admin+reauth";
         "findings.list" => ops::findings::list, "member";
+        "findings.counts" => ops::findings::counts, "member";
         "findings.get" => ops::findings::get, "member";
         "findings.history" => ops::findings::history, "member";
         "findings.comments.list" => ops::findings::comments_list, "member";

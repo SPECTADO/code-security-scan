@@ -54,6 +54,10 @@ pub struct AnalyserHit {
     pub start_line: Option<u32>,
     pub end_line: Option<u32>,
     pub tool_severity: Option<String>,
+    /// CVSS base score of the advisory (`0.0`..`10.0`, one decimal): trivy's highest V4/V3
+    /// score over its sources, osv-scanner's group `max_severity` when it is a number.
+    #[serde(default)]
+    pub cvss_score: Option<String>,
     /// Never contains a secret value (gitleaks runs with `--redact`; parsers re-check).
     pub message: String,
     pub cwe: Vec<String>,

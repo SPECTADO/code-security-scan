@@ -26,6 +26,7 @@ export function startErrorText(
       if (repo || e.fields.some((f) => f.field === "credential_required")) {
         return t("scans.err.no_access");
       }
+      if (e.fields.some((f) => f.reason === "no_connector")) return t("scans.err.no_connector");
       if (e.fields.some((f) => f.field === "models" || f.reason === "no_usable_models")) {
         return t(scanKind === "quick" ? "scans.err.no_models_quick" : "scans.err.no_models");
       }

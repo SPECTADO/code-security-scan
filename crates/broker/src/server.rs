@@ -1324,11 +1324,23 @@ impl Broker {
         } else {
             None
         };
+        let osv_db = if docker {
+            match self
+                .run_helper(Uuid::nil(), &Helper::OsvMetadata, Duration::from_secs(60))
+                .await
+            {
+                Ok((0, out)) => serde_json::from_slice::<serde_json::Value>(&out).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
         DoctorReport {
             docker,
             egress: self.egress.healthy().await,
             images,
             trivy_db,
+            osv_db,
             runtime: settings.runtime.clone(),
             max_volume_bytes: self.cfg.max_volume_bytes,
         }
@@ -1363,6 +1375,10 @@ pub struct DoctorReport {
     pub images: Vec<DoctorImage>,
     /// `/trivy/db/metadata.json` of the DB volume (`UpdatedAt`, `DownloadedAt`, ...).
     pub trivy_db: Option<serde_json::Value>,
+    /// The osv-scanner database archives of the DB volume: `{"<ecosystem>": <mtime epoch>}`.
+    /// Missing in reports of older brokers.
+    #[serde(default)]
+    pub osv_db: Option<serde_json::Value>,
     pub runtime: Option<String>,
     pub max_volume_bytes: u64,
 }

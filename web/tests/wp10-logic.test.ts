@@ -74,7 +74,7 @@ describe("finding filters", () => {
 
   it("lets the tab decide states and outcomes", () => {
     const open = buildQuery("p1", EMPTY_FILTERS);
-    expect(open.outcomes).toEqual(["exploitable", "needs_review"]);
+    expect(open.outcomes).toEqual(["exploitable", "needs_review", "unverified"]);
     expect(open.states).toEqual(["new", "confirmed"]);
     const prot = buildQuery("p1", { ...EMPTY_FILTERS, tab: "protected" });
     expect(prot.outcomes).toEqual(["protected"]);
@@ -103,7 +103,7 @@ describe("severity presentation (D11)", () => {
         outcome: "protected",
         override_active: false,
       }),
-    ).toEqual({ severity: "medium", original: "critical", reason: "protected" });
+    ).toEqual({ source: "rule", severity: "medium", original: "critical", reason: "protected" });
     expect(
       severityView({
         severity: "low",
@@ -111,7 +111,7 @@ describe("severity presentation (D11)", () => {
         outcome: "exploitable",
         override_active: true,
       }),
-    ).toEqual({ severity: "low", original: "medium", reason: "override" });
+    ).toEqual({ source: "rule", severity: "low", original: "medium", reason: "override" });
     expect(
       severityView({
         severity: "high",

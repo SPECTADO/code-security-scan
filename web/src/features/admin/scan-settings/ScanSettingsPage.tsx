@@ -148,6 +148,11 @@ function SettingsForm({ settings }: { settings: ScanSettings }) {
               "scan_settings.manual_per_day_help",
             )}
             {num(
+              "tools_only_scans_per_day",
+              "scan_settings.tools_only_per_day",
+              "scan_settings.tools_only_per_day_help",
+            )}
+            {num(
               "reverify_per_day",
               "scan_settings.reverify_per_day",
               "scan_settings.reverify_per_day_help",

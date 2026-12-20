@@ -36,6 +36,7 @@ export interface Stage2Methods {
   "scans.list": { params: S.ScanListQuery; result: S.ScanListResponse };
   "scans.get": { params: T.IdParams; result: S.Scan };
   "scans.start": { params: S.StartScanParams; result: S.Scan };
+  "scans.availability": { params: S.ScanAvailabilityQuery; result: S.ScanAvailability };
   "scans.cancel": { params: T.IdParams; result: S.Scan };
   "scans.coverage": { params: S.ScanCoverageQuery; result: S.ScanCoverageResponse };
   "scans.candidates": { params: S.ScanItemsQuery; result: T.Page<S.Candidate> };
@@ -44,6 +45,7 @@ export interface Stage2Methods {
   "scans.llm_calls": { params: S.LlmCallsQuery; result: S.LlmCallsResponse };
   "scans.llm_payload.get": { params: S.LlmPayloadParams; result: S.LlmPayload };
   "findings.list": { params: S.FindingListQuery; result: T.Page<S.FindingListItem> };
+  "findings.counts": { params: S.FindingCountsQuery; result: S.FindingCounts };
   "findings.get": { params: S.FindingGetParams; result: S.Finding };
   "findings.history": { params: S.FindingHistoryQuery; result: S.FindingHistoryResponse };
   "findings.comments.list": { params: T.IdParams; result: S.FindingComment[] };
@@ -105,6 +107,7 @@ export const STAGE2_METHOD_NAMES = [
   "scans.list",
   "scans.get",
   "scans.start",
+  "scans.availability",
   "scans.cancel",
   "scans.coverage",
   "scans.candidates",
@@ -113,6 +116,7 @@ export const STAGE2_METHOD_NAMES = [
   "scans.llm_calls",
   "scans.llm_payload.get",
   "findings.list",
+  "findings.counts",
   "findings.get",
   "findings.history",
   "findings.comments.list",

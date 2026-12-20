@@ -87,9 +87,33 @@ export type SubmoduleStatus =
   | "fetch_failed"
   | "nested"
   | "too_large";
-/** `reverify` re-examines one finding (§ 11.5); `quick` verifies analyser hits only (§ 6.8). */
-export type ScanKind = "full" | "reverify" | "quick";
-export const SCAN_KIND_VALUES: readonly ScanKind[] = ["full", "reverify", "quick"] as const;
+/**
+ * `reverify` re-examines one finding (§ 11.5); `quick` verifies analyser hits only (§ 6.8);
+ * `tools_only` stores analyser hits as unverified findings without any model (§ 6.9).
+ */
+export type ScanKind = "full" | "reverify" | "quick" | "tools_only";
+export const SCAN_KIND_VALUES: readonly ScanKind[] = [
+  "full",
+  "reverify",
+  "quick",
+  "tools_only",
+] as const;
+/** Why a scan type cannot be started now (`scans.availability`, ADR 0043). */
+export type ScanUnavailableReason =
+  | "no_connector"
+  | "no_usable_models"
+  | "project_not_ready"
+  | "cap_reached"
+  | "scan_active"
+  | "not_allowed";
+export const SCAN_UNAVAILABLE_REASON_VALUES: readonly ScanUnavailableReason[] = [
+  "no_connector",
+  "no_usable_models",
+  "project_not_ready",
+  "cap_reached",
+  "scan_active",
+  "not_allowed",
+] as const;
 /** What started a scan. */
 export type ScanTrigger = "manual" | "schedule" | "bench" | "reverify";
 export const SCAN_TRIGGER_VALUES: readonly ScanTrigger[] = [
@@ -312,12 +336,23 @@ export const FINDING_STATE_VALUES: readonly FindingState[] = [
   "false_positive",
   "accepted_risk",
 ] as const;
-/** Verification outcome (D3). */
-export type FindingOutcome = "exploitable" | "protected" | "needs_review";
+/** Verification outcome (D3); `unverified`: reported by the analysers only (ADR 0043). */
+export type FindingOutcome = "exploitable" | "protected" | "needs_review" | "unverified";
 export const FINDING_OUTCOME_VALUES: readonly FindingOutcome[] = [
   "exploitable",
   "protected",
   "needs_review",
+  "unverified",
+] as const;
+/** Where a finding's severity comes from: the fixed rule, or the tool's estimate (ADR 0043). */
+export type SeveritySource = "rule" | "tool";
+export const SEVERITY_SOURCE_VALUES: readonly SeveritySource[] = ["rule", "tool"] as const;
+/** Which findings `findings.list` returns: counted (default), unverified only, or all. */
+export type FindingScope = "counted" | "unverified" | "all";
+export const FINDING_SCOPE_VALUES: readonly FindingScope[] = [
+  "counted",
+  "unverified",
+  "all",
 ] as const;
 /** Why a finding needs review (§ 11.5). */
 export type NeedsReviewReason =
@@ -820,6 +855,7 @@ export interface ScanSettings {
   decision_mode_default: DecisionMode;
   manual_scans_per_day: number;
   reverify_per_day: number;
+  tools_only_scans_per_day: number;
   updated_by: UserRef | null;
   updated_at: Timestamp;
 }
@@ -838,6 +874,7 @@ export interface UpdateScanSettingsRequest {
   decision_mode_default?: DecisionMode;
   manual_scans_per_day?: number;
   reverify_per_day?: number;
+  tools_only_scans_per_day?: number;
 }
 
 /** Admin-only part of a project's scan configuration. */
@@ -857,6 +894,7 @@ export interface EffectiveScanConfig {
   decision_mode: DecisionMode;
   manual_scans_per_day: number;
   reverify_per_day: number;
+  tools_only_scans_per_day: number;
 }
 
 /** A project's scan configuration. Commands and egress hosts only for admins (`admin`, § 21.1). */
@@ -874,6 +912,7 @@ export interface ProjectScanConfig {
   deprioritised_paths: string[];
   manual_scans_per_day: number | null;
   reverify_per_day: number | null;
+  tools_only_scans_per_day: number | null;
   submodules: SubmoduleMode;
   admin: ProjectScanConfigAdmin | null;
   effective: EffectiveScanConfig;
@@ -900,6 +939,7 @@ export interface UpdateProjectScanConfigRequest {
   deprioritised_paths?: string[];
   manual_scans_per_day?: number | null;
   reverify_per_day?: number | null;
+  tools_only_scans_per_day?: number | null;
   submodules?: SubmoduleMode;
 }
 
@@ -1070,8 +1110,34 @@ export interface ScanListResponse {
 /** `scans.start`: the scan type (default `full`); everything else from the admin's configuration. */
 export interface StartScanParams {
   project_id: Uuid;
-  /** `full` (default) or `quick` (ADR 0040); `reverify` is refused. */
+  /** `full` (default), `quick` (ADR 0040) or `tools_only` (ADR 0042); `reverify` is refused. */
   kind?: ScanKind | null;
+}
+
+/** `scans.availability`. */
+export interface ScanAvailabilityQuery {
+  project_id: Uuid;
+}
+
+/** Whether the caller can start one scan type now, and if not why (ADR 0043). */
+export interface ScanKindAvailability {
+  kind: ScanKind;
+  available: boolean;
+  reason: ScanUnavailableReason | null;
+  /** With `no_usable_models`: the first group without a usable model. */
+  group: AgentGroup | null;
+  /** With `cap_reached`: seconds until the next UTC midnight. */
+  retry_after_seconds: number | null;
+  used_today: number;
+  /** The caller's daily cap of this type; absent for administrators (never capped). */
+  daily_cap: number | null;
+  needs_model: boolean;
+}
+
+/** `scans.availability` result: one entry per startable type. */
+export interface ScanAvailability {
+  project_id: Uuid;
+  kinds: ScanKindAvailability[];
 }
 
 /** `scans.coverage`: aggregated by directory and file, units below a file. */
@@ -1351,6 +1417,44 @@ export interface FindingTestSummary {
   runs: number;
 }
 
+/** The basis of an unverified finding's severity: the tool's own rating (ADR 0043). */
+export interface SeverityEstimate {
+  tool: AnalyserTool;
+  rule_id: string;
+  /** The tool's severity label (`ERROR`, `HIGH`, `MODERATE`, ...). */
+  label: string | null;
+  /** The CVSS base score of the advisory (dependency findings). */
+  cvss_score: number | null;
+}
+
+/** Open findings by severity. */
+export interface SeverityCounts {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  total: number;
+}
+
+/** `findings.counts`. */
+export interface FindingCountsQuery {
+  project_id: Uuid;
+}
+
+/** The project's finding counters (open = new or confirmed). */
+export interface FindingCounts {
+  project_id: Uuid;
+  /** Counted open findings other than protected ones, by severity. */
+  open: SeverityCounts;
+  protected: number;
+  needs_review: number;
+  /** Of `open`: leaked secrets and vulnerable dependencies not verified by a model yet. */
+  not_model_verified: number;
+  /** Every open unverified finding, by severity (its own counter). */
+  unverified: SeverityCounts;
+}
+
 /** A finding in `findings.list`. */
 export interface FindingListItem {
   id: Uuid;
@@ -1369,6 +1473,10 @@ export interface FindingListItem {
   level: VerificationLevel;
   severity: Severity;
   computed_severity: Severity;
+  /** `tool`: the severity is the analyser's estimate (an unverified finding). */
+  severity_source: SeveritySource;
+  /** Counts among the regular findings (unverified ones do not, except secrets and dependencies). */
+  counted: boolean;
   override_active: boolean;
   assignee: UserRef | null;
   changed_since_decision: boolean;
@@ -1386,6 +1494,8 @@ export interface FindingListQuery {
   levels?: VerificationLevel[];
   classes?: AgentClass[];
   regression?: boolean | null;
+  /** Default `counted`: unverified findings are listed apart (ADR 0043). */
+  scope?: FindingScope | null;
   assignee_id?: Uuid | null;
   changed_since_decision?: boolean | null;
   review_due?: boolean | null;
@@ -1429,6 +1539,10 @@ export interface Finding {
   severity: Severity;
   computed_severity: Severity;
   severity_rule_version: number;
+  severity_source: SeveritySource;
+  /** The basis of a tool estimate (`severity_source = tool`). */
+  severity_estimate: SeverityEstimate | null;
+  counted: boolean;
   active_override: SeverityOverride | null;
   pending_override: SeverityOverride | null;
   facts: FindingFacts | null;

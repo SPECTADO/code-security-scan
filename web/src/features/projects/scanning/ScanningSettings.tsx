@@ -77,6 +77,7 @@ function ReadOnlySummary({ config }: { config: ProjectScanConfig }) {
       t(`scan_settings.decision_${e.decision_mode}` as MessageKey),
     ],
     [t("scan_settings.manual_per_day"), formatNumber(e.manual_scans_per_day)],
+    [t("scan_settings.tools_only_per_day"), formatNumber(e.tools_only_scans_per_day)],
     [t("scan_settings.reverify_per_day"), formatNumber(e.reverify_per_day)],
     [
       t("scan_settings.submodules"),
@@ -284,6 +285,11 @@ function ConfigForm({ project, config }: { project: Project; config: ProjectScan
             "manual_scans_per_day",
             "scan_settings.manual_per_day",
             formatNumber(e.manual_scans_per_day),
+          )}
+          {num(
+            "tools_only_scans_per_day",
+            "scan_settings.tools_only_per_day",
+            formatNumber(e.tools_only_scans_per_day),
           )}
           {num(
             "reverify_per_day",

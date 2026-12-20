@@ -12,11 +12,13 @@ use crate::llm::AgentGroup;
 
 crate::wire_enum! {
     /// `reverify` re-examines one finding (§ 11.5); `quick` sends the classic analysers' hits
-    /// to the Critic without Mapping, Planner or Hunters (ADR 0040, § 6.8).
+    /// to the Critic without Mapping, Planner or Hunters (ADR 0040, § 6.8); `tools_only` stores
+    /// the analysers' hits as `unverified` findings without any model call (ADR 0042, § 6.9).
     pub enum ScanKind {
         Full => "full",
         Reverify => "reverify",
         Quick => "quick",
+        ToolsOnly => "tools_only",
     }
 }
 
@@ -356,8 +358,8 @@ pub struct ScanListResponse {
     pub next_before: Option<Timestamp>,
 }
 
-/// `scans.start`: uses the admin's configuration only. `kind` is `full` (default) or `quick`;
-/// `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`): a
+/// `scans.start`: uses the admin's configuration only. `kind` is `full` (default), `quick` or
+/// `tools_only`; `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`): a
 /// re-verification is started with `findings.reverify`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartScanParams {
@@ -546,4 +548,55 @@ pub struct LlmPayload {
     pub response: Option<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: Timestamp,
+}
+
+crate::wire_enum! {
+    /// Why a scan type cannot be started now (`scans.availability`, § 6.9). `scans.start`
+    /// refuses with the same reasons: `no_connector` / `no_usable_models` as `validation_failed`
+    /// (field `models`), `project_not_ready` as `validation_failed` (field `repository`, reason
+    /// `credential_required`), `cap_reached` as `too_many_requests`, `scan_active` as `conflict`,
+    /// `not_allowed` as `forbidden` (the caller is not a resolver of the project).
+    pub enum ScanUnavailableReason {
+        NoConnector => "no_connector",
+        NoUsableModels => "no_usable_models",
+        ProjectNotReady => "project_not_ready",
+        CapReached => "cap_reached",
+        ScanActive => "scan_active",
+        NotAllowed => "not_allowed",
+    }
+}
+
+/// `scans.availability` params (member).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanAvailabilityQuery {
+    pub project_id: uuid::Uuid,
+}
+
+/// Whether one scan type can be started by the caller now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanKindAvailability {
+    pub kind: ScanKind,
+    pub available: bool,
+    /// The first blocking reason in the order of `scans.start`'s checks (`None` when available).
+    pub reason: Option<ScanUnavailableReason>,
+    /// `no_usable_models`: the first agent group the scan type needs that has no usable model.
+    pub group: Option<AgentGroup>,
+    /// `cap_reached`: seconds until the next UTC midnight.
+    pub retry_after_seconds: Option<u64>,
+    /// User-started scans of this type's cap counted today, and the cap (`None` for admins,
+    /// who are not limited).
+    pub used_today: i64,
+    pub daily_cap: Option<i16>,
+    /// Whether the scan type calls a model at all (`tools_only` does not).
+    pub needs_model: bool,
+}
+
+/// `scans.availability`: one entry per startable scan type (`full`, `quick`, `tools_only`), the
+/// backend's single answer to "can this be started" (§ 6.9). Changes are announced by the
+/// existing events (`scan.*`, `llm.*`, `agent_configs.updated`, `project.*`); the client
+/// refetches on them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanAvailability {
+    pub project_id: uuid::Uuid,
+    pub kinds: Vec<ScanKindAvailability>,
 }

@@ -612,6 +612,10 @@ mod tests {
                         let eff = effect(o.critic_result(), *e).expect("open or fixed findings");
                         match eff {
                             VerdictEffect::Reject => assert_eq!(v, Verdict::Refuted),
+                            VerdictEffect::Dismiss => {
+                                assert_eq!(v, Verdict::Refuted);
+                                assert!(e.is_some_and(|e| e.outcome == FindingOutcome::Unverified));
+                            }
                             VerdictEffect::Fixed => {
                                 assert_eq!(v, Verdict::Refuted);
                                 assert_eq!(f, Some(true));

@@ -131,7 +131,10 @@ pub fn effective(
     }
     Ok(match outcome {
         FindingOutcome::Protected => lower_severity(computed, PROTECTED_SEVERITY_DROP_LEVELS),
-        FindingOutcome::Exploitable | FindingOutcome::NeedsReview => computed,
+        // An unverified finding's "computed" severity is the tool estimate (ADR 0043).
+        FindingOutcome::Exploitable | FindingOutcome::NeedsReview | FindingOutcome::Unverified => {
+            computed
+        }
     })
 }
 

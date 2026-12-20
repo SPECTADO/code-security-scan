@@ -25,11 +25,37 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Verification outcome (D3).
+    /// Verification outcome (D3). `unverified`: reported by the classic analysers in a
+    /// tools-only scan and not yet verified by a model (ADR 0042, ADR 0043); its level is always
+    /// `code_only`, its severity is the tool's estimate (`severity_source = tool`), and a Critic
+    /// verdict in a later quick or full scan replaces it.
     pub enum FindingOutcome {
         Exploitable => "exploitable",
         Protected => "protected",
         NeedsReview => "needs_review",
+        Unverified => "unverified",
+    }
+}
+
+crate::wire_enum! {
+    /// Where a finding's severity comes from: `rule` = the fixed severity rule over the
+    /// Critic's facts (ADR 0029); `tool` = the analyser's estimate of an unverified finding
+    /// (shown as "tool estimate", replaced by the rule once the Critic verifies it).
+    pub enum SeveritySource {
+        Rule => "rule",
+        Tool => "tool",
+    }
+}
+
+crate::wire_enum! {
+    /// Which findings `findings.list` returns (ADR 0043). `counted` (default): the regular
+    /// findings, i.e. everything except unverified findings, but leaked secrets and vulnerable
+    /// dependencies count even when unverified; `unverified`: every unverified finding (their own
+    /// filter); `all`: no restriction.
+    pub enum FindingScope {
+        Counted => "counted",
+        Unverified => "unverified",
+        All => "all",
     }
 }
 
@@ -407,6 +433,17 @@ pub struct FindingTestSummary {
     pub runs: i32,
 }
 
+/// The basis of a tool estimate (`severity_source = tool`): the analyser hit whose severity
+/// was highest. `label` is the tool's own severity text (for example `HIGH`, `ERROR`,
+/// `MODERATE`), `cvss_score` the advisory's CVSS base score when the tool reported one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeverityEstimate {
+    pub tool: crate::scans::AnalyserTool,
+    pub rule_id: String,
+    pub label: Option<String>,
+    pub cvss_score: Option<f64>,
+}
+
 /// A finding in `findings.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FindingListItem {
@@ -426,6 +463,10 @@ pub struct FindingListItem {
     pub level: VerificationLevel,
     pub severity: Severity,
     pub computed_severity: Severity,
+    pub severity_source: SeveritySource,
+    /// Counts among the regular findings (ADR 0043): false only for unverified findings other
+    /// than leaked secrets and vulnerable dependencies.
+    pub counted: bool,
     pub override_active: bool,
     pub assignee: Option<UserRef>,
     pub changed_since_decision: bool,
@@ -451,6 +492,9 @@ pub struct FindingListQuery {
     pub classes: Vec<AgentClass>,
     #[serde(default)]
     pub regression: Option<bool>,
+    /// Default `counted` (ADR 0043).
+    #[serde(default)]
+    pub scope: Option<FindingScope>,
     #[serde(default)]
     pub assignee_id: Option<uuid::Uuid>,
     #[serde(default)]
@@ -507,6 +551,10 @@ pub struct Finding {
     pub severity: Severity,
     pub computed_severity: Severity,
     pub severity_rule_version: i16,
+    pub severity_source: SeveritySource,
+    /// The tool estimate's basis; kept after a Critic verdict replaced the estimate.
+    pub severity_estimate: Option<SeverityEstimate>,
+    pub counted: bool,
     pub active_override: Option<SeverityOverride>,
     pub pending_override: Option<SeverityOverride>,
     pub facts: Option<FindingFacts>,
@@ -676,4 +724,38 @@ pub struct FindingTest {
 pub struct FindingTestResponse {
     pub test: Option<FindingTest>,
     pub runs: Vec<FindingTestRun>,
+}
+
+/// `findings.counts` params (member).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FindingCountsQuery {
+    pub project_id: uuid::Uuid,
+}
+
+/// Findings per effective severity.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SeverityCounts {
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    pub info: i64,
+    pub total: i64,
+}
+
+/// `findings.counts`: the project's open findings (`new`, `confirmed`), counted in SQL by the
+/// rule of ADR 0043. `open`: counted findings that are not `protected` (exploitable, needs
+/// review, and unverified leaked secrets and vulnerable dependencies); `protected`: counted and
+/// protected; `needs_review`: open findings that need review; `not_model_verified`: the
+/// counted unverified findings (part of `open`, shown with a "not verified by a model" marker);
+/// `unverified`: every open unverified finding by tool-estimated severity (their own counter,
+/// which includes the counted secrets and dependencies).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FindingCounts {
+    pub project_id: uuid::Uuid,
+    pub open: SeverityCounts,
+    pub protected: i64,
+    pub needs_review: i64,
+    pub not_model_verified: i64,
+    pub unverified: SeverityCounts,
 }
