@@ -288,6 +288,7 @@ export function createStage2AdminMock(ctx) {
         cron: "0 2 * * *",
         time_zone: "Europe/Prague",
         branch: null,
+        kind: "full",
         enabled: true,
         last_run_at: ago(0.4),
         last_scan_id: null,
@@ -607,6 +608,7 @@ export function createStage2AdminMock(ctx) {
     cron: s.cron,
     time_zone: s.time_zone,
     branch: s.branch,
+    kind: s.kind ?? "full",
     enabled: s.enabled,
     next_run_at: s.enabled ? (nextRuns(s.cron, 1)[0] ?? null) : null,
     last_run_at: s.last_run_at,
@@ -1323,6 +1325,8 @@ export function createStage2AdminMock(ctx) {
       } catch {
         throw fieldError("time_zone", "invalid_time_zone");
       }
+      if (p.kind != null && p.kind !== "full" && p.kind !== "quick")
+        throw fieldError("kind", "not_allowed");
       let r = p.id ? schedules.find((y) => y.id === p.id && y.project_id === x.id) : null;
       if (p.id && !r) throw err(404, "not_found");
       if (!r) {
@@ -1340,6 +1344,7 @@ export function createStage2AdminMock(ctx) {
         cron: String(p.cron).trim(),
         time_zone,
         branch: p.branch || null,
+        kind: p.kind ?? r.kind ?? "full",
         enabled: p.enabled !== false,
         updated_at: now(),
       });

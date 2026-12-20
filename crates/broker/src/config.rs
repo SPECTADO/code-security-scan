@@ -118,6 +118,7 @@ impl BrokerConfig {
                     .unwrap_or_else(|| "css_trivy_db".into()),
                 trivy_network: var("SANDBOX_TRIVY_NETWORK")
                     .unwrap_or_else(|| "css_trivy_egress".into()),
+                osv_db_volume: var("SANDBOX_OSV_DB_VOLUME").unwrap_or_else(|| "css_osv_db".into()),
                 semgrep_extra_rules_volume: extra_rules,
             },
             egress_ctl_url: var("EGRESS_CTL_URL")

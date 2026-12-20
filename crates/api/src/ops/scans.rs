@@ -231,25 +231,37 @@ pub(crate) async fn effective(state: &AppState, project_id: Uuid) -> AppResult<E
     settings::effective(&mut conn, project_id).await
 }
 
-/// Refuses a scan whose agent groups have no usable model (§ 4.9), naming the first group.
+/// The agent groups a scan of `kind` calls (§ 4.9): a full scan all but `decision` (the test
+/// writer only with isolated tests on); a re-verification hunters, the critic and the test
+/// writer (§ 11.5); a quick scan the critic and the reporter (§ 6.8, ADR 0040).
+pub(crate) fn required_groups(kind: ScanKind, isolated_tests: bool) -> Vec<AgentGroup> {
+    let wanted = |g: AgentGroup| match kind {
+        ScanKind::Full => g != AgentGroup::Decision,
+        ScanKind::Reverify => matches!(
+            g,
+            AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter
+        ),
+        ScanKind::Quick => matches!(g, AgentGroup::Critic | AgentGroup::Reporter),
+    };
+    AgentGroup::ALL
+        .iter()
+        .copied()
+        .filter(|g| wanted(*g) && (*g != AgentGroup::TestWriter || isolated_tests))
+        .collect()
+}
+
+/// Refuses a scan whose agent groups have no usable model (§ 4.9), naming the first group the
+/// scan type needs.
 pub(crate) async fn require_usable_models(
     state: &AppState,
     project_id: Uuid,
     s: &EffectiveSettings,
     kind: ScanKind,
 ) -> AppResult<()> {
-    let blocking =
-        super::agent_configs::blocking_group(&state.pool, project_id, s.isolated_tests).await?;
-    // A re-verification runs hunters, the critic and (when on) the test writer only (§ 11.5).
-    let relevant = |g: AgentGroup| match kind {
-        ScanKind::Full => true,
-        ScanKind::Reverify => matches!(
-            g,
-            AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter
-        ),
-    };
+    let required = required_groups(kind, s.isolated_tests);
+    let blocking = super::agent_configs::blocking_group(&state.pool, project_id, &required).await?;
     match blocking {
-        Some(g) if relevant(g) => Err(AppError::Client {
+        Some(g) => Err(AppError::Client {
             code: ErrorCode::ValidationFailed,
             message: format!("no usable model is configured for the {} group", g.as_str()),
             fields: vec![api_types::FieldError {
@@ -284,8 +296,19 @@ pub(crate) async fn create_scan(
     Ok((row, pending))
 }
 
-/// `scans.start` — resolver. `{project_id}` only: branch, models and ceilings come from the
-/// admin's configuration.
+/// The scan type `scans.start` and schedules accept: `full` (default) or `quick` (ADR 0040).
+/// `reverify` is started from a finding only: `validation_failed` (`kind`, `not_allowed`).
+pub(crate) fn startable_kind(kind: Option<ScanKind>) -> AppResult<ScanKind> {
+    match kind.unwrap_or(ScanKind::Full) {
+        ScanKind::Reverify => Err(AppError::invalid_field("kind", "not_allowed")),
+        k => Ok(k),
+    }
+}
+
+/// `scans.start` — resolver. `{project_id, kind?}`: the scan type (`full` by default, or
+/// `quick`); branch, models and ceilings come from the admin's configuration. A quick scan
+/// counts toward the same daily cap as a full one and cannot run beside one (one active
+/// full or quick scan per project).
 pub async fn start(
     state: &AppState,
     who: &Authenticated,
@@ -295,17 +318,18 @@ pub async fn start(
     who.require_full()?;
     let project_id = p.project_id;
     rbac::require_project(state, who, project_id, Need::Resolve).await?;
+    let kind = startable_kind(p.kind)?;
     require_repository_access(state, project_id).await?;
     let s = effective(state, project_id).await?;
     check_daily_cap(
         &mut *state.pool.acquire().await?,
         who,
         project_id,
-        ScanKind::Full,
+        kind,
         s.manual_scans_per_day,
     )
     .await?;
-    require_usable_models(state, project_id, &s, ScanKind::Full).await?;
+    require_usable_models(state, project_id, &s, kind).await?;
     let new = NewScan::full(
         project_id,
         ScanTrigger::Manual,
@@ -313,17 +337,11 @@ pub async fn start(
         None,
         None,
         &s,
-    );
+    )
+    .with_kind(kind);
     let mut tx = state.pool.begin().await?;
     scan_repo::lock_scan_starts(&mut tx, project_id).await?;
-    check_daily_cap(
-        &mut tx,
-        who,
-        project_id,
-        ScanKind::Full,
-        s.manual_scans_per_day,
-    )
-    .await?;
+    check_daily_cap(&mut tx, who, project_id, kind, s.manual_scans_per_day).await?;
     let (row, pending) = create_scan(state, &mut tx, &new).await?;
     audit::record(
         &mut *tx,

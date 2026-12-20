@@ -363,7 +363,12 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     // Decision layer (§ 18): with mode `off` the `decision` group is not used at all, so no
     // question is asked (and paid for). `active` runs as `shadow`: the worker records the
     // answers in the first-pass task results but does not reorder yet (§ 29.1 item 26).
+    // A quick scan has no Planner or first pass, so it never asks the decision layer.
     let decision_mode = match scan.config().decision_mode {
+        _ if scan.kind == ScanKind::Quick => {
+            snapshot.groups.retain(|g| g.group != AgentGroup::Decision);
+            DecisionMode::Off
+        }
         DecisionMode::Off => {
             snapshot.groups.retain(|g| g.group != AgentGroup::Decision);
             DecisionMode::Off
@@ -374,6 +379,8 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     let needed: &[AgentGroup] = match scan.kind {
         ScanKind::Full => &[AgentGroup::Hunters, AgentGroup::Critic],
         ScanKind::Reverify => &[AgentGroup::Critic],
+        // A quick scan verifies analyser hits and reports (§ 6.8): no hunters.
+        ScanKind::Quick => &[AgentGroup::Critic, AgentGroup::Reporter],
     };
     if let Some(g) = needed.iter().find(|g| !snapshot.has(**g)) {
         return Ok(Outcome::fail(

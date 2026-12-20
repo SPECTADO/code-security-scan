@@ -1,6 +1,6 @@
 //! Job bodies on the `default` queue (§ 4.8, § 19, § 23): `llm.connector_test`,
-//! `llm.import_prices`, `maintenance.trivy_db` (daily broker step that refreshes the read-only
-//! trivy DB volume), `maintenance.prune` (expired debug payloads, old index snapshots), and the
+//! `llm.import_prices`, `maintenance.trivy_db` and `maintenance.osv_db` (daily broker steps that
+//! refresh the read-only trivy and osv-scanner database volumes), `maintenance.prune` (expired debug payloads, old index snapshots), and the
 //! refresh of the stack's own addresses that the LLM layer's SSRF check refuses (§ 4.8).
 
 use std::net::IpAddr;
@@ -128,14 +128,18 @@ impl JobHandler for ImportPrices {
     }
 }
 
-/// `maintenance.trivy_db`: a short-lived sandbox runs the `trivy_db_update` step (egress to the
-/// DB registry only, § 7.5) and is destroyed afterwards.
-pub struct TrivyDb {
+/// `maintenance.trivy_db` and `maintenance.osv_db`: a short-lived sandbox runs the
+/// `trivy_db_update` or `osv_db_update` step (egress to the database hosts only, § 7.5, ADR
+/// 0040) and is destroyed afterwards.
+pub struct DbUpdate {
     pub sandbox: Arc<dyn SandboxClient>,
+    /// [`Step::TrivyDbUpdate`] or [`Step::OsvDbUpdate`].
+    pub step: Step,
+    pub what: &'static str,
 }
 
 #[async_trait::async_trait]
-impl JobHandler for TrivyDb {
+impl JobHandler for DbUpdate {
     async fn run(
         &self,
         _ctx: &JobContext,
@@ -147,7 +151,7 @@ impl JobHandler for TrivyDb {
             .await
             .context("creating the maintenance sandbox")?;
         let res = async {
-            let started = self.sandbox.start_step(&id, &Step::TrivyDbUpdate).await?;
+            let started = self.sandbox.start_step(&id, &self.step).await?;
             loop {
                 let s = self.sandbox.step_status(&id, &started.step_id).await?;
                 if s.state != "running" {
@@ -158,10 +162,11 @@ impl JobHandler for TrivyDb {
         }
         .await;
         let _ = self.sandbox.destroy(&id).await;
-        let s = res.context("trivy DB update")?;
+        let s = res.with_context(|| format!("{} DB update", self.what))?;
         anyhow::ensure!(
             s.exit_code == Some(0) && !s.timed_out,
-            "trivy DB update failed (exit code {:?})",
+            "{} DB update failed (exit code {:?})",
+            self.what,
             s.exit_code
         );
         Ok(Some(json!({"duration_ms": s.duration_ms})))

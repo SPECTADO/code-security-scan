@@ -282,6 +282,8 @@ pub struct ScanSchedule {
     pub cron: String,
     pub time_zone: String,
     pub branch: Option<String>,
+    /// `full` or `quick` (ADR 0040).
+    pub kind: crate::scans::ScanKind,
     pub enabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub next_run_at: Option<Timestamp>,
@@ -310,6 +312,10 @@ pub struct PutScheduleParams {
     pub time_zone: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
+    /// `full` (default) or `quick`; `reverify` is refused (`validation_failed`, field `kind`,
+    /// reason `not_allowed`).
+    #[serde(default)]
+    pub kind: Option<crate::scans::ScanKind>,
     #[serde(default)]
     pub enabled: bool,
 }

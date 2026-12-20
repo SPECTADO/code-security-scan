@@ -1,0 +1,100 @@
+{
+	"Golang errors": {
+		"/work/src/app/main.go": [
+			{
+				"line": 9,
+				"column": 2,
+				"error": "could not import github.com/google/uuid (invalid package name: \"\")"
+			}
+		]
+	},
+	"Issues": [
+		{
+			"severity": "MEDIUM",
+			"confidence": "HIGH",
+			"cwe": {
+				"id": "328",
+				"url": "https://cwe.mitre.org/data/definitions/328.html"
+			},
+			"rule_id": "G401",
+			"details": "Use of weak cryptographic primitive",
+			"file": "/work/src/app/main.go",
+			"code": "19: \t_ = cmd.Run()\n20: \tfmt.Fprintf(w, \"%x\", md5.Sum([]byte(id)))\n21: }\n",
+			"line": "20",
+			"column": "23",
+			"nosec": false,
+			"suppressions": null
+		},
+		{
+			"severity": "MEDIUM",
+			"confidence": "HIGH",
+			"cwe": {
+				"id": "676",
+				"url": "https://cwe.mitre.org/data/definitions/676.html"
+			},
+			"rule_id": "G114",
+			"details": "Use of net/http serve function that has no support for setting timeouts",
+			"file": "/work/src/app/main.go",
+			"code": "25: \thttp.HandleFunc(\"/\", handler)\n26: \t_ = http.ListenAndServe(\":8080\", nil)\n27: }\n",
+			"line": "26",
+			"column": "6",
+			"nosec": false,
+			"suppressions": null
+		},
+		{
+			"severity": "MEDIUM",
+			"confidence": "HIGH",
+			"cwe": {
+				"id": "78",
+				"url": "https://cwe.mitre.org/data/definitions/78.html"
+			},
+			"rule_id": "G204",
+			"details": "Subprocess launched with a potential tainted input or cmd arguments",
+			"file": "/work/src/app/main.go",
+			"code": "17: \t_ = rows\n18: \tcmd := exec.Command(\"sh\", \"-c\", r.URL.Query().Get(\"cmd\"))\n19: \t_ = cmd.Run()\n",
+			"line": "18",
+			"column": "9",
+			"nosec": false,
+			"suppressions": null
+		},
+		{
+			"severity": "MEDIUM",
+			"confidence": "HIGH",
+			"cwe": {
+				"id": "89",
+				"url": "https://cwe.mitre.org/data/definitions/89.html"
+			},
+			"rule_id": "G202",
+			"details": "SQL string concatenation",
+			"file": "/work/src/app/main.go",
+			"code": "15: \tid := r.URL.Query().Get(\"id\")\n16: \trows, _ := db.Query(\"SELECT * FROM users WHERE id = \" + id)\n17: \t_ = rows\n",
+			"line": "16",
+			"column": "22",
+			"nosec": false,
+			"suppressions": null
+		},
+		{
+			"severity": "MEDIUM",
+			"confidence": "HIGH",
+			"cwe": {
+				"id": "327",
+				"url": "https://cwe.mitre.org/data/definitions/327.html"
+			},
+			"rule_id": "G501",
+			"details": "Blocklisted import crypto/md5: weak cryptographic primitive",
+			"file": "/work/src/app/main.go",
+			"code": "3: import (\n4: \t\"crypto/md5\"\n5: \t\"database/sql\"\n",
+			"line": "4",
+			"column": "2",
+			"nosec": false,
+			"suppressions": null
+		}
+	],
+	"Stats": {
+		"files": 1,
+		"lines": 27,
+		"nosec": 0,
+		"found": 5
+	},
+	"GosecVersion": "dev"
+}

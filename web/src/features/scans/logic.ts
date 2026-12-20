@@ -212,6 +212,48 @@ export interface ScanSummary {
   bySeverity: Partial<Record<Severity, number>>;
   /** The index found no entry point and fell back to the exported API (§ 8.3). */
   libraryMode: boolean;
+  /** Present for a quick scan (§ 6.8). */
+  quick: QuickSummary | null;
+  /** Connectors the circuit breaker opened (ADR 0041); how many, not which. */
+  llmUnreachable: number;
+}
+
+/** What a quick scan did and did not look for (`summary.quick`, § 6.8). */
+export interface QuickSummary {
+  /** Analyser tool -> run status (`done`, `skipped`, `failed`, `timeout`). */
+  tools: { tool: string; status: string }[];
+  hits: number | null;
+  candidates: number | null;
+  mergedHits: number | null;
+  hitsWithoutClass: number | null;
+  overCap: number | null;
+  /** Agent classes a quick scan does not look for; always has authz and business_logic. */
+  notLookedFor: string[];
+}
+
+export const QUICK_NOT_LOOKED_FOR = ["authz", "business_logic"] as const;
+
+export function readQuick(raw: unknown): QuickSummary | null {
+  const r = asRecord(raw);
+  if (!r) return null;
+  const tools = asRecord(r.tools);
+  const notLooked = Array.isArray(r.not_looked_for)
+    ? r.not_looked_for.filter((x): x is string => typeof x === "string")
+    : [];
+  return {
+    tools: tools
+      ? Object.entries(tools).flatMap(([tool, status]) =>
+          typeof status === "string" ? [{ tool, status }] : [],
+        )
+      : [],
+    hits: asNumber(r.hits),
+    candidates: asNumber(r.candidates),
+    mergedHits: asNumber(r.merged_hits),
+    hitsWithoutClass: asNumber(r.hits_without_class),
+    overCap: asNumber(r.over_cap),
+    // The two classes are fixed by the design; the server list can only add to them.
+    notLookedFor: [...new Set<string>([...QUICK_NOT_LOOKED_FOR, ...notLooked])],
+  };
 }
 
 export function readSummary(raw: unknown): ScanSummary | null {
@@ -234,6 +276,10 @@ export function readSummary(raw: unknown): ScanSummary | null {
     open: asNumber(r.open),
     bySeverity,
     libraryMode: r.library_mode === true,
+    quick: readQuick(r.quick),
+    llmUnreachable: Array.isArray(r.llm_unreachable_connectors)
+      ? r.llm_unreachable_connectors.length
+      : 0,
   };
 }
 
@@ -304,6 +350,10 @@ export function countRecent(
     .length;
 }
 
+/** The types a person can start or schedule (`reverify` only comes from a finding). */
+export type ChoosableKind = "full" | "quick";
+export const CHOOSABLE_KINDS: readonly ChoosableKind[] = ["full", "quick"];
+
 // --- partial and not-scanned labels ---------------------------------------------------------------
 
 export const PARTIAL_REASON_KEYS: Record<PartialReason, string> = {
@@ -311,6 +361,7 @@ export const PARTIAL_REASON_KEYS: Record<PartialReason, string> = {
   token_limit: "scans.partial.token_limit",
   time_limit: "scans.partial.time_limit",
   tasks_failed: "scans.partial.tasks_failed",
+  llm_unreachable: "scans.partial.llm_unreachable",
 };
 
 /** A submodule with this status was not scanned (D12); `fetched` ones were. */

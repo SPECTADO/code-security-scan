@@ -1,5 +1,6 @@
-//! `scanctl bench run` (`docs/design/stage2.md` § 20.3, § 20.4): one full scan per suite app
-//! through the normal pipeline, then `<out>/<run>/raw.json` in the [`RawRun`] shape.
+//! `scanctl bench run` (`docs/design/stage2.md` § 20.3, § 20.4): one full (or, with
+//! `--kind quick`, quick: § 6.8) scan per suite app through the normal pipeline, then
+//! `<out>/<run>/raw.json` in the [`RawRun`] shape.
 //!
 //! - Projects: one `bench_local` project per app (`bench_app` = app id), reused across runs.
 //!   New ones get a neutral name and slug (`bench-<random>`) and a placeholder repository URL
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use api_types::audit::actions;
-use api_types::scans::{ScanPhase, ScanStatus as WireStatus, ScanTrigger};
+use api_types::scans::{ScanKind, ScanPhase, ScanStatus as WireStatus, ScanTrigger};
 use app_core::RequestContext;
 use app_core::audit::{self, Actor, AuditEvent};
 use app_core::repo::scans::{self, NewScan};
@@ -46,6 +47,8 @@ pub struct RunOptions {
     pub out: Option<PathBuf>,
     /// Longest wait for one scan.
     pub timeout: Duration,
+    /// `Full` or `Quick`.
+    pub kind: ScanKind,
     pub operator: auth::service::bootstrap::CliOperator,
 }
 
@@ -88,7 +91,15 @@ pub async fn run(opts: RunOptions) -> anyhow::Result<PathBuf> {
     for app in &suite.apps {
         let (score_hash, tree_hash) = &hashes[&app.id];
         let project = bench_project(&pool, &app.id).await?;
-        let scan_id = start(&pool, project, &actor, &ctx, &suite.name, &opts.profile).await?;
+        let scan_id = start(
+            &pool,
+            project,
+            &actor,
+            &ctx,
+            (&suite.name, &opts.profile),
+            opts.kind,
+        )
+        .await?;
         eprintln!("bench run: {} scan {scan_id} started", app.id);
         let scan = wait(&pool, scan_id, opts.timeout).await?;
         let recorded = source_tree_hash(&pool, scan_id).await?;
@@ -148,6 +159,7 @@ pub async fn run(opts: RunOptions) -> anyhow::Result<PathBuf> {
         git_commit: std::env::var("CSS_GIT_COMMIT").ok(),
         models: model_names(&models),
         prompt_versions: prompts,
+        scan_kind: opts.kind.as_str().to_owned(),
         apps,
     };
     let stamp = time::OffsetDateTime::now_utc()
@@ -206,12 +218,12 @@ async fn start(
     project: Uuid,
     actor: &Actor,
     ctx: &RequestContext,
-    suite: &str,
-    profile: &str,
+    (suite, profile): (&str, &str),
+    kind: ScanKind,
 ) -> anyhow::Result<Uuid> {
     let mut tx = pool.begin().await?;
     let s = settings::effective(&mut tx, project).await?;
-    let new = NewScan::full(project, ScanTrigger::Bench, None, None, None, &s);
+    let new = NewScan::full(project, ScanTrigger::Bench, None, None, None, &s).with_kind(kind);
     let row = scans::create(&mut tx, &new).await?;
     audit::record(
         &mut *tx,
@@ -222,6 +234,7 @@ async fn start(
                 "project_id": project,
                 "suite": suite,
                 "profile": profile,
+                "kind": kind.as_str(),
                 "cost_ceiling_micros": row.cost_ceiling_micros,
             })),
     )

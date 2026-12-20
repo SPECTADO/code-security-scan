@@ -80,19 +80,28 @@ schedules,scans,findings,threat_models}.rs`.
   run per 15 minutes (field `cron` reason `too_frequent`), at most 20 per project
   (`schedules` / `too_many`). Updates are scoped to the project named in the call. Responses list
   the next five runs.
+- `kind`: `full` or `quick` (design § 6.8); omitted means `full` for a new schedule and keeps the
+  stored type on an update; `reverify` is `validation_failed` field `kind` reason `not_allowed`.
+  The type is in the audit summary and in `ScanSchedule.kind`.
 
 ## Scans
 
-- `scans.start {project_id}` (resolver) uses only the admin's configuration. In order:
+- `scans.start {project_id, kind?}` (resolver): `kind` is `full` (default) or `quick`
+  (design § 6.8); everything else comes from the admin's configuration. In order:
+  0. **type**: `reverify` is refused with `validation_failed` field `kind` reason `not_allowed`
+     (an unknown value is `bad_request`);
   1. **repository access** (ADR 0039): a GitHub credential or a repository verified public
      (`bench_local` needs neither), else `validation_failed` field `repository` reason
      `credential_required`; when the visibility is `unknown`, a fresh check is queued first and
      committed even though the call is refused;
   2. **daily cap** (D10): at most `manual_scans_per_day` user-started manual scans per project
-     per UTC calendar day (admins' scans count, but admins are never refused);
-  3. **models**: every group the scan needs has a usable model, else `validation_failed` field
-     `models` reason `no_usable_models`;
-  4. one active scan per project (`conflict`).
+     per UTC calendar day, full and quick together (admins' scans count, but admins are never
+     refused);
+  3. **models**: every group the type needs has a usable model, else `validation_failed` field
+     `models` reason `no_usable_models`, message `no usable model is configured for the <group>
+     group`. Full: `mapping`, `planner`, `first_pass`, `hunters`, `critic`, `reporter` (and
+     `test_writer` when isolated tests are on); quick: `critic` and `reporter`;
+  4. one active full or quick scan per project (`conflict`).
   The scan, its phases and the first phase job are written in one transaction; audit
   `scan.start`, event `scan.created`.
 - `scans.cancel` (resolver) records the cancel request (the worker stops at its next check);

@@ -8,3 +8,17 @@ Acknowledgements
 The design of this project was informed by the open-source projects ARTEX (AGPL-3.0) and
 OpenAnt by Knostic (Apache-2.0). No code or text from ARTEX has been copied. No code or text from
 OpenAnt has been copied so far.
+
+Third-party tools
+
+The scan sandbox runs these tools unmodified from their official container images, pinned by
+digest in deploy/scan/images.toml. The images are pulled at deployment time and are not
+distributed with this product:
+
+- semgrep engine (LGPL-2.1), https://github.com/semgrep/semgrep; the Semgrep registry rules are
+  not bundled or fetched
+- gitleaks (MIT), https://github.com/gitleaks/gitleaks
+- trivy (Apache-2.0), https://github.com/aquasecurity/trivy
+- gosec (Apache-2.0), https://github.com/securego/gosec
+- osv-scanner (Apache-2.0), https://github.com/google/osv-scanner; the OSV vulnerability data it
+  downloads is under the licences of its sources (mostly CC-BY 4.0; see https://osv.dev)

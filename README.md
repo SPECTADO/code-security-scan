@@ -32,8 +32,14 @@ The plan has four stages (details in [`BRIEF.md`](BRIEF.md)).
 | 3 | Pull request scans and live verification against a stage environment | NOT implemented |
 | 4 | SSO (OIDC) and further integrations | NOT implemented |
 
-Scans need at least one LLM connector with priced models assigned to the agent groups (an
-administrator sets this up under Administration > LLM). Scan containers need the stage-2 services
+Two scan types exist: a **full scan** (LLM agents map the application and hunt for flaws, a Critic
+verifies each candidate) and a **quick scan** (ADR 0040: the classic analysers semgrep, gitleaks,
+trivy, gosec and osv-scanner find, the Critic verifies; it does not look for access-control or
+business-logic flaws and never closes a finding its analysers do not cover). The web UI offers the
+type in the start-scan dialog and in the schedule form, marks quick scans in the list and states on
+the scan detail what a quick scan did not look for. Scans need at least one LLM connector with priced models assigned to the agent groups (an
+administrator sets this up under Administration > LLM; a quick scan needs only the `critic` and
+`reporter` groups). Scan containers need the stage-2 services
 of `docker-compose.yml` (`scan-broker`, `css-egress`, `docker-socket-proxy`); see
 [`docs/deployment.md`](docs/deployment.md).
 

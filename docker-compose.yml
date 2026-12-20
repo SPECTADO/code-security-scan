@@ -17,7 +17,8 @@
 #   sandbox_ctl    internal  worker <-> scan-broker (bearer token)
 #   docker_socket  internal  scan-broker <-> docker-socket-proxy (the only Docker API path)
 #   egress_ctl     internal  scan-broker <-> css-egress control API (bearer token)
-#   trivy_egress   internal  trivy DB update container <-> css-egress (fixed name css_trivy_egress)
+#   trivy_egress   internal  trivy and osv-scanner DB update containers <-> css-egress
+#                            (fixed name css_trivy_egress)
 #   egress                   worker (github.com:443, LLM providers) and css-egress (registries)
 #   css-sbx-<scan> internal  created per scan by the broker: install/build container <-> css-egress
 #
@@ -209,6 +210,7 @@ services:
       SANDBOX_IMAGES_FILE: /etc/css/images.toml
       SANDBOX_TRIVY_DB_VOLUME: ${SANDBOX_TRIVY_DB_VOLUME:-css_trivy_db}
       SANDBOX_TRIVY_NETWORK: ${SANDBOX_TRIVY_NETWORK:-css_trivy_egress}
+      SANDBOX_OSV_DB_VOLUME: ${SANDBOX_OSV_DB_VOLUME:-css_osv_db}
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
       SANDBOX_CPU: ${SANDBOX_CPU:-2}
       SANDBOX_MEMORY_PREPARE: ${SANDBOX_MEMORY_PREPARE:-4g}
@@ -272,7 +274,7 @@ services:
       CONTAINERS: 1      # create, start, wait, logs, archive, kill, remove containers
       POST: 1            # write methods (needed for the sections above and below)
       IMAGES: 1          # inspect and pull the pinned sandbox images
-      VOLUMES: 1         # per-scan volumes, the trivy DB volume
+      VOLUMES: 1         # per-scan volumes, the trivy and osv-scanner DB volumes
       NETWORKS: 1        # per-scan internal networks
       ALLOW_START: 1
       ALLOW_STOP: 1
@@ -407,12 +409,12 @@ networks:
   sandbox_ctl: {internal: true}
   docker_socket: {internal: true}
   egress_ctl: {internal: true}
-  # Fixed name: the broker attaches the trivy DB update container to it by name.
+  # Fixed name: the broker attaches the trivy and osv-scanner DB update containers to it by name.
   trivy_egress: {internal: true, name: "${SANDBOX_TRIVY_NETWORK:-css_trivy_egress}"}
   egress: {}
 
-# The trivy DB volume (css_trivy_db) and the per-scan volumes are created by scan-broker, which
-# also sets their ownership; compose does not declare them.
+# The trivy and osv-scanner DB volumes (css_trivy_db, css_osv_db) and the per-scan volumes are
+# created by scan-broker, which also sets their ownership; compose does not declare them.
 volumes:
   pgdata:
   caddy_data:

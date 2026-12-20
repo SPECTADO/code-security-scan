@@ -99,6 +99,10 @@ pub struct FindingRow {
     pub state_changed_at: OffsetDateTime,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+    /// Analyser rules (`tool:rule_id`) whose hits of this finding's CWE class were verified into
+    /// it. A quick scan re-examines only findings that name a rule of a tool that completed in
+    /// that scan (ADR 0040, D6).
+    pub analyser_rules: Vec<String>,
 }
 
 /// What the Critic's verdict sets on a new or re-examined finding (computed by
@@ -273,7 +277,7 @@ macro_rules! finding_cols {
          description, impact, fix_proposal, report_language, accepted_risk_reason, review_date, \
          false_positive_reason, assignee_id, first_seen_scan_id, last_seen_scan_id, \
          last_verified_scan_id, changed_since_decision, state_changed_by, state_changed_at, \
-         created_at, updated_at"
+         created_at, updated_at, analyser_rules"
     };
 }
 
@@ -352,6 +356,7 @@ struct FindingDb {
     state_changed_at: OffsetDateTime,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    analyser_rules: Vec<String>,
 }
 
 impl FindingDb {
@@ -407,6 +412,7 @@ impl FindingDb {
             state_changed_at: self.state_changed_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            analyser_rules: self.analyser_rules,
         })
     }
 }
@@ -1407,6 +1413,31 @@ pub async fn mark_seen(
     .await?
     .ok_or_else(AppError::not_found)?
     .into_row()
+}
+
+/// Most analyser rules kept per finding (the column CHECK).
+pub const MAX_ANALYSER_RULES: usize = 50;
+
+/// Adds analyser rules (`tool:rule_id`) to a finding: merged, sorted, deduplicated, capped at
+/// [`MAX_ANALYSER_RULES`] (the first ones in sort order stay).
+pub async fn add_analyser_rules(
+    conn: &mut PgConnection,
+    id: Uuid,
+    rules: &[String],
+) -> AppResult<()> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE findings SET analyser_rules = ARRAY(SELECT DISTINCT r FROM \
+           unnest(analyser_rules || $2::text[]) AS r ORDER BY r LIMIT $3) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(rules)
+    .bind(MAX_ANALYSER_RULES as i64)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// § 14.4: a `false_positive` / `accepted_risk` decision whose code context changed is listed

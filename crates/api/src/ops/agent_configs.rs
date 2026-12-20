@@ -173,17 +173,18 @@ fn resolve_view(
         .collect()
 }
 
-/// The groups a scan of `project_id` cannot start without (§ 4.9): the first one that has no
-/// usable model, if any. `test_writer` counts only when isolated tests are on.
+/// The first of `required` (in [`AgentGroup::ALL`] order) that has no usable model for a scan
+/// of `project_id` (§ 4.9), if any. Only the groups the scan type runs are checked, so a group
+/// the scan does not need never hides a missing one it does.
 pub(crate) async fn blocking_group(
     pool: &PgPool,
     project_id: Uuid,
-    isolated_tests: bool,
+    required: &[AgentGroup],
 ) -> AppResult<Option<AgentGroup>> {
     let rows = agent_configs::resolve(pool, project_id).await?;
     let models = models_by_id(pool, &all_model_ids(&rows)).await?;
     for g in AgentGroup::ALL {
-        if *g == AgentGroup::Decision || (*g == AgentGroup::TestWriter && !isolated_tests) {
+        if !required.contains(g) {
             continue;
         }
         let ok = rows.iter().find(|r| r.agent_group == *g).is_some_and(|r| {

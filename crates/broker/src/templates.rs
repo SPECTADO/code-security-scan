@@ -27,6 +27,11 @@ pub const WORK: &str = "/work";
 pub const TRIVY_DIR: &str = "/trivy";
 /// Where the optional admin semgrep rules volume is mounted.
 pub const EXTRA_RULES_DIR: &str = "/rules-extra";
+/// Where the osv-scanner database volume is mounted; the database itself lives in `/osv/db`
+/// (`OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`), a directory owned by the sandbox user.
+pub const OSV_DIR: &str = "/osv";
+/// The only host of the osv-scanner database update: the OSV bucket (`<ecosystem>/all.zip`).
+pub const OSV_DB_HOSTS: [&str; 1] = ["osv-vulnerabilities.storage.googleapis.com"];
 /// Hosts of the trivy DB update (DB registries and the GHCR blob host they redirect to).
 pub const TRIVY_DB_HOSTS: [&str; 3] = [
     "mirror.gcr.io",
@@ -78,7 +83,10 @@ pub struct Settings {
     /// Label value that marks this deployment's objects (`SANDBOX_DEPLOYMENT`).
     pub deployment: String,
     pub trivy_db_volume: String,
+    /// The network of both database updates (trivy and osv-scanner): `css-egress` only.
     pub trivy_network: String,
+    /// The offline osv-scanner database (`SANDBOX_OSV_DB_VOLUME`, default `css_osv_db`).
+    pub osv_db_volume: String,
     pub semgrep_extra_rules_volume: Option<String>,
 }
 
@@ -178,7 +186,7 @@ pub enum NetworkKind {
     None,
     /// `css-sbx-<scan_id>` with `css-egress` as the only peer.
     Scan,
-    /// `css_trivy_egress`.
+    /// `css_trivy_egress`: the trivy and osv-scanner database updates.
     Trivy,
 }
 
@@ -228,9 +236,12 @@ pub fn step_name(s: &Step) -> &'static str {
         Step::Semgrep => "semgrep",
         Step::Gitleaks => "gitleaks",
         Step::Trivy => "trivy",
+        Step::Gosec => "gosec",
+        Step::OsvScanner => "osv_scanner",
         Step::TestRunNode { .. } => "test_run_node",
         Step::TestRunGo { .. } => "test_run_go",
         Step::TrivyDbUpdate => "trivy_db_update",
+        Step::OsvDbUpdate => "osv_db_update",
     }
 }
 
@@ -267,6 +278,7 @@ pub fn egress_hosts(s: &Step) -> Option<Vec<String>> {
         | Step::BuildGo { egress_hosts }
         | Step::BuildCustom { egress_hosts, .. } => Some(merge(egress_hosts, vec![])),
         Step::TrivyDbUpdate => Some(TRIVY_DB_HOSTS.iter().map(|h| h.to_string()).collect()),
+        Step::OsvDbUpdate => Some(OSV_DB_HOSTS.iter().map(|h| h.to_string()).collect()),
         _ => None,
     }
 }
@@ -331,6 +343,60 @@ const GO_INSTALL: &str =
     "if [ -f go.mod ]; then go mod download; else echo 'css: no go.mod' >&2; fi\n";
 const GO_BUILD: &str = "go build ./...\n";
 const CUSTOM: &str = "exec /bin/sh -c \"$CSS_COMMAND\"\n";
+/// gosec over the root Go module (`-no-fail`: exit 0 with issues; the worker runs the step only
+/// when `go.mod` is at the root). `-quiet` drops the progress log, not the report.
+const GOSEC: &str = "set -eu\ncd /work/src\nexec /bin/gosec -fmt=json -no-fail -quiet ./...\n";
+/// Refreshes the offline osv-scanner database: osv-scanner downloads the database of every
+/// ecosystem it meets in a scan, so the script scans a constant fixture with one lockfile per
+/// supported ecosystem (npm, Go, crates.io, PyPI, Maven, Packagist, RubyGems, NuGet, SwiftURL)
+/// and lets it download (or refresh, by checksum) `<ecosystem>/all.zip` from the OSV bucket.
+/// Exit 1 only means the fixture's old packages are vulnerable; the step fails when a database
+/// is missing afterwards.
+const OSV_DB_UPDATE: &str = r#"set -eu
+mkdir -p /tmp/fx "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
+cd /tmp/fx
+printf '%s' '{"name":"f","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"f","version":"1.0.0"},"node_modules/lodash":{"version":"4.17.15"}}}' > package-lock.json
+printf 'module example.com/f
+
+go 1.22
+
+require golang.org/x/text v0.3.0
+' > go.mod
+printf 'version = 3
+
+[[package]]
+name = "smallvec"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+' > Cargo.lock
+printf 'requests==2.19.0
+' > requirements.txt
+printf 'com.google.guava:guava:30.0-jre=compileClasspath
+empty=
+' > gradle.lockfile
+printf '%s' '{"packages":[{"name":"guzzlehttp/guzzle","version":"6.5.0"}],"packages-dev":[]}' > composer.lock
+printf 'GEM
+  remote: https://rubygems.org/
+  specs:
+    rack (2.0.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  rack
+' > Gemfile.lock
+printf '%s' '{"version":1,"dependencies":{"net6.0":{"Newtonsoft.Json":{"type":"Direct","requested":"[12.0.1, )","resolved":"12.0.1"}}}}' > packages.lock.json
+printf '%s' '{"pins":[{"identity":"swift-nio","kind":"remoteSourceControl","location":"https://github.com/apple/swift-nio.git","state":{"revision":"0000000000000000000000000000000000000000","version":"2.0.0"}}],"version":2}' > Package.resolved
+set +e
+/osv-scanner scan source --offline-vulnerabilities --download-offline-databases --no-resolve --no-call-analysis=all --format json --verbosity error --recursive /tmp/fx > /dev/null
+code=$?
+set -e
+if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then exit "$code"; fi
+for e in npm Go crates.io PyPI Maven Packagist RubyGems NuGet SwiftURL; do
+  test -s "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/$e/all.zip" || { echo "css: no $e database" >&2; exit 65; }
+done
+"#;
 const TEST_NODE_VITEST: &str = "exec ./node_modules/.bin/vitest run \"$CSS_TEST_PATH\"\n";
 const TEST_NODE_JEST: &str =
     "exec ./node_modules/.bin/jest --ci --runTestsByPath \"$CSS_TEST_PATH\"\n";
@@ -427,9 +493,11 @@ struct Draft {
     env: Vec<String>,
     network: NetworkKind,
     work_rw: bool,
-    /// Mounts the scan volume at all (the trivy DB update does not).
+    /// Mounts the scan volume at all (the DB updates do not).
     work: bool,
     trivy: Option<bool>,
+    /// Mounts the osv-scanner database volume (`Some(true)`: read-write, the update only).
+    osv: Option<bool>,
     extra_rules: bool,
     output: OutputMode,
     cap: u64,
@@ -450,6 +518,7 @@ impl Draft {
             work_rw: false,
             work: true,
             trivy: None,
+            osv: None,
             extra_rules: false,
             output: OutputMode::Buffered,
             cap: MIB,
@@ -645,6 +714,51 @@ fn draft_inner(step: &Step, settings: &Settings) -> Draft {
             home: "/tmp",
             ..Draft::new("trivy", ImageRole::Trivy)
         },
+        Step::Gosec => Draft {
+            cmd: script(&[GOSEC]),
+            env: [
+                // Modules downloaded by `prepare_go` (full scans; read-only), nothing fetched.
+                "GOMODCACHE=/work/cache/gomod",
+                "GOCACHE=/tmp/gocache",
+                "GOPATH=/tmp/gopath",
+                "GOFLAGS=-mod=mod",
+                "GOPROXY=off",
+                "GOTOOLCHAIN=local",
+                "GOTELEMETRY=off",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            output: OutputMode::Streamed,
+            cap: 64 * MIB,
+            home: "/tmp",
+            ..Draft::new("gosec", ImageRole::Gosec)
+        },
+        Step::OsvScanner => Draft {
+            entrypoint: vec!["/osv-scanner".into()],
+            cmd: [
+                "scan",
+                "source",
+                "--offline",
+                "--no-call-analysis=all",
+                "--allow-no-lockfiles",
+                "--format",
+                "json",
+                "--verbosity",
+                "error",
+                "--recursive",
+                "/work/src",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            env: vec![format!("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY={OSV_DIR}/db")],
+            osv: Some(false),
+            output: OutputMode::Streamed,
+            cap: 64 * MIB,
+            home: "/tmp",
+            ..Draft::new("osv_scanner", ImageRole::OsvScanner)
+        },
         Step::TestRunNode {
             relative_dir,
             file_name,
@@ -703,6 +817,15 @@ fn draft_inner(step: &Step, settings: &Settings) -> Draft {
             trivy: Some(true),
             home: "/tmp",
             ..Draft::new("trivy_db_update", ImageRole::Trivy)
+        },
+        Step::OsvDbUpdate => Draft {
+            cmd: script(&[OSV_DB_UPDATE]),
+            env: vec![format!("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY={OSV_DIR}/db")],
+            network: N::Trivy,
+            work: false,
+            osv: Some(true),
+            home: "/tmp",
+            ..Draft::new("osv_db_update", ImageRole::OsvScanner)
         },
     }
 }
@@ -824,6 +947,9 @@ pub fn plan(
     if let Some(rw) = d.trivy {
         mounts.push(volume_mount(&settings.trivy_db_volume, TRIVY_DIR, !rw));
     }
+    if let Some(rw) = d.osv {
+        mounts.push(volume_mount(&settings.osv_db_volume, OSV_DIR, !rw));
+    }
     if d.extra_rules
         && let Some(v) = &settings.semgrep_extra_rules_volume
     {
@@ -877,6 +1003,8 @@ pub enum Helper {
     Loader,
     /// Never started: the archive target that initialises the trivy DB volume.
     TrivyLoader,
+    /// Never started: the archive target that initialises the osv-scanner DB volume.
+    OsvLoader,
     /// `du -sb /work` before a step (§ 7.7).
     VolumeSize,
     /// Places the isolated test file.
@@ -910,6 +1038,13 @@ pub fn helper(
         Helper::TrivyLoader => (
             "trivy_loader",
             vec![volume_mount(&settings.trivy_db_volume, TRIVY_DIR, false)],
+            vec!["/bin/false".to_string()],
+            vec![],
+            vec![],
+        ),
+        Helper::OsvLoader => (
+            "osv_loader",
+            vec![volume_mount(&settings.osv_db_volume, OSV_DIR, false)],
             vec!["/bin/false".to_string()],
             vec![],
             vec![],
@@ -1015,11 +1150,12 @@ pub fn check_invariants(
         let allowed = m.kind == "volume"
             && ((m.source == scan_volume && m.target == WORK)
                 || (m.source == settings.trivy_db_volume && m.target == TRIVY_DIR)
+                || (m.source == settings.osv_db_volume && m.target == OSV_DIR)
                 || (Some(&m.source) == settings.semgrep_extra_rules_volume.as_ref()
                     && m.target == EXTRA_RULES_DIR
                     && m.read_only));
         if !allowed || m.source.starts_with('/') || m.source.contains("..") {
-            return fail("only the scan, trivy DB and extra rules volumes may be mounted");
+            return fail("only the scan, DB and extra rules volumes may be mounted");
         }
     }
     let nets = [
@@ -1061,6 +1197,7 @@ mod tests {
             deployment: "test".into(),
             trivy_db_volume: "css_trivy_db".into(),
             trivy_network: "css_trivy_egress".into(),
+            osv_db_volume: "css_osv_db".into(),
             semgrep_extra_rules_volume: Some("css_semgrep_extra".into()),
         }
     }
@@ -1136,7 +1273,10 @@ mod tests {
             Step::Semgrep,
             Step::Gitleaks,
             Step::Trivy,
+            Step::Gosec,
+            Step::OsvScanner,
             Step::TrivyDbUpdate,
+            Step::OsvDbUpdate,
         ]);
         for framework in [
             TestFramework::Vitest,
@@ -1236,7 +1376,7 @@ mod tests {
                 n if n.starts_with("prepare_") || n.starts_with("build_") => {
                     network_name(c.scan_id)
                 }
-                "trivy_db_update" => "css_trivy_egress".into(),
+                "trivy_db_update" | "osv_db_update" => "css_trivy_egress".into(),
                 _ => "none".into(),
             };
             assert_eq!(hc.network_mode, expect_net, "{}", p.name);
@@ -1265,7 +1405,18 @@ mod tests {
                 || p.name.starts_with("test_run_");
             match work {
                 Some(m) => assert_eq!(m.read_only, !rw, "{}", p.name),
-                None => assert_eq!(p.name, "trivy_db_update"),
+                None => assert!(
+                    matches!(p.name, "trivy_db_update" | "osv_db_update"),
+                    "{}",
+                    p.name
+                ),
+            }
+            // The osv-scanner database is writable only for its update, read-only for scans.
+            let osv = hc.mounts.iter().find(|m| m.target == OSV_DIR);
+            match p.name {
+                "osv_db_update" => assert!(!osv.unwrap().read_only),
+                "osv_scanner" => assert!(osv.unwrap().read_only),
+                n => assert!(osv.is_none(), "{n}"),
             }
             assert_eq!(p.writes_volume, rw);
             // Memory: 4 GiB for install/build, 2 GiB otherwise.
@@ -1349,6 +1500,10 @@ mod tests {
                     assert!(!h.iter().any(|x| x.contains("acme")), "{n}: {h:?}");
                 }
                 "trivy_db_update" => assert_eq!(hosts.unwrap().len(), TRIVY_DB_HOSTS.len()),
+                "osv_db_update" => assert_eq!(
+                    hosts.unwrap(),
+                    vec!["osv-vulnerabilities.storage.googleapis.com".to_string()]
+                ),
                 _ => assert_eq!(hosts, None),
             }
             // Package-manager configuration is written to the tmpfs only.
@@ -1429,7 +1584,9 @@ mod tests {
             let p = plan(&step, &s, &c).unwrap();
             let (cap, mode) = match p.name {
                 "index" => (256 * MIB, OutputMode::Streamed),
-                "semgrep" | "gitleaks" | "trivy" => (64 * MIB, OutputMode::Streamed),
+                "semgrep" | "gitleaks" | "trivy" | "gosec" | "osv_scanner" => {
+                    (64 * MIB, OutputMode::Streamed)
+                }
                 _ => (MIB, OutputMode::Buffered),
             };
             assert_eq!((p.output_cap, p.output), (cap, mode), "{}", p.name);
@@ -1464,6 +1621,7 @@ mod tests {
         for h in [
             Helper::Loader,
             Helper::TrivyLoader,
+            Helper::OsvLoader,
             Helper::VolumeSize,
             Helper::WriteFile {
                 relative_dir: "src".into(),
@@ -1598,6 +1756,15 @@ mod tests {
             .mounts
             .push(volume_mount(&volume_name(c.scan_id), WORK, true));
         assert!(check_invariants(&t, &s, c.scan_id).is_err());
+        let mut o = plan(&Step::OsvDbUpdate, &s, &c).unwrap().spec;
+        o.host_config
+            .mounts
+            .push(volume_mount(&volume_name(c.scan_id), WORK, true));
+        assert!(check_invariants(&o, &s, c.scan_id).is_err());
+        // A foreign volume at the osv mount point is refused.
+        let mut f = plan(&Step::OsvScanner, &s, &c).unwrap().spec;
+        f.host_config.mounts[1].source = "css_other".into();
+        assert!(check_invariants(&f, &s, c.scan_id).is_err());
     }
 
     #[test]

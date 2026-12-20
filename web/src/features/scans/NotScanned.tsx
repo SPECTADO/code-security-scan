@@ -24,6 +24,7 @@ import { Pager } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { crumbs, nodeLabel, readSummary, submoduleNotScanned } from "./logic";
+import { QuickNotCoveredCard } from "./QuickCards";
 
 const PER_PAGE = 50;
 
@@ -387,19 +388,23 @@ function NotReviewedHitsCard({ scan }: { scan: Scan }) {
 export function NotScannedTab({ scan }: { scan: Scan }) {
   const { t } = useI18n();
   const summary = readSummary(scan.summary);
+  // A quick scan writes no coverage rows: the card states what it did not look for instead.
+  const quick = scan.kind === "quick";
   return (
     <div className="flex flex-col gap-4">
-      {scan.status === "partial" ? (
+      {quick ? (
+        <Alert tone="info">{t("scans.quick.ns_intro")}</Alert>
+      ) : scan.status === "partial" ? (
         <Alert tone="warn">{t("scans.ns.partial_note")}</Alert>
       ) : (
         <Alert tone="info">{t("scans.ns.intro")}</Alert>
       )}
       {summary?.libraryMode ? <Alert tone="info">{t("scans.ns.library_mode")}</Alert> : null}
-      <CoverageTree scan={scan} />
+      {quick ? <QuickNotCoveredCard scan={scan} /> : <CoverageTree scan={scan} />}
       <UnverifiedCard scan={scan} />
       <NotReviewedHitsCard scan={scan} />
       <SubmodulesCard scan={scan} />
-      <ParseFailuresCard scan={scan} />
+      {quick ? null : <ParseFailuresCard scan={scan} />}
     </div>
   );
 }

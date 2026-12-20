@@ -23,16 +23,22 @@ pub enum ImageRole {
     Semgrep,
     Gitleaks,
     Trivy,
+    /// `gosec` (ADR 0040).
+    Gosec,
+    /// `osv-scanner` (ADR 0040): the scan step and the offline database update.
+    OsvScanner,
 }
 
 impl ImageRole {
-    pub const ALL: [ImageRole; 6] = [
+    pub const ALL: [ImageRole; 8] = [
         ImageRole::Indexer,
         ImageRole::Node,
         ImageRole::Go,
         ImageRole::Semgrep,
         ImageRole::Gitleaks,
         ImageRole::Trivy,
+        ImageRole::Gosec,
+        ImageRole::OsvScanner,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -43,6 +49,8 @@ impl ImageRole {
             ImageRole::Semgrep => "semgrep",
             ImageRole::Gitleaks => "gitleaks",
             ImageRole::Trivy => "trivy",
+            ImageRole::Gosec => "gosec",
+            ImageRole::OsvScanner => "osv_scanner",
         }
     }
 }
@@ -218,7 +226,9 @@ mod tests {
             "[images.indexer]\n{indexer}\n[images.node]\n{node}\n\
              [images.go]\nref = \"golang:1@{D}\"\n[images.semgrep]\nref = \"semgrep/semgrep:1@{D}\"\n\
              [images.gitleaks]\nref = \"ghcr.io/gitleaks/gitleaks:v8@{D}\"\n\
-             [images.trivy]\nref = \"ghcr.io/aquasecurity/trivy:0@{D}\"\n"
+             [images.trivy]\nref = \"ghcr.io/aquasecurity/trivy:0@{D}\"\n\
+             [images.gosec]\nref = \"ghcr.io/securego/gosec:2@{D}\"\n\
+             [images.osv_scanner]\nref = \"ghcr.io/google/osv-scanner:v2@{D}\"\n"
         )
     }
 

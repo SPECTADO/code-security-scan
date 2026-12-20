@@ -176,6 +176,11 @@ fn next_phases(kind: ScanKind, phase: ScanPhase) -> &'static [ScanPhase] {
         (_, P::Source) => &[P::Sandbox],
         (ScanKind::Full, P::Sandbox) => &[P::Prepare, P::Index, P::Analysers],
         (ScanKind::Reverify, P::Sandbox) => &[P::Index],
+        // Quick (§ 6.8): no install, no mapping, no isolated tests.
+        (ScanKind::Quick, P::Sandbox) => &[P::Index, P::Analysers],
+        (ScanKind::Quick, P::Plan) => &[P::Hunt],
+        (ScanKind::Quick, P::Hunt) => &[P::Report],
+        (ScanKind::Quick, P::Report) => &[P::Finalise],
         (ScanKind::Full, P::Mapping) => &[P::Plan],
         (ScanKind::Full, P::Plan) => &[P::Hunt],
         (ScanKind::Full, P::Hunt) => &[P::Isotest],
@@ -241,17 +246,26 @@ pub async fn transition(
                     next = match scan.kind {
                         ScanKind::Full => vec![ScanPhase::Mapping],
                         ScanKind::Reverify => vec![ScanPhase::Hunt],
+                        ScanKind::Quick => vec![ScanPhase::Plan],
                     };
                 }
             }
-            if scan.kind == ScanKind::Reverify && phase == ScanPhase::Sandbox && !to_finalise {
-                for p in [ScanPhase::Prepare, ScanPhase::Analysers] {
+            if phase == ScanPhase::Sandbox && !to_finalise {
+                let (skip, reason): (&[ScanPhase], &str) = match scan.kind {
+                    ScanKind::Full => (&[], ""),
+                    ScanKind::Reverify => (&[ScanPhase::Prepare, ScanPhase::Analysers], "reverify"),
+                    ScanKind::Quick => (
+                        &[ScanPhase::Prepare, ScanPhase::Mapping, ScanPhase::Isotest],
+                        "quick",
+                    ),
+                };
+                for p in skip {
                     scans::finish_phase(
                         &mut tx,
                         scan_id,
-                        p,
+                        *p,
                         PhaseStatus::Skipped,
-                        &json!({"reason": "reverify"}),
+                        &json!({ "reason": reason }),
                     )
                     .await?;
                 }

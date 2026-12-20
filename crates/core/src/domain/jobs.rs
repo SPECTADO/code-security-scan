@@ -27,6 +27,8 @@ pub const LLM_IMPORT_PRICES: &str = "llm.import_prices";
 pub const MAINTENANCE_PRUNE: &str = "maintenance.prune";
 /// Daily trivy vulnerability DB update through the broker (§ 19), payload `{}`.
 pub const MAINTENANCE_TRIVY_DB: &str = "maintenance.trivy_db";
+/// Daily osv-scanner offline database update through the broker (ADR 0040), payload `{}`.
+pub const MAINTENANCE_OSV_DB: &str = "maintenance.osv_db";
 /// Anonymous visibility check of a project's GitHub repository (ADR 0039, § 7.6a), payload
 /// [`ProjectJob`]. Enqueued by the API when a project is created or its `repo_url` or credential
 /// changes (and by the migration for existing projects); run by the worker, which has GitHub

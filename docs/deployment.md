@@ -33,7 +33,7 @@ internet -> proxy (Caddy, :80/:443, TLS) --/api/*--> api:8080  --> postgres:5432
 | `sandbox_ctl` | yes | worker, scan-broker | the broker API (bearer token) |
 | `docker_socket` | yes | scan-broker, docker-socket-proxy | the only path to the Docker API |
 | `egress_ctl` | yes | scan-broker, css-egress | css-egress control API (bearer token) |
-| `css_trivy_egress` | yes | css-egress, the trivy DB update container | fixed name |
+| `css_trivy_egress` | yes | css-egress, the trivy and osv-scanner DB update containers | fixed name |
 | `egress` | no | worker, css-egress | outbound internet |
 | `css-sbx-<scan>` | yes | one scan's install/build containers, css-egress | created and removed by the broker |
 
@@ -309,6 +309,11 @@ docker compose logs migrate           # "migrations applied"
 ```
 
 - Take a database backup first. Migrations are forward-only; to go back, restore the backup.
+- **From stage 1 to stage 2:** compare your `.env` with `.env.example`. In particular set
+  `WORKER_QUEUES=default,scan,agent`: a stage-1 `.env` often says `WORKER_QUEUES=default`, and a
+  worker that serves neither `scan` nor `agent` leaves every scan `queued` (the worker logs a
+  warning at start). `db-roles` runs before `migrate` on every `up`; it skips the column grants of
+  columns that a migration has not created yet and `db-grants` applies them after `migrate`.
 - `migrate` runs on every `up`; if it fails, `api` and `worker` do not start and the old
   containers keep running until recreated.
 - Base images (`rust`, `debian`, `node`, `caddy`, `postgres`) are pinned by tag **and digest** in
@@ -325,7 +330,7 @@ docker compose logs migrate           # "migrations applied"
 ## Stage 2: scan sandbox
 
 Scans run every tool that touches repository code (install, build, the indexer, semgrep,
-gitleaks, trivy, isolated test runs) in disposable containers (design `docs/design/stage2.md`
+gitleaks, trivy, gosec, osv-scanner, isolated test runs) in disposable containers (design `docs/design/stage2.md`
 § 7, ADR 0033). Three services make that work:
 
 - **`scan-broker`** is the only Docker API client. It offers the worker a small HTTP API
@@ -349,11 +354,17 @@ gitleaks, trivy, isolated test runs) in disposable containers (design `docs/desi
 The `indexer-image` service only builds `code-security-scan/indexer:local`
 (`deploy/scan/indexer.Dockerfile`, the static `css-indexer` binary on an empty base) during
 `docker compose up --build`; it never runs (`replicas: 0`). The other sandbox images are pinned by
-digest in `deploy/scan/images.toml` (Node, Go, semgrep, gitleaks, trivy); the broker pulls missing
+digest in `deploy/scan/images.toml` (Node, Go, semgrep, gitleaks, trivy, gosec, osv-scanner); the
+broker pulls missing
 ones when it starts, so its first start takes a few minutes (its health check allows 10 minutes).
 The broker creates the trivy vulnerability database volume `css_trivy_db`; a daily job refreshes it
 over `css_trivy_egress` (hosts `mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`),
-and scans read it read-only and offline.
+and scans read it read-only and offline. The same holds for the osv-scanner database volume
+`css_osv_db` (`SANDBOX_OSV_DB_VOLUME`): the daily `maintenance.osv_db` job downloads the OSV
+databases of npm, Go, crates.io, PyPI, Maven, Packagist, RubyGems, NuGet and SwiftURL over
+`css_trivy_egress` (host `osv-vulnerabilities.storage.googleapis.com` only; several hundred MB, the npm
+archive alone is about 225 MB, so the first download takes a few minutes) and the osv-scanner step reads them read-only and offline. Until the
+first download has finished, the osv-scanner step reports no dependency hits (trivy still does).
 
 Private registry tokens (design § 7.8) reach only the install step: as environment variables
 referenced from `.npmrc`/`.yarnrc.yml`/`.netrc` files written to tmpfs inside the container, never
@@ -402,9 +413,10 @@ trivy database age, gVisor, the LLM connectors' last test) and exits non-zero wh
    model without prices cannot be used, because every scan has a cost ceiling (set 0 explicitly
    for a free local model). OpenRouter prices can be imported.
 2. *Administration > LLM > Agent groups*: assign models to `mapping`, `planner`, `first_pass`,
-   `hunters`, `critic`, `reporter` (and `test_writer` when isolated tests are on). `hunters` and
-   `critic` are required; a group without a usable model blocks `scans.start` with
-   `validation_failed` (`models`, `no_usable_models`). `decision` is optional and only used when
+   `hunters`, `critic`, `reporter` (and `test_writer` when isolated tests are on). A full scan needs
+   all of them; a quick scan (design § 6.8: the static analysers find, the Critic verifies) needs
+   only `critic` and `reporter`. A required group without a usable model blocks `scans.start`
+   with `validation_failed` (`models`, `no_usable_models`). `decision` is optional and only used when
    the decision mode is not `off` (design § 18).
 3. *Administration > Scan settings*: cost ceiling, wall-clock limit, daily caps.
 4. The project: a public GitHub repository needs no credential (the visibility check marks it
@@ -443,7 +455,9 @@ docker compose run --rm --no-deps -v ./bench:/bench:ro -v ./bench-results:/resul
 neutral name; its scan uses the configured agent groups and scan settings. After each scan the
 runner checks that the worker read the same tree as the suite (`app_core::tree::hash`), so a stale
 `BENCH_APPS_DIR` fails the run instead of being scored. `bench score` writes `score.json` and a
-`bench_runs` row (`--no-db` to skip).
+`bench_runs` row (`--no-db` to skip). `scanctl bench run --kind quick` measures quick scans; their
+runs are stored with `scan_kind = quick`, reported separately and never count for the
+decision-layer gate.
 
 ## Troubleshooting
 

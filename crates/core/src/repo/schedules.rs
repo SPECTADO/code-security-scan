@@ -5,6 +5,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::domain::ScanKind;
 use crate::error::{self, AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub struct ScheduleRow {
     pub cron: String,
     pub time_zone: String,
     pub branch: Option<String>,
+    /// `Full` or `Quick` (ADR 0040).
+    pub kind: ScanKind,
     pub enabled: bool,
     pub next_run_at: Option<OffsetDateTime>,
     pub last_run_at: Option<OffsetDateTime>,
@@ -32,6 +35,9 @@ pub struct ScheduleInput {
     pub cron: String,
     pub time_zone: String,
     pub branch: Option<String>,
+    /// `Full` or `Quick`; the API refuses `Reverify`.
+    /// `None`: `full` for a new schedule, unchanged for an existing one.
+    pub kind: Option<ScanKind>,
     pub enabled: bool,
     pub next_run_at: Option<OffsetDateTime>,
     pub by: Uuid,
@@ -171,7 +177,7 @@ impl CronSchedule {
     }
 }
 
-const COLUMNS: &str = "id, project_id, cron, time_zone, branch, enabled, next_run_at, \
+const COLUMNS: &str = "id, project_id, cron, time_zone, branch, kind, enabled, next_run_at, \
     last_run_at, last_scan_id, created_by, created_at, updated_at";
 
 #[derive(FromRow)]
@@ -181,6 +187,7 @@ struct ScheduleDb {
     cron: String,
     time_zone: String,
     branch: Option<String>,
+    kind: String,
     enabled: bool,
     next_run_at: Option<OffsetDateTime>,
     last_run_at: Option<OffsetDateTime>,
@@ -198,6 +205,8 @@ impl From<ScheduleDb> for ScheduleRow {
             cron: d.cron,
             time_zone: d.time_zone,
             branch: d.branch,
+            // The CHECK allows `full` and `quick` only.
+            kind: ScanKind::parse(&d.kind).unwrap_or(ScanKind::Full),
             enabled: d.enabled,
             next_run_at: d.next_run_at,
             last_run_at: d.last_run_at,
@@ -262,7 +271,9 @@ pub async fn upsert(
         None => {
             let row = sqlx::query_as::<_, ScheduleDb>(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO scan_schedules (project_id, cron, time_zone, branch, enabled, \
-                   next_run_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {COLUMNS}"
+                   next_run_at, created_by, kind) VALUES ($1, $2, $3, $4, $5, $6, $7, \
+                   COALESCE($8, 'full')) \
+                 RETURNING {COLUMNS}"
             )))
             .bind(input.project_id)
             .bind(&input.cron)
@@ -271,6 +282,7 @@ pub async fn upsert(
             .bind(input.enabled)
             .bind(input.next_run_at)
             .bind(input.by)
+            .bind(input.kind.map(|k| k.as_str()))
             .fetch_one(conn)
             .await
             .map_err(map_write)?;
@@ -290,7 +302,7 @@ pub async fn upsert(
                 .into();
             let after = sqlx::query_as::<_, ScheduleDb>(sqlx::AssertSqlSafe(format!(
                 "UPDATE scan_schedules SET cron = $2, time_zone = $3, branch = $4, enabled = $5, \
-                   next_run_at = $6 WHERE id = $1 RETURNING {COLUMNS}"
+                   next_run_at = $6, kind = COALESCE($7, kind) WHERE id = $1 RETURNING {COLUMNS}"
             )))
             .bind(id)
             .bind(&input.cron)
@@ -298,6 +310,7 @@ pub async fn upsert(
             .bind(&input.branch)
             .bind(input.enabled)
             .bind(input.next_run_at)
+            .bind(input.kind.map(|k| k.as_str()))
             .fetch_one(conn)
             .await
             .map_err(map_write)?;
@@ -325,23 +338,9 @@ pub async fn claim_due(
     limit: i64,
 ) -> AppResult<Vec<ScheduleRow>> {
     // WP5 (scheduler tick, § 17).
-    type Row = (
-        Uuid,
-        Uuid,
-        String,
-        String,
-        Option<String>,
-        bool,
-        Option<OffsetDateTime>,
-        Option<OffsetDateTime>,
-        Option<Uuid>,
-        Option<Uuid>,
-        OffsetDateTime,
-        OffsetDateTime,
-    );
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT s.id, s.project_id, s.cron, s.time_zone, s.branch, s.enabled, s.next_run_at, \
-           s.last_run_at, s.last_scan_id, s.created_by, s.created_at, s.updated_at \
+    let rows = sqlx::query_as::<_, ScheduleDb>(
+        "SELECT s.id, s.project_id, s.cron, s.time_zone, s.branch, s.kind, s.enabled, \
+           s.next_run_at, s.last_run_at, s.last_scan_id, s.created_by, s.created_at, s.updated_at \
          FROM scan_schedules s JOIN projects p ON p.id = s.project_id \
          WHERE s.enabled AND s.next_run_at <= $1 AND p.archived_at IS NULL \
          ORDER BY s.next_run_at, s.id LIMIT $2 FOR UPDATE OF s SKIP LOCKED",
@@ -350,23 +349,7 @@ pub async fn claim_due(
     .bind(limit.max(0))
     .fetch_all(conn)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| ScheduleRow {
-            id: r.0,
-            project_id: r.1,
-            cron: r.2,
-            time_zone: r.3,
-            branch: r.4,
-            enabled: r.5,
-            next_run_at: r.6,
-            last_run_at: r.7,
-            last_scan_id: r.8,
-            created_by: r.9,
-            created_at: r.10,
-            updated_at: r.11,
-        })
-        .collect())
+    Ok(rows.into_iter().map(Into::into).collect())
 }
 
 /// Records a run (or a skipped run: `scan_id = None`) and the next occurrence.

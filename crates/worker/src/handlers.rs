@@ -95,8 +95,18 @@ pub fn stage2_registry(
     );
     m.insert(
         k::MAINTENANCE_TRIVY_DB,
-        Arc::new(crate::maintenance::TrivyDb {
+        Arc::new(crate::maintenance::DbUpdate {
             sandbox: env.sandbox.clone(),
+            step: broker::client::Step::TrivyDbUpdate,
+            what: "trivy",
+        }),
+    );
+    m.insert(
+        k::MAINTENANCE_OSV_DB,
+        Arc::new(crate::maintenance::DbUpdate {
+            sandbox: env.sandbox.clone(),
+            step: broker::client::Step::OsvDbUpdate,
+            what: "osv-scanner",
         }),
     );
     m.insert(k::MAINTENANCE_PRUNE, Arc::new(crate::maintenance::Prune));

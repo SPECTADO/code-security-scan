@@ -1,19 +1,23 @@
-//! Classic analysers (`docs/design/stage2.md` § 19; ADR 0037). WP1 skeleton: the normalised
-//! [`AnalyserHit`] every parser produces and the parser signatures; WP11 implements the parsers
-//! for the pinned semgrep, gitleaks and trivy versions. Hits are inputs for agents, never
-//! findings by themselves.
+//! Classic analysers (`docs/design/stage2.md` § 19; ADR 0037, ADR 0040). The normalised
+//! [`AnalyserHit`] every parser produces and the parsers for the pinned semgrep, gitleaks, trivy,
+//! gosec and osv-scanner versions. Hits are inputs for the agents (full scan) and for the Critic
+//! (quick scan, § 6.8), never findings by themselves.
 
 use serde::{Deserialize, Serialize};
 
 mod common;
 mod gitleaks;
+mod gosec;
 mod mask;
+mod osv;
 mod semgrep;
 mod trivy;
 
 pub use common::{MAX_HITS, MAX_OUTPUT_BYTES, ParseOptions};
 pub use gitleaks::{parse_gitleaks, parse_gitleaks_with};
+pub use gosec::{parse_gosec, parse_gosec_with};
 pub use mask::{REDACTION, extract_secret, mask_text, secret_needles};
+pub use osv::{parse_osv_scanner, parse_osv_scanner_with};
 pub use semgrep::{parse_semgrep, parse_semgrep_with};
 pub use trivy::{parse_trivy, parse_trivy_with};
 
@@ -24,6 +28,8 @@ pub enum Tool {
     Semgrep,
     Gitleaks,
     Trivy,
+    Gosec,
+    OsvScanner,
 }
 
 /// A secret's position, for masking it in everything stored (§ 5.4 item 12). Gitleaks reports
@@ -94,6 +100,8 @@ mod tests {
             (Tool::Semgrep, "\"semgrep\""),
             (Tool::Gitleaks, "\"gitleaks\""),
             (Tool::Trivy, "\"trivy\""),
+            (Tool::Gosec, "\"gosec\""),
+            (Tool::OsvScanner, "\"osv_scanner\""),
         ] {
             assert_eq!(serde_json::to_string(&t).unwrap(), s);
         }

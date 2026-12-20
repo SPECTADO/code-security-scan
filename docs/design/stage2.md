@@ -233,7 +233,8 @@ CREATE TABLE scan_schedules (
   id uuid PK, project_id uuid NOT NULL REFERENCES projects ON DELETE CASCADE,
   cron text NOT NULL (5 fields), time_zone text NOT NULL DEFAULT 'UTC', branch text NULL,
   enabled boolean NOT NULL DEFAULT true, next_run_at timestamptz NULL, last_run_at timestamptz NULL,
-  last_scan_id uuid NULL, created_by uuid NULL, created_at, updated_at
+  last_scan_id uuid NULL, created_by uuid NULL, created_at, updated_at,
+  kind text NOT NULL DEFAULT 'full' CHECK (kind IN ('full','quick'))   -- § 6.8, § 17
 );
 CREATE INDEX scan_schedules_due_idx ON scan_schedules (next_run_at) WHERE enabled;
 ```
@@ -243,7 +244,7 @@ CREATE INDEX scan_schedules_due_idx ON scan_schedules (next_run_at) WHERE enable
 ```sql
 CREATE TABLE scans (
   id uuid PK, project_id uuid NOT NULL REFERENCES projects ON DELETE CASCADE,
-  kind text NOT NULL DEFAULT 'full' CHECK (kind IN ('full','reverify')),  -- stage 3 adds kinds
+  kind text NOT NULL DEFAULT 'full' CHECK (kind IN ('full','reverify','quick')),  -- quick: § 6.8; stage 3 adds kinds
   target_finding_id uuid NULL,              -- kind = reverify: the one finding (§ 11.5)
   trigger text NOT NULL CHECK (trigger IN ('manual','schedule','bench','reverify')),
   requested_by uuid NULL REFERENCES users ON DELETE SET NULL, schedule_id uuid NULL,
@@ -251,7 +252,7 @@ CREATE TABLE scans (
   status text NOT NULL DEFAULT 'queued'
      CHECK (status IN ('queued','running','completed','partial','failed','cancelled')),
   phase text NOT NULL DEFAULT 'queued',
-  partial_reasons text[] NOT NULL DEFAULT '{}',   -- budget_exhausted, token_limit, time_limit, tasks_failed
+  partial_reasons text[] NOT NULL DEFAULT '{}',   -- budget_exhausted, token_limit, time_limit, tasks_failed, llm_unreachable (§ 4.4)
   error text NULL,                                -- failed scans: short, no secrets
   error_code text NULL CHECK (error_code IN ('repository_not_public','repository_visibility_unknown',
      'repository_not_accessible','repository_too_large','clone_failed','index_failed',
@@ -272,7 +273,7 @@ CREATE TABLE scans (
 );
 CREATE INDEX scans_project_idx ON scans (project_id, created_at DESC);
 CREATE UNIQUE INDEX scans_one_active_uq ON scans (project_id, branch)
-  WHERE status IN ('queued','running') AND kind = 'full';
+  WHERE status IN ('queued','running') AND kind IN ('full','quick');
 CREATE UNIQUE INDEX scans_one_reverify_uq ON scans (target_finding_id)
   WHERE status IN ('queued','running') AND kind = 'reverify';
 CREATE TABLE scan_submodules (               -- D12: every submodule of the scanned commit, § 7.6
@@ -357,12 +358,12 @@ CREATE TABLE code_sinks (snapshot_id uuid, unit_id bigint, line int, sink_kind t
 -- WP1 (§ 29.1): `callee` (fingerprint input of § 14.1) and a `code_markers` table (injection and
 -- control markers, § 5.4, § 8.3) were added; paths are capped at 1024 bytes, qualified names at 1500.
 CREATE TABLE analyser_runs (scan_id uuid REFERENCES scans ON DELETE CASCADE, tool text CHECK
-  (tool IN ('semgrep','gitleaks','trivy')), tool_version text, image_digest text, rules_source text,
+  (tool IN ('semgrep','gitleaks','trivy','gosec','osv_scanner')), tool_version text, image_digest text, rules_source text,
   status text, exit_code int, stats jsonb, PRIMARY KEY (scan_id, tool));
 CREATE TABLE analyser_hits (id bigint identity PK, scan_id uuid REFERENCES scans ON DELETE CASCADE,
   tool text, rule_id text, file_path text, start_line int, end_line int, tool_severity text,
   message text CHECK (char_length(message) <= 2000), cwe text[] NOT NULL DEFAULT '{}',
-  package text NULL, package_version text NULL, advisory_id text NULL,   -- trivy
+  package text NULL, package_version text NULL, advisory_id text NULL,   -- trivy, osv-scanner
   secret_redacted boolean NOT NULL DEFAULT false, hit_fingerprint text NOT NULL,
   disposition text NOT NULL DEFAULT 'pending' CHECK (disposition IN ('pending','used_in_candidate',
   'dismissed_by_hunter','not_reviewed')));
@@ -415,6 +416,7 @@ CREATE TABLE findings (
   accepted_risk_reason text NULL, review_date date NULL, false_positive_reason text NULL,
   assignee_id uuid NULL REFERENCES users ON DELETE SET NULL,
   first_seen_scan_id uuid NOT NULL, last_seen_scan_id uuid NOT NULL, last_verified_scan_id uuid NULL,
+  analyser_rules text[] NOT NULL DEFAULT '{}' (<= 50),   -- tool:rule of verified hits of its class (quick-scan coverage, § 6.8)
   changed_since_decision boolean NOT NULL DEFAULT false,   -- FP/accepted code changed later
   state_changed_by uuid NULL, state_changed_at timestamptz NOT NULL DEFAULT now(),
   created_at, updated_at,
@@ -512,6 +514,7 @@ CREATE TABLE bench_runs (                    -- written by `scanctl bench score`
   models jsonb NOT NULL,                     -- per group: model name, connector kind, weights_digest
   prompt_versions jsonb NOT NULL, summary jsonb NOT NULL,   -- metrics per tier/app, incl. first-pass retention
   complete boolean NOT NULL,                 -- false if any bench scan ended partial or failed
+  scan_kind text NOT NULL DEFAULT 'full' CHECK (scan_kind IN ('full','quick')),  -- only full runs gate (§ 6.8)
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ```
@@ -654,6 +657,20 @@ task-level error, which the Critic treats fail-safe (§ 11.5). Off-enum values a
   back (a prompt problem should surface, not be hidden by switching models).
 - The model that produced each result is recorded in the task (`model_ids`) and in `llm_calls`.
 - All models failed -> `LlmError::Exhausted` with the per-model reasons.
+- **Circuit breaker per scan (ADR 0041).** Each scan's LLM client shares one
+  `llm::CircuitBreaker` keyed by connector. After 5 consecutive *connection* failures of a connector
+  (timeouts, refused or failed connections, i.e. the transient errors that are not an HTTP answer;
+  any answer, also an HTTP error, resets the count) its circuit opens for the rest of the scan: calls
+  to its models fail at once with `LlmError::CircuitOpen` and fall through to the next model of the
+  group (another connector) without a request. The worker writes open connectors to
+  `scans.config_snapshot.llm_unreachable` (sorted, distinct ids), so other worker replicas open the
+  same circuits before their first call. A task whose every model is behind an open circuit is not
+  retried: a hunt task fails (`tasks_failed` with the reason `llm unreachable`), a Critic or
+  re-examination task records `needs_review` (`verification_failed`, fail-safe, D3), as for any
+  failed verification. The scan
+  ends `partial` with the reason `llm_unreachable` and lists the connectors in
+  `summary.llm_unreachable_connectors`. The breaker is per scan and per replica in memory; it is not
+  a global connector health check.
 
 ### 4.5 Ensembles
 
@@ -854,7 +871,7 @@ queued
       └─ scan.sandbox   create sandbox, upload source
           ├─ scan.prepare     install, then build per toolchain (egress via css-egress)  ┐
           ├─ scan.index       css-indexer (or reuse snapshot)                       ├ join
-          └─ scan.analysers   semgrep, gitleaks, trivy in parallel                  ┘
+          └─ scan.analysers   semgrep, gitleaks, trivy, gosec, osv-scanner          ┘
               └─ scan.mapping       Mapping agent: app map + threat model draft (§ 16)
                   └─ scan.plan      units, priorities, tasks, estimate (§ 9)
                       └─ scan.hunt  dispatcher: first pass, re-examination, hunt, critic tasks
@@ -891,6 +908,11 @@ a deterministic digest (manifests, top-level directories with file and unit coun
 entry points grouped by module with their middleware markers, sink counts, README and `SECURITY.md`
 excerpts, fenced) capped at 30% of the Mapping model's context; above the cap it is summarised per
 top-level module and the agent drills down with its read-only tools.
+
+A scan of kind `quick` (§ 6.8) runs `scan.source` -> `scan.sandbox` -> `scan.index` ∥
+`scan.analysers` -> `scan.plan` (candidates from hits) -> `scan.hunt` (Critic tasks only) ->
+`scan.report` -> `scan.finalise` -> `scan.cleanup`; `prepare`, `mapping` and `isotest` are skipped
+with the reason `quick`.
 
 A scan of kind `reverify` runs `scan.source` -> `scan.sandbox` -> `scan.index` (reusing the
 snapshot of the same commit when present; no `prepare` unless the finding has an isolated test to
@@ -984,6 +1006,95 @@ fields, integers, field-name lists; anything else is dropped and logged), and de
 from the event name, never from a field in the payload, so a faulty or compromised worker can at
 most send spurious invalidation hints to the members of a project.
 
+### 6.8 Quick scan (ADR 0040, D14; coverage rule ADR 0041)
+
+A quick scan lets the classic analysers find and the Critic verify. It shares the scan row
+(`scans.kind = 'quick'`), the phases, the lifecycle, fingerprints, verdict cache, severity rule,
+cost ceiling and permissions of a full scan; only the work between the analysers and the report
+differs.
+
+**Phases.** `source`, `sandbox`, `index` ∥ `analysers` run as in a full scan. `prepare` (no
+install or build: no isolated tests), `mapping` (no app map, no threat-model draft) and `isotest`
+are `skipped` with the reason `quick`. `plan` builds candidates from hits (below) and no unit x
+class tasks; `hunt` is the normal dispatcher with Critic and re-examination tasks only (no first
+pass, no Hunters, no Planner); `report`, `finalise` and `cleanup` are unchanged. The decision layer
+(§ 18) is forced `off`. The Critic judges against the project's approved threat model (none:
+marked like an unapproved draft), as a re-verification does. Required models: the `critic` and
+`reporter` groups (`scans.start` refuses with `validation_failed`, field `models`, reason
+`no_usable_models`, message naming the group); `hunters`, `mapping`, `planner` and `first_pass` are
+not needed.
+
+**Hits to candidates.** Every hit of the scan's analyser runs is classified:
+
+| tool | class |
+|---|---|
+| gitleaks | CWE-798 (`hardcoded_secret`) |
+| trivy, osv-scanner with a package | CWE-1395 (`vulnerable_dependency`), dependency `pkg:<name>` |
+| trivy misconfiguration | its first CWE, else CWE-16 (configuration) |
+| semgrep, gosec | the first CWE of the rule; no CWE -> not verified |
+
+A hit without a usable class stays `pending` and ends `not_reviewed` (shown in the scan detail).
+Each classified hit is resolved to a finding identity exactly as a Hunter candidate (§ 14.1:
+CWE class, file, enclosing unit or `<file>`, sink kind and callee from the index). Dependencies get
+an identity per lockfile and package: sink kind `dependency`, sink callee `pkg:<name>`, enclosing
+body hash = the lockfile's content hash, `findings.symbol = pkg:<name>`, the location the first
+line of the lockfile naming the package.
+
+**Deduplication across tools.** Hits of one identity, from any tools, become **one** candidate and
+one Critic task (`critic:<fingerprint>`); the candidate cites up to 50 hit ids and the Critic sees
+each tool's rule and message (masked, fenced as data, at most 8000 characters). An identity that
+matches an open finding is merged into it (seen again, its analyser rules recorded) instead of a new
+Critic call; one already verified in this scan is skipped. Two hits in one function merge when they resolve
+to the same identity; hits with different sink callees stay separate candidates, the same rule a
+full scan applies to Hunter candidates.
+
+**Order and budget.** Candidates are ordered by tier: 1 when the enclosing unit is reachable from
+an entry point, a dependency, a secret, or two tools agree; 5 in test, vendored, generated or
+deprioritised paths; 2 otherwise; then by score. At most 500 candidates per scan
+(`quick::MAX_CANDIDATES`); hits beyond stay `pending` and the summary says how many. The scan uses
+the project's normal cost ceiling and wall-clock limit; the estimate counts the Critic and
+re-examination tasks plus the Reporter reserve, and the dispatcher's `critic_fits` check (§ 9.4)
+decides what runs. Tasks that do not fit end `skipped_budget` / `skipped_time`, their candidates
+`unverified_budget` / `unverified_time`, and the scan ends `partial` (D1). The cost is bounded by
+the number of hits, not by the size of the repository.
+
+**What a quick scan can and cannot close (D6).** Each finding records `findings.analyser_rules`
+(`tool:rule_id`, at most 50) of the analyser hits of its class, in its own file, that a Critic
+verified, in quick and full scans. Hits in another file are not recorded: a Hunter's cited hit ids
+are model output, and a hit elsewhere does not show that the tool detects this finding. A finding is **covered** by a quick scan when one of its rules belongs to a tool whose
+run is `done` in that scan. A quick scan:
+
+- re-examines, reuses a cached verdict for, or marks `changed_since_decision` only covered
+  findings; every other finding (found by Hunters only, or reported by a tool that did not complete
+  in this scan, e.g. gosec without `go.mod`) is not touched, not even marked seen;
+- never moves a finding to `fixed` unless it is covered: `apply` refuses the `Fixed` effect for an
+  uncovered finding of a quick scan (logged, result `{"effect":"kept","reason":"not_covered"}`),
+  as defence in depth behind the rule above;
+- never concludes anything from the absence of a hit: a finding not reported again stays as it is.
+
+Absence of authorization, business-logic and other cross-application flaws in a quick scan proves
+nothing; those classes (`authz`, `business_logic`) are not looked for.
+
+**Coverage and "not scanned".** A quick scan plans no unit x class work, so it writes no
+`scan_unit_coverage` rows and never carries over priorities. `summary.quick` states what was done:
+`{tools: {tool: status}, hits, candidates, merged_hits, hits_without_class, over_cap,
+not_looked_for: ["authz","business_logic"], statement}`; `statement` is an English sentence the UI
+may show as is: only what the static analysers reported was verified, the classes above were not
+looked for, plus the analysers that did not complete and the hits beyond the cap. The `plan` phase
+detail carries the counters (`hits`, `hits_without_class`, `hits_unresolved`, `identities`,
+`merged_hits`, `critic_tasks`, `merged_into_findings`, `skipped`, `over_cap`, `tools_done`,
+`reexamine_tasks`, `reused_verdicts`, `changed_since_decision`).
+
+**Starting and scheduling.** `scans.start {project_id, kind}` with `kind` `full` (default) or
+`quick`; `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`).
+Schedules carry a `kind` (default `full`). A quick scan counts toward `manual_scans_per_day`
+together with full scans (D10) and shares the one-active-scan rule (`scans_one_active_uq` covers
+`full` and `quick`).
+
+**Benchmark.** `scanctl bench run --kind quick` runs the suite with quick scans; `raw.json` and
+`bench_runs.scan_kind` record the type, the score report prints it, and quick runs are reported
+separately. The D7 threshold and the decision-layer gate (§ 18) read full-scan runs only.
+
 ---
 
 ## 7. Scan sandbox (ADR 0033, refines ADR 0006)
@@ -1057,6 +1168,8 @@ it can create a privileged container; the broker is the component that guarantee
 | `semgrep` | `semgrep/semgrep:1.188.0@sha256:6b9720fe…` (re-resolve at implementation) | `--metrics off --disable-version-check --config /rules --json` |
 | `gitleaks` | `ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0…` | `dir` mode, `--redact`, JSON report to stdout |
 | `trivy` | `ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47…` | `fs`, JSON, `--skip-version-check --disable-telemetry`, DB from the read-only volume `css_trivy_db` (offline flags verified against the docs at implementation) |
+| `gosec` | `ghcr.io/securego/gosec:2.30.0@sha256:7bcf1edb…` | `-fmt=json -no-fail -quiet ./...` in `/work/src`, only when the tree has a root `go.mod`; `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local`, module cache from the prepare volume when present (without it, packages that cannot be type-checked are listed as "type check incomplete") |
+| `osv_scanner` | `ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc…` | `scan source --offline --no-call-analysis=all --allow-no-lockfiles --format json --recursive /work/src`, DB from the read-only volume `css_osv_db` (`OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/osv/db`); exit 0, 1 (vulnerabilities) and 128 (no packages) are success |
 
 Exact image versions and digests for node and golang are chosen at implementation under
 ADR 0010 (7 days, digest pin). Swift, Kotlin and Rust toolchains are not installed in stage 2
@@ -1085,6 +1198,7 @@ ADR 0010 (7 days, digest pin). Swift, Kotlin and Rust toolchains are not install
 | prepare: build step | `css-sbx-<scan_id>` | only `css-egress:3128`; allow-list without the private registry hosts |
 | index, analysers, test runs | `none` | nothing |
 | trivy DB update (maintenance job, not per scan) | `css_trivy_egress` (internal, fixed name) | `ghcr.io` / `mirror.gcr.io` via css-egress |
+| osv-scanner DB update (`maintenance.osv_db`, daily) | `css_trivy_egress` | `osv-vulnerabilities.storage.googleapis.com` via css-egress |
 
 **Per-scan network, not a shared one.** If all prepare containers shared one network, the install
 scripts of one project could connect to the containers of another project's concurrent scan (Docker
@@ -1755,7 +1869,10 @@ the newest eligible release on 2026-12-19; MIT; supports time zones and DST), va
 creates the scan (trigger `schedule`, the schedule's branch or the project's) unless one is already
 active for project and branch (`scans_one_active_uq`; the run is then recorded as skipped), and sets
 `next_run_at` to the next occurrence after now. Missed runs during downtime collapse into one run.
-Scheduled scans use the admin's configuration only; archived projects are skipped.
+Scheduled scans use the admin's configuration only; archived projects are skipped. Each schedule
+has a `kind`, `full` (default) or `quick` (§ 6.8), so a project can run a quick scan often and a
+full scan rarely; `projects.schedules.put` without `kind` keeps the stored type (new schedule:
+`full`).
 
 ---
 
@@ -1798,12 +1915,18 @@ Scheduled scans use the admin's configuration only; archived projects are skippe
 | semgrep engine 1.188.0 | LGPL-2.1 | run unmodified as its official image; rules: our own Apache-2.0 rule set in `analysers/semgrep/` (TS/JS and Go sinks and framework misuse, written from scratch) plus an optional admin-supplied rules set in a named Docker volume mounted read-only (`SEMGREP_EXTRA_RULES_VOLUME`; a named volume, not a host bind mount, so the broker's "no host mounts" invariant holds). The Semgrep registry rules (Semgrep Rules License v1.0, internal business use only, no redistribution) are **never bundled or fetched by the tool**; an organisation may place them in its own rules directory for internal use at its own discretion (documented, not legal advice). |
 | gitleaks v8.30.1 | MIT | directory scan, `--redact`; hits stored redacted only; secrets class input |
 | trivy 0.77.0 | Apache-2.0 | `fs` scan for dependency vulnerabilities and misconfiguration; vulnerability DB downloaded by the `maintenance.trivy_db` job (daily, broker step with egress to the DB registry only) into volume `css_trivy_db`, mounted read-only into scan steps |
-| osv-scanner | Apache-2.0 | not used: trivy covers dependency CVEs and also misconfiguration |
+| gosec 2.30.0 | Apache-2.0 | Go security checks (ADR 0040), run unmodified as its official image; network `none`; JSON report to stdout; the `code` snippets of the report are never read |
+| osv-scanner v2.7.1 | Apache-2.0 | dependency vulnerabilities from lockfiles (ADR 0040), offline against the OSV database, which the `maintenance.osv_db` job (daily) downloads through css-egress (host `osv-vulnerabilities.storage.googleapis.com` only) into volume `css_osv_db`, mounted read-only into the scan step; the OSV data is under its sources' licences (mostly CC-BY 4.0) and is stored locally, never redistributed |
+| CodeQL | proprietary terms | not used: its licence does not allow free use on non-public code (ADR 0040) |
 
 Parsers in `crates/analysers` turn each tool's JSON into `AnalyserHit` records (size caps, path
 normalisation inside the snapshot, unknown fields ignored, a malformed report fails only that tool).
-Hits never become findings directly; they are input to the Planner (priority) and Hunters (claims to
-check), and each ends with a disposition shown in the scan detail.
+Hits never become findings directly; in a full scan they are input to the Planner (priority) and
+Hunters (claims to check), in a quick scan they become candidates for the Critic (§ 6.8), and each
+ends with a disposition shown in the scan detail. gosec: one hit per issue (rule, CWE, severity,
+file, line or line range; "Golang errors" count as skipped files). osv-scanner: one hit per
+lockfile, package and advisory group (advisory id = the CVE alias, else the OSV id; CWE from
+`database_specific.cwe_ids`; severity from the group's maximum).
 
 ---
 
@@ -1909,7 +2032,9 @@ complete (no bench scan `failed`; a `partial` bench scan is scored as it is, its
 flaws count as not found, and the report flags it), and the report gives a 95% confidence interval
 next to each share (with 30-60 planted flaws in the full tier one flaw moves the share by 2-3
 points, so a single run near the line is noisy). The threshold itself stays as D7 defines it.
-`scanctl bench score` writes the summary to `bench_runs`. Re-run on every prompt MAJOR/MINOR
+`scanctl bench score` writes the summary to `bench_runs` with `scan_kind`. `scanctl bench run
+--kind quick` measures quick scans (§ 6.8); their runs are reported separately and never count for
+the D7 threshold or the decision-layer gate. Re-run on every prompt MAJOR/MINOR
 change, model change and before enabling the decision layer (§ 18). Plus one full scan of a real
 repository of the user's producing triaged findings (BRIEF "Done when").
 
@@ -1945,10 +2070,10 @@ the existing "file downloads" category).
 | `projects.registries.put` | project-admin+reauth | creates or replaces one; `token` write-only (absent = keep, `null` = remove); a changed `url`/`kind`/`scope` clears the stored token unless a new one is sent; at most 10 per project |
 | `projects.registries.delete` | project-admin | deletes the row and its secret |
 | `projects.schedules.list` | member | |
-| `projects.schedules.put` / `.delete` | project-admin | |
+| `projects.schedules.put` / `.delete` | project-admin | `put` takes `kind?` (`full`/`quick`; `reverify` -> `not_allowed`) |
 | `scans.list` | member | `{project_id, status?, before?, limit}` keyset by `created_at` |
 | `scans.get` | member | phases, budget, partial reasons, estimate, summary, threat-model flags |
-| `scans.start` | resolver | `{project_id}` only: uses the admin's configuration (branch, models, ceiling); `conflict` if one is active; refuses when no usable models; `validation_failed` (`repository`, `credential_required`) when the project has no credential and its repository is not verified public (ADR 0039, § 6.1); `too_many_requests` beyond `manual_scans_per_day` for the project (admins are not limited, D10) |
+| `scans.start` | resolver | `{project_id, kind?}`: `kind` `full` (default) or `quick` (§ 6.8; `reverify` -> `validation_failed`, `kind`, `not_allowed`); everything else from the admin's configuration (branch, models, ceiling); `conflict` if a full or quick scan is active; refuses when the type's required groups have no usable model (`validation_failed`, `models`, `no_usable_models`; full: every group but `decision`, `test_writer` only with isolated tests; quick: `critic`, `reporter`); `validation_failed` (`repository`, `credential_required`) when the project has no credential and its repository is not verified public (ADR 0039, § 6.1); `too_many_requests` beyond `manual_scans_per_day` for the project (admins are not limited, D10) |
 | `scans.cancel` | resolver | |
 | `scans.coverage` | member | `{scan_id, path_prefix?, gaps_only, page}` aggregated by directory/file, drill-down to units |
 | `scans.candidates` | member | rejected and unverified candidates of a scan (optional `statuses` filter) |
@@ -2005,9 +2130,9 @@ become bottom sheets on phones, en + cs dictionaries, everything keyboard reacha
 | Agent groups | `/admin/llm/groups` | admin | one card per group: ordered model list (drag or up/down buttons, keyboard accessible), ensemble picker (hunters, critic), max iterations; capability warnings; a recommendation note "use a different model family for the Critic" |
 | Scan settings | `/admin/scan-settings` | admin | ceilings, wall clock, critic reserve, re-verify ceiling, egress hosts, isolated-test default, LLM debug log retention, carry-over |
 | Project › Scanning | `/projects/:id/settings/scanning` | admin (readers see read-only summary) | branch, ceilings override, isolated tests, decision mode (with benchmark gate status), install/build mode and commands, ignore install scripts, extra egress hosts, deprioritised paths, model overrides per group; **Submodules** (D12: "Do not fetch, list as not scanned" (default) / "Fetch submodules hosted on GitHub"); **Private registries** (D9, project admins only: list with kind, URL, scope, token hint; add/edit dialog with a write-only token field behind step-up and the note "use a read-only token dedicated to the scanner; install scripts can read it") |
-| Project › Schedules | `/projects/:id/settings/schedules` | admin | cron with human-readable preview and next 3 runs, time zone, branch, enable switch |
+| Project › Schedules | `/projects/:id/settings/schedules` | admin | cron with human-readable preview and next 3 runs, time zone, scan type (full or quick), branch, enable switch |
 | Project › Threat model | `/projects/:id/threat-model` | all members; approve/edit admin | approved version as readable sections; "Proposed changes" banner with diff view (added/removed/changed items side by side, stacked on phones); approve/reject with note; edit form; change requests list; badge on scans/findings that used an unapproved draft |
-| Project › Scans | `/projects/:id/scans` | all members; start/cancel resolver | list with status, trigger, commit, duration, cost vs ceiling (bar), findings delta; "Start scan" (resolver; shows previous estimate and ceiling) |
+| Project › Scans | `/projects/:id/scans` | all members; start/cancel resolver | list with status, trigger, commit, duration, cost vs ceiling (bar), findings delta; "Start scan" (resolver; scan type full or quick, previous estimate and ceiling; quick scans carry a badge) |
 | Scan detail | `/projects/:id/scans/:scanId` | all members | live phase stepper (WS progress), budget gauge (spent/reserved/ceiling), partial banner with reasons; tabs: Summary (new/fixed/regressions/protected/needs review counts, severity bar), **Not scanned** (directory tree with gap counts, drill-down to units and the reason; unverified candidates; analyser hits not reviewed; submodules; parse failures; "library mode" note), Candidates rejected, Analysers, Usage (per group/model, tokens, cost), Configuration (models, prompt versions, threat model version, image digests) |
 | Findings list | `/projects/:id/findings` | all members | tabs: Open (exploitable + needs review), Protected, Closed (fixed, false positive, accepted risk); filters (severity, class, level, state, assignee, regression, review due, changed since decision, path, text) persisted in the URL; severity and outcome chips; bulk select for resolvers (assign, state) |
 | Finding detail | `/projects/:id/findings/:number` | all members; actions per role | header: title, "from submodule `<path>`" label when `submodule_path` is set (D12), severity (with "original" for protected, "override" badge), outcome, level, state, regression; sections: description/impact/fix (output language), exploit path as numbered steps with code excerpts (syntax-highlighted, plain text, line numbers, commit), facts table with reasons, CVSS vector and score (supplementary), protecting controls, isolated test (code, runs), history timeline, comments; actions: confirm / false positive / accept risk (reason dialogs), resolve needs-review, request re-verification, propose severity, propose threat model change, assign; admin: decide severity override |
@@ -2283,7 +2408,8 @@ Interfaces, implementers and consumers are indexed in `docs/design/stage2-interf
      § 23. Changes after WP1 go through WP8.
    - **Job kinds and payloads:** `crates/core/src/domain/jobs.rs` names the queues (`scan`, `agent`,
      `default`), the phase jobs `scan.<phase>` with `dedupe_key = scan:<id>:<phase>`, `scan.task`,
-     `llm.connector_test`, `llm.import_prices`, `maintenance.prune`, `maintenance.trivy_db`, and
+     `llm.connector_test`, `llm.import_prices`, `maintenance.prune`, `maintenance.trivy_db`
+     (`maintenance.osv_db` added by record 27), and
      their payload types (WP8 and WP12 enqueue, WP5 dispatches, WP2 writes the `llm.*` bodies).
    - **Analyser repository:** `crates/core/src/repo/analysers.rs` (owned by WP5; read by WP8 for
      `scans.analyser_hits` and by WP6's `get_analyser_hits` tool) had no owner.
@@ -3024,6 +3150,107 @@ Interfaces, implementers and consumers are indexed in `docs/design/stage2-interf
       hard limit); an unreachable provider is retried per call and per job attempt for every task
       (no circuit breaker), so such a scan takes long before it ends `partial`; the open findings
       per severity on the overview still take five calls (no aggregate method).
+
+27. **Quick scan and LLM circuit breaker record (2026-12-20; ADR 0040, D14; ADR 0041).** Built as § 6.8 and
+    § 4.4 describe; migration `20261220000010_quick_scan.sql` (scan kind `quick`, partial reason
+    `llm_unreachable`, analyser tools `gosec` / `osv_scanner`, `scan_schedules.kind`,
+    `findings.analyser_rules`, `bench_runs.scan_kind`, `scans_one_active_uq` over full and quick).
+    - **Wire contract:** `ScanKind` + `quick`, `PartialReason` + `llm_unreachable`, `AnalyserTool`
+      + `gosec`, `osv_scanner`; `StartScanParams.kind?`, `ScanSchedule.kind`,
+      `PutScheduleParams.kind?` (fixture regenerated).
+    - **Coverage rule:** a quick scan touches only findings whose `analyser_rules` name a tool that
+      completed in that scan; `verdicts::apply` refuses `Fixed` for any other (`Applied::Kept`,
+      not cached, no event). Rules are recorded when a Critic verifies a finding with hits of its
+      class, in full and quick scans; findings verified before this migration have none, so the
+      first quick scan after an upgrade touches only what it re-finds.
+    - **Dependencies** are one identity per lockfile and package (§ 6.8); trivy and osv-scanner
+      hits of one package merge. A full scan's dependency task now also takes osv-scanner hits.
+    - **Analysers:** gosec runs only when the tree has a root `go.mod` (else the run is `skipped`
+      with `stats.reason = not_applicable`; nested Go modules are not scanned by gosec);
+      osv-scanner accepts exit 0, 1, 128. The osv DB is filled by `maintenance.osv_db` (daily, with
+      `maintenance.trivy_db` and `maintenance.prune`), a broker step that writes small fixture
+      lockfiles for npm, Go, crates.io, PyPI, Maven, Packagist, RubyGems, NuGet and SwiftURL, runs
+      `--download-offline-databases`, and fails (exit 65) when an ecosystem database is missing.
+      The broker creates and chowns `SANDBOX_OSV_DB_VOLUME` (default `css_osv_db`) like the trivy
+      volume; the update container uses `css_trivy_egress` with the single host
+      `osv-vulnerabilities.storage.googleapis.com`. Verified on Docker: download about 90 s (the npm
+      archive alone is 225 MB), offline scan with the volume read-only within 2 GiB.
+    - **`blocking_group` checks every required group** (it stopped at the first configured one, so
+      a missing `reporter` model was not reported); required groups per type in
+      `ops::scans::required_groups`.
+    - **Circuit breaker** (§ 4.4): resolves the known gap of record 26 ("an unreachable provider is
+      retried per call and per job attempt for every task").
+    - **Upgrade from stage 1:** `deploy/postgres/db-roles.sh` skips column grants for columns that
+      do not exist yet (db-roles runs before the migrations on an upgrade); test
+      `Database.test_upgrade_from_stage_1_in_deployment_order` (stage-1 schema, db-roles, the
+      stage-2 migrations, db-roles, privilege matrix) fails with the previous script
+      (`column "repo_visibility" of relation "projects" does not exist`). The worker logs a warning
+      at start when it serves neither `scan` nor `agent`.
+    - **Benchmark:** `scanctl bench run --kind full|quick`, `raw.json.scan_kind`,
+      `bench_runs.scan_kind`; `latest_complete` and the decision gate read full runs only.
+    - **Tests:** `scan_flow.rs` `a_quick_scan_verifies_analyser_hits_without_mapping_or_hunters`,
+      `a_quick_scan_never_closes_a_finding_its_analysers_do_not_cover` (uncovered: no rule, or a
+      rule of a tool that did not complete -> untouched; covered -> fixed),
+      `an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partial`; `stage2_ops.rs`
+      `quick_scans_take_the_type_check_their_models_and_share_the_cap`; llm client breaker tests;
+      parser tests on recorded gosec 2.30.0 and osv-scanner 2.7.1 output; broker template tests.
+    - **Not done:** `scans.start` does not warn when no worker serves the `scan` queue (no worker
+      registry to ask). The web controls are record 28.
+
+28. **Quick scan in the web UI record (2026-12-20; ADR 0040).** No new method or event; everything
+    below reads the wire contract of record 27.
+    - **Start dialog** (`features/scans/ScansTab.tsx`): a radio choice "Full scan" / "Quick scan"
+      (`ScanKindChoice` in `parts.tsx`), each with a one-line plain explanation; the quick line says
+      it does not look for logic or access-control flaws. `scans.start` sends `kind`. The "previous
+      scan cost" is the last scan of the chosen type. The no-usable-model refusal has a quick text
+      that names the groups (critic, reporter); a `kind` refusal has its own sentence.
+    - **Schedule form and cards** (`projects/scanning/SchedulesSettings.tsx`): the same choice, saved
+      as `kind`; every schedule card shows its type. The enable switch sends no `kind` (unchanged).
+    - **List and detail:** the list marks a quick scan with a "Quick scan" badge; the detail title
+      is "Quick scan" and a banner (`QuickScanNote`) says on every quick scan that logic and
+      access-control flaws were not looked for and that absence of such findings proves nothing.
+      The text is localised from the fixed class list (`authz`, `business_logic`); the English
+      `summary.quick.statement` is not shown, so Czech is not mixed with English.
+    - **Summary tab:** `QuickResultCard` (hits, candidates, merged duplicates, hits without a class,
+      and a badge per analyser run with its status). Hits left over because of the candidate cap
+      show in the banner and on the Not scanned tab.
+    - **Not scanned tab:** a quick scan has no coverage rows, so the coverage tree and parse
+      failures are replaced by `QuickNotCoveredCard` (the classes not looked for, analysers that did
+      not complete, hits over the cap); unverified candidates, unreviewed hits and submodules stay.
+    - **Analysers tab:** the tool filter has gosec and OSV-Scanner. **Partial banner:** for
+      `llm_unreachable` it adds how many connectors could not be reached and that their tasks were
+      not retried (the count of `summary.llm_unreachable_connectors`; connector names are not on
+      the wire).
+    - **Dialog frame:** `DialogContent` uses `overflow-clip`, not `overflow-hidden`. Root cause of a
+      visible bug found while taking the screenshots: a visually hidden switch input at the end of
+      the schedule form extended the frame's scrollable overflow by 32 px, so a programmatic
+      `scrollIntoView` (a click in the walk-through) scrolled the frame and cut the header off. The
+      e2e walk now fails when a dialog frame has a non-zero `scrollTop`.
+    - **Tests:** `web/tests/quick-scan.test.tsx` (readers, type choice in en and cs, banner, result
+      and not-covered cards, partial reason, start errors), key parity and dynamic keys in
+      `wp10-ui.test.tsx`; mock: seeded finished and partial (`llm_unreachable`) quick scans with
+      gosec and osv hits, a quick simulation, schedule `kind`; e2e steps in `scripts/e2e-wp10.mjs`
+      and `scripts/e2e-wp9.mjs`.
+    - **Not done:** no warning when no worker serves the `scan` queue (the backend does not report
+      it, record 27); the scans list has no filter by type.
+
+29. **Quick scan gate record (2026-12-20; ADR 0040, ADR 0041).** Security review of records 27 and
+    28 and the full gate.
+    - **Fixed: a cited hit in another file made a finding closable by a quick scan.** Root cause:
+      `quick::rules_of_class` recorded every cited hit of the finding's CWE class, wherever it
+      pointed. The hit ids of a Hunter's claim are model output (a prompt-injected repository can
+      steer them), so a Hunter-only finding, for example an authorization flaw, could be marked as
+      covered by a semgrep rule that matched a different file, and later quick scans would
+      re-examine and could close it. Now only hits in the finding's own file (normalised path)
+      count, for merged candidates (`register_candidate`) and Critic verdicts alike. Test:
+      `quick::tests::rules_count_only_hits_of_the_class_in_the_findings_file`.
+    - Reviewed without change: the `Fixed` guard in `verdicts::apply` and the coverage filter in
+      `rescan_existing`; the shared daily cap (`count_user_started_since` over `full` and `quick`
+      under the start lock) and `scans_one_active_uq`; `scans.start` and `projects.schedules.put`
+      keep the full scan's permission checks; the gosec, osv-scanner and osv DB update templates
+      (user 10001, read-only root, no capabilities, volume mounts only, network `none` for the
+      scans, the osv volume writable only by the update; no request field); parser caps and the
+      masking of every stored hit text.
 
 **Tests required per package**
 

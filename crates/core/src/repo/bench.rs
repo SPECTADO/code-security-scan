@@ -1,5 +1,6 @@
 //! `bench_runs` (WP12; `docs/design/stage2.md` § 3.7a, § 20.4): written by `scanctl bench
-//! score`, read by the decision-layer gate (§ 18).
+//! score`, read by the decision-layer gate (§ 18). `scan_kind` keeps quick-scan runs apart
+//! (ADR 0040): only `full` runs count for the gate.
 
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
@@ -18,6 +19,8 @@ pub struct BenchRunRow {
     pub prompt_versions: Value,
     pub summary: Value,
     pub complete: bool,
+    /// `full` or `quick`.
+    pub scan_kind: String,
     pub created_at: OffsetDateTime,
 }
 
@@ -30,6 +33,8 @@ pub struct NewBenchRun {
     pub prompt_versions: Value,
     pub summary: Value,
     pub complete: bool,
+    /// `full` or `quick` (the table's CHECK).
+    pub scan_kind: String,
 }
 
 fn row(r: &sqlx::postgres::PgRow) -> Result<BenchRunRow, sqlx::Error> {
@@ -43,15 +48,18 @@ fn row(r: &sqlx::postgres::PgRow) -> Result<BenchRunRow, sqlx::Error> {
         prompt_versions: r.try_get("prompt_versions")?,
         summary: r.try_get("summary")?,
         complete: r.try_get("complete")?,
+        scan_kind: r.try_get("scan_kind")?,
         created_at: r.try_get("created_at")?,
     })
 }
 
 pub async fn insert(conn: &mut PgConnection, new: &NewBenchRun) -> AppResult<BenchRunRow> {
     let r = sqlx::query(
-        "INSERT INTO bench_runs (suite, profile, git_commit, models, prompt_versions, summary, complete)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, suite, profile, git_commit, models, prompt_versions, summary, complete, created_at",
+        "INSERT INTO bench_runs (suite, profile, git_commit, models, prompt_versions, summary, complete,
+                                 scan_kind)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, suite, profile, git_commit, models, prompt_versions, summary, complete,
+                   scan_kind, created_at",
     )
     .bind(&new.suite)
     .bind(&new.profile)
@@ -60,6 +68,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewBenchRun) -> AppResult<Ben
     .bind(&new.prompt_versions)
     .bind(&new.summary)
     .bind(new.complete)
+    .bind(&new.scan_kind)
     .fetch_one(&mut *conn)
     .await?;
     Ok(row(&r)?)
@@ -68,7 +77,8 @@ pub async fn insert(conn: &mut PgConnection, new: &NewBenchRun) -> AppResult<Ben
 /// Newest runs first.
 pub async fn list(pool: &PgPool, limit: i64) -> AppResult<Vec<BenchRunRow>> {
     let rows = sqlx::query(
-        "SELECT id, suite, profile, git_commit, models, prompt_versions, summary, complete, created_at
+        "SELECT id, suite, profile, git_commit, models, prompt_versions, summary, complete,
+                scan_kind, created_at
          FROM bench_runs ORDER BY created_at DESC, id DESC LIMIT $1",
     )
     .bind(limit.clamp(1, 500))
@@ -77,11 +87,13 @@ pub async fn list(pool: &PgPool, limit: i64) -> AppResult<Vec<BenchRunRow>> {
     Ok(rows.iter().map(row).collect::<Result<_, _>>()?)
 }
 
-/// The newest complete run of `suite` (the decision-layer gate reads it).
+/// The newest complete full-scan run of `suite` (the decision-layer gate reads it; quick runs
+/// never count).
 pub async fn latest_complete(pool: &PgPool, suite: &str) -> AppResult<Option<BenchRunRow>> {
     let r = sqlx::query(
-        "SELECT id, suite, profile, git_commit, models, prompt_versions, summary, complete, created_at
-         FROM bench_runs WHERE suite = $1 AND complete
+        "SELECT id, suite, profile, git_commit, models, prompt_versions, summary, complete,
+                scan_kind, created_at
+         FROM bench_runs WHERE suite = $1 AND complete AND scan_kind = 'full'
          ORDER BY created_at DESC, id DESC LIMIT 1",
     )
     .bind(suite)

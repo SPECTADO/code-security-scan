@@ -63,6 +63,7 @@ struct Inner {
     scan_id: Option<Uuid>,
     task_id: Option<Uuid>,
     log_payloads: bool,
+    breaker: Option<Arc<crate::breaker::CircuitBreaker>>,
 }
 
 /// Per-scan client: resolved groups, budget, recorder, cancellation (§ 4.1).
@@ -101,6 +102,7 @@ fn next_after(e: &LlmError) -> Next {
         | LlmError::Transient(_)
         | LlmError::RateLimited { .. }
         | LlmError::Exhausted(_)
+        | LlmError::CircuitOpen
         | LlmError::NoModel(_) => Next::Fallback,
     }
 }
@@ -187,6 +189,30 @@ impl Inner {
                 resp.map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
             )
         })
+    }
+
+    /// `CircuitOpen` when the scan stopped calling this connector.
+    fn check_breaker(&self, m: &ResolvedModel) -> Result<(), LlmError> {
+        match &self.breaker {
+            Some(b) if b.is_open(m.connector_id) => Err(LlmError::CircuitOpen),
+            _ => Ok(()),
+        }
+    }
+
+    /// Feeds one call's result to the breaker.
+    fn note_call(&self, m: &ResolvedModel, failed: Option<&LlmError>) {
+        let Some(b) = &self.breaker else {
+            return;
+        };
+        match failed {
+            // The worker logs and records a newly opened circuit (`open_connectors`).
+            Some(e) if crate::breaker::is_connection_failure(e) => {
+                b.record_failure(m.connector_id);
+            }
+            // Cancelled or refused before the request left: says nothing about reachability.
+            Some(LlmError::Cancelled | LlmError::Blocked(_) | LlmError::Budget(_)) => {}
+            _ => b.record_answer(m.connector_id),
+        }
     }
 
     async fn sleep(&self, d: Duration) -> Result<(), LlmError> {
@@ -337,6 +363,9 @@ impl Inner {
         if self.cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
         }
+        if let Err(e) = self.check_breaker(m) {
+            return Ok(Attempt::Err(e));
+        }
         let input = cost::estimate_input_tokens(req);
         let (micros, tokens) =
             cost::reservation(&m.prices, input, u64::from(req.max_output_tokens));
@@ -346,6 +375,7 @@ impl Inner {
         let started = Instant::now();
         let result = chat.complete(req, &self.cx(group)).await;
         let latency = started.elapsed();
+        self.note_call(m, result.as_ref().err());
         match result {
             Ok(resp) => {
                 let cost = self.settle(m, r, resp.usage.as_ref(), true, true).await?;
@@ -506,6 +536,9 @@ impl Inner {
         if self.cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
         }
+        if let Err(e) = self.check_breaker(m) {
+            return Ok(Err(e));
+        }
         let bytes = req.state.len()
             + req
                 .questions
@@ -522,6 +555,7 @@ impl Inner {
         let started = Instant::now();
         let result = engine.decide(req, &self.cx(group)).await;
         let latency = started.elapsed();
+        self.note_call(m, result.as_ref().err());
         let (usage, answered, billed) = match &result {
             Ok(resp) => (resp.usage, true, true),
             Err(LlmError::SchemaInvalid(_) | LlmError::Refused) => (None, true, true),
@@ -672,8 +706,14 @@ impl LlmClient {
                 scan_id: None,
                 task_id: None,
                 log_payloads: false,
+                breaker: None,
             }),
         }
+    }
+
+    /// Shares a per-scan circuit breaker (ADR 0040): connectors it opened are no longer called.
+    pub fn with_breaker(self, breaker: Arc<crate::breaker::CircuitBreaker>) -> Self {
+        self.rebuild(|i| i.breaker = Some(breaker))
     }
 
     /// Sets the scan recorded in `llm_calls.scan_id` and passed in every [`CallContext`].
@@ -704,6 +744,7 @@ impl LlmClient {
                 scan_id: shared.scan_id,
                 task_id: shared.task_id,
                 log_payloads: shared.log_payloads,
+                breaker: shared.breaker.clone(),
             },
         };
         f(&mut inner);
@@ -731,6 +772,7 @@ impl LlmClient {
                 scan_id: i.scan_id,
                 task_id: Some(task_id),
                 log_payloads: i.log_payloads,
+                breaker: i.breaker.clone(),
             }),
         }
     }

@@ -1,5 +1,7 @@
-//! `scan.analysers` (§ 19): semgrep, gitleaks and trivy in parallel, parsed by
-//! `crates/analysers` (paths relative to `/work/src`), stored as `analyser_runs` / `analyser_hits`.
+//! `scan.analysers` (§ 19): semgrep, gitleaks, trivy, gosec and osv-scanner in parallel, parsed
+//! by `crates/analysers` (paths relative to `/work/src`), stored as `analyser_runs` /
+//! `analyser_hits`. gosec runs only when the source has a root `go.mod` (otherwise its run is
+//! `skipped`, ADR 0040).
 //!
 //! Gitleaks: hits are stored redacted; only the secret spans (file and line/column numbers) go
 //! into the run's stats, from which every replica rebuilds the masking set (§ 5.4 item 12). All
@@ -28,6 +30,27 @@ fn tool_of(t: Tool) -> AnalyserTool {
         Tool::Semgrep => AnalyserTool::Semgrep,
         Tool::Gitleaks => AnalyserTool::Gitleaks,
         Tool::Trivy => AnalyserTool::Trivy,
+        Tool::Gosec => AnalyserTool::Gosec,
+        Tool::OsvScanner => AnalyserTool::OsvScanner,
+    }
+}
+
+/// Every tool of the phase, in the order they are stored.
+pub const TOOLS: [Tool; 5] = [
+    Tool::Semgrep,
+    Tool::Gitleaks,
+    Tool::Trivy,
+    Tool::Gosec,
+    Tool::OsvScanner,
+];
+
+fn step_of(t: Tool) -> Step {
+    match t {
+        Tool::Semgrep => Step::Semgrep,
+        Tool::Gitleaks => Step::Gitleaks,
+        Tool::Trivy => Step::Trivy,
+        Tool::Gosec => Step::Gosec,
+        Tool::OsvScanner => Step::OsvScanner,
     }
 }
 
@@ -65,16 +88,36 @@ fn parse(tool: Tool, r: &StepResult) -> Parsed {
         Tool::Semgrep => analysers::parse_semgrep_with(&r.stdout, &opts),
         Tool::Gitleaks => analysers::parse_gitleaks_with(&r.stdout, &opts),
         Tool::Trivy => analysers::parse_trivy_with(&r.stdout, &opts),
+        Tool::Gosec => analysers::parse_gosec_with(&r.stdout, &opts),
+        Tool::OsvScanner => analysers::parse_osv_scanner_with(&r.stdout, &opts),
     };
     res.map_err(|e| e.to_string())
 }
 
-/// Exit codes that still carry a valid report (semgrep 1 = findings; gitleaks 1 = leaks).
+/// Exit codes that still carry a valid report (semgrep 1 = findings; gitleaks 1 = leaks;
+/// osv-scanner 1 = vulnerabilities, 128 = no package sources; gosec runs with `-no-fail`).
 fn report_exit(tool: Tool, code: Option<i64>) -> bool {
     match tool {
         Tool::Semgrep | Tool::Gitleaks => matches!(code, Some(0 | 1)),
-        Tool::Trivy => code == Some(0),
+        Tool::OsvScanner => matches!(code, Some(0 | 1 | 128)),
+        Tool::Trivy | Tool::Gosec => code == Some(0),
     }
+}
+
+/// One tool's step result; `None` when the tool did not apply to this source.
+type Ran = Option<anyhow::Result<StepResult>>;
+
+async fn run_tool(
+    env: &Arc<ScanEnv>,
+    sandbox: &str,
+    tool: Tool,
+    applies: bool,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Ran {
+    if !applies {
+        return None;
+    }
+    Some(super::sandbox::run_step(env, sandbox, &step_of(tool), cancel).await)
 }
 
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
@@ -82,27 +125,31 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         .await?
         .ok_or_else(|| anyhow::anyhow!("no sandbox"))?;
     let rt = env.runtime.get(env, scan.id);
-    let tools = [Tool::Semgrep, Tool::Gitleaks, Tool::Trivy];
-    let steps = tools.map(|t| match t {
-        Tool::Semgrep => Step::Semgrep,
-        Tool::Gitleaks => Step::Gitleaks,
-        Tool::Trivy => Step::Trivy,
-    });
-    let (a, b, c) = tokio::join!(
-        super::sandbox::run_step(env, &sandbox, &steps[0], &rt.cancel),
-        super::sandbox::run_step(env, &sandbox, &steps[1], &rt.cancel),
-        super::sandbox::run_step(env, &sandbox, &steps[2], &rt.cancel),
+    let root = super::source::root(env, scan).await?;
+    // gosec analyses the root Go module only (the project's main module).
+    let go_module = super::source::read_text(&root, "go.mod").is_some();
+    let c = &rt.cancel;
+    let (a, b, t, g, o) = tokio::join!(
+        run_tool(env, &sandbox, Tool::Semgrep, true, c),
+        run_tool(env, &sandbox, Tool::Gitleaks, true, c),
+        run_tool(env, &sandbox, Tool::Trivy, true, c),
+        run_tool(env, &sandbox, Tool::Gosec, go_module, c),
+        run_tool(env, &sandbox, Tool::OsvScanner, true, c),
     );
     if rt.cancel.is_cancelled() {
         anyhow::bail!("cancelled");
     }
-    let results = [a, b, c];
+    let results: [Ran; 5] = [a, b, t, g, o];
 
     // Gitleaks first: its spans define the masking set for everything else.
-    let root = super::source::root(env, scan).await?;
     let mut masker = (*rt.masker(env, scan).await?).clone();
     let mut parsed: Vec<(Tool, Result<&StepResult, String>, Option<Parsed>)> = Vec::new();
-    for (t, r) in tools.iter().zip(results.iter()) {
+    let mut skipped: Vec<Tool> = Vec::new();
+    for (t, r) in TOOLS.iter().zip(results.iter()) {
+        let Some(r) = r else {
+            skipped.push(*t);
+            continue;
+        };
         match r {
             Ok(r) if report_exit(*t, r.status.exit_code) && !r.status.timed_out => {
                 parsed.push((*t, Ok(r), Some(parse(*t, r))));
@@ -144,6 +191,28 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     let mut summary = serde_json::Map::new();
     let mut any_ok = false;
     let mut conn = env.pool.acquire().await?;
+    for t in skipped {
+        let tool = tool_of(t);
+        repo::upsert_run(
+            &mut conn,
+            &AnalyserRunRow {
+                scan_id: scan.id,
+                tool,
+                tool_version: None,
+                image_digest: None,
+                rules_source: None,
+                status: AnalyserRunStatus::Skipped,
+                exit_code: None,
+                stats: json!({"reason": "not_applicable"}),
+            },
+        )
+        .await?;
+        repo::replace_hits(&mut conn, scan.id, tool, &[]).await?;
+        summary.insert(
+            tool.as_str().into(),
+            json!({"status": AnalyserRunStatus::Skipped.as_str(), "hits": 0}),
+        );
+    }
     for (t, r, p) in parsed {
         let tool = tool_of(t);
         let (status, exit_code, stats, hits): (_, _, Value, Vec<NewAnalyserHit>) = match (&r, p) {

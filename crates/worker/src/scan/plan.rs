@@ -106,6 +106,9 @@ struct Planned {
 }
 
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
+    if scan.kind == app_core::domain::ScanKind::Quick {
+        return super::quick::plan(env, scan).await;
+    }
     let cfg = scan.config();
     let snapshot = scan
         .index_snapshot_id
@@ -383,9 +386,12 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             });
         }
     }
-    // Dependencies: one task per vulnerable package (trivy).
+    // Dependencies: one task per vulnerable package (trivy and osv-scanner hits together).
     let mut packages: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    for h in hits.iter().filter(|h| h.hit.tool == AnalyserTool::Trivy) {
+    for h in hits.iter().filter(|h| {
+        h.hit.tool == AnalyserTool::OsvScanner
+            || (h.hit.tool == AnalyserTool::Trivy && h.hit.package.is_some())
+    }) {
         let p = h
             .hit
             .package
@@ -549,7 +555,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         .collect();
 
     // --- existing findings (tier 0, § 14.4) ---
-    let rescans = rescan_existing(env, scan, snapshot).await?;
+    let rescans = rescan_existing(env, scan, snapshot, None).await?;
 
     let new_tasks: Vec<NewTask> = planned
         .iter()
@@ -566,6 +572,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         .chain(rescans.tasks.into_iter().map(Ok))
         .collect::<anyhow::Result<_>>()?;
     let estimate = estimate(env, scan, &new_tasks, cov.len()).await?;
+    super::task::record_unreachable(env, scan).await?;
     let mut conn = env.pool.acquire().await?;
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     coverage::insert_plan(&mut tx, scan.id, &cov).await?;
@@ -700,17 +707,20 @@ async fn first_pass(
     Ok(out)
 }
 
-struct Rescans {
-    tasks: Vec<NewTask>,
-    reused: usize,
-    marked: usize,
+pub(super) struct Rescans {
+    pub tasks: Vec<NewTask>,
+    pub reused: usize,
+    pub marked: usize,
 }
 
-/// The rescan rules of § 14.4 for the project's existing findings.
-async fn rescan_existing(
+/// The rescan rules of § 14.4 for the project's existing findings. With `covered_by` (a quick
+/// scan: the tools that completed), only findings those tools cover are considered (D6, ADR
+/// 0040); every other finding is not touched at all, not even marked seen.
+pub(super) async fn rescan_existing(
     env: &ScanEnv,
     scan: &ScanRow,
     snapshot: uuid::Uuid,
+    covered_by: Option<&BTreeSet<String>>,
 ) -> anyhow::Result<Rescans> {
     let mut out = Rescans {
         tasks: Vec::new(),
@@ -731,6 +741,9 @@ async fn rescan_existing(
                 )
             }),
     );
+    if let Some(done) = covered_by {
+        findings.retain(|f| super::quick::covered_by(&f.analyser_rules, done));
+    }
     for f in findings {
         let now = super::verdicts::recomputed_context(&env.pool, snapshot, &f).await?;
         let changed = now
@@ -782,7 +795,7 @@ async fn rescan_existing(
 
 /// `scans.estimate` (§ 9.5): tasks per tier and class, estimated cost per tier from running
 /// means (this project's earlier scans) or defaults, and the tiers expected to fit the ceiling.
-async fn estimate(
+pub(super) async fn estimate(
     env: &ScanEnv,
     scan: &ScanRow,
     new_tasks: &[NewTask],

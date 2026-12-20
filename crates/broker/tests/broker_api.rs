@@ -331,6 +331,7 @@ async fn env() -> Env {
             deployment: "test".into(),
             trivy_db_volume: "css_trivy_db".into(),
             trivy_network: "css_trivy_egress".into(),
+            osv_db_volume: "css_osv_db".into(),
             semgrep_extra_rules_volume: None,
         },
         egress_ctl_url: format!("http://{ctl}"),

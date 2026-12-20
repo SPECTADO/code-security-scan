@@ -92,7 +92,8 @@ async fn budget_view(conn: &mut PgConnection, scan: &ScanRow) -> anyhow::Result<
     .fetch_one(&mut *conn)
     .await?;
     let pct = i64::from(scan.config().critic_reserve_pct.clamp(0, 100));
-    let report_needed = scan.kind == ScanKind::Full;
+    // Full and quick scans end with the Reporter; a re-verification does not.
+    let report_needed = scan.kind != ScanKind::Reverify;
     Ok(BudgetView {
         ceiling,
         spent,

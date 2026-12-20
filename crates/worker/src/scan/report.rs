@@ -104,6 +104,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         }
         super::state::progress(env, scan, ScanPhase::Report, done + failed, total, false).await;
     }
+    super::task::record_unreachable(env, scan).await?;
     let detail = json!({"reported": done, "failed": failed, "stopped": stopped});
     Ok(if failed > 0 && done == 0 {
         Outcome::PhaseFailed(detail)

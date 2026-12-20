@@ -45,5 +45,6 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0038](0038-stage2-product-defaults.md) | Stage 2 product choices: private registries, who starts scans, protected severity, submodules, benchmark holdout |
 | [0039](0039-public-repositories-need-no-token.md) | Public repositories need no GitHub token; anonymous visibility check in the worker |
 | [0040](0040-quick-scan.md) | Quick scan: classic analysers find, the Critic verifies; gosec and osv-scanner added |
+| [0041](0041-quick-scan-coverage-and-llm-circuit-breaker.md) | Quick-scan coverage rule (per-finding analyser rules) and per-scan LLM circuit breaker |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.

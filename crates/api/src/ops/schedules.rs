@@ -46,6 +46,7 @@ fn dto(
         cron: r.cron.clone(),
         time_zone: r.time_zone.clone(),
         branch: r.branch.clone(),
+        kind: r.kind,
         enabled: r.enabled,
         next_run_at: r.next_run_at,
         last_run_at: r.last_run_at,
@@ -62,6 +63,7 @@ fn audit_view(r: &ScheduleRow) -> Value {
         "cron": r.cron,
         "time_zone": r.time_zone,
         "branch": r.branch,
+        "kind": r.kind,
         "enabled": r.enabled,
     })
 }
@@ -92,6 +94,11 @@ pub async fn put(
     who.require_full()?;
     let project_id = p.project_id;
     rbac::require_project(state, who, project_id, Need::Admin).await?;
+    // `full` or `quick` (ADR 0040); omitted: `full` for a new schedule, unchanged otherwise.
+    let kind = p
+        .kind
+        .map(|k| super::scans::startable_kind(Some(k)))
+        .transpose()?;
     let cron = p.cron.trim().to_owned();
     let time_zone = p
         .time_zone
@@ -122,6 +129,7 @@ pub async fn put(
         cron,
         time_zone,
         branch,
+        kind,
         enabled: p.enabled,
         next_run_at,
         by: who.user.id,

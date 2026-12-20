@@ -279,13 +279,17 @@ pub(crate) async fn decision_gate_passed(
         return Ok(false);
     };
     let runs = bench::list(pool, 50).await?;
-    Ok(runs.iter().filter(|r| r.complete).any(|r| {
-        let m = &r.models["decision"];
-        let name = m["model_name"].as_str().or_else(|| m["model"].as_str());
-        name == Some(model.model_name.as_str())
-            && m["weights_digest"].as_str() == Some(digest)
-            && retention(&r.summary).is_some_and(|s| s >= DECISION_GATE_RETENTION)
-    }))
+    // Only complete full-scan runs count (a quick run never exercises the decision layer).
+    Ok(runs
+        .iter()
+        .filter(|r| r.complete && r.scan_kind == "full")
+        .any(|r| {
+            let m = &r.models["decision"];
+            let name = m["model_name"].as_str().or_else(|| m["model"].as_str());
+            name == Some(model.model_name.as_str())
+                && m["weights_digest"].as_str() == Some(digest)
+                && retention(&r.summary).is_some_and(|s| s >= DECISION_GATE_RETENTION)
+        }))
 }
 
 /// First-pass retention of a scored run: `sum k / sum n` over the apps' `first_pass_retention`.

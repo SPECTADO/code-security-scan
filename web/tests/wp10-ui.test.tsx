@@ -79,6 +79,8 @@ describe("WP10 messages", () => {
     add("scans.gap.", union("CoverageReason"));
     add("scans.candidate.", union("CandidateStatus"));
     add("scans.tool.", union("AnalyserTool"));
+    add("scans.run_status.", union("AnalyserRunStatus"));
+    add("scans.kind.", ["full", "quick"], "_text");
     add("scans.disposition.", union("HitDisposition"));
     add("scans.group.", union("AgentGroup"));
     add("scans.call.", union("LlmCallOutcome"));

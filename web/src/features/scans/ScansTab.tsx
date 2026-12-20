@@ -30,6 +30,7 @@ import { RowsSkeleton } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
 import { startErrorText } from "./errors";
 import {
+  type ChoosableKind,
   countRecent,
   durationMs,
   formatDuration,
@@ -38,7 +39,14 @@ import {
   readEstimate,
   shortSha,
 } from "./logic";
-import { BudgetBar, DeltaChips, DraftBadge, ScanStatusBadge } from "./parts";
+import {
+  BudgetBar,
+  DeltaChips,
+  DraftBadge,
+  ScanKindBadge,
+  ScanKindChoice,
+  ScanStatusBadge,
+} from "./parts";
 
 const PAGE = 20;
 const GRID =
@@ -70,7 +78,9 @@ export function StartScanDialog({
   const isAdmin = me.user.role === "admin";
   const config = useRpc("projects.scan_config.get", { project_id: project.id }, { enabled: open });
   const recent = useRpc("scans.list", { project_id: project.id, limit: 50 }, { enabled: open });
-  const lastFull = recent.data?.items.find((s) => s.kind === "full" && s.status !== "queued");
+  const [kind, setKind] = useState<ChoosableKind>("full");
+  // The estimate is the cost of the last scan of the chosen type: a quick scan costs far less.
+  const lastFull = recent.data?.items.find((s) => s.kind === kind && s.status !== "queued");
   const lastScan = useRpc("scans.get", { id: lastFull?.id ?? "" }, { enabled: open && !!lastFull });
   const estimate = readEstimate(lastScan.data?.estimate ?? null);
   const start = useRpcMutation("scans.start", {
@@ -84,12 +94,15 @@ export function StartScanDialog({
   const used = recent.data ? countRecent(recent.data.items, "manual") : null;
   const capReached = !isAdmin && eff && used !== null && used >= eff.manual_scans_per_day;
   const close = (o: boolean) => {
-    if (!o) start.reset();
+    if (!o) {
+      start.reset();
+      setKind("full");
+    }
     onOpenChange(o);
   };
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    start.mutate({ project_id: project.id });
+    start.mutate({ project_id: project.id, kind });
   };
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -101,6 +114,7 @@ export function StartScanDialog({
           </DialogHeader>
           <DialogBody className="flex flex-col gap-4">
             {!project.scan_ready ? <Alert tone="warn">{t("scans.err.no_access")}</Alert> : null}
+            <ScanKindChoice name="scan-kind" value={kind} onChange={setKind} />
             <dl className="divide-y divide-border rounded-lg border border-border text-sm">
               <div className="flex items-start justify-between gap-4 px-3 py-2.5">
                 <dt className="text-muted-foreground">{t("scans.start_branch")}</dt>
@@ -138,7 +152,7 @@ export function StartScanDialog({
             <p className="text-[0.8125rem] text-muted-foreground">{t("scans.start_config_note")}</p>
             {capReached ? <Alert tone="warn">{t("scans.err.cap")}</Alert> : null}
             {start.error ? (
-              <Alert tone="error">{startErrorText(t, start.error, "scan")}</Alert>
+              <Alert tone="error">{startErrorText(t, start.error, "scan", kind)}</Alert>
             ) : null}
           </DialogBody>
           <DialogFooter>
@@ -171,6 +185,7 @@ function ScanRow({ project, scan }: { project: Project; scan: ScanListItem }) {
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <ScanStatusBadge status={scan.status} />
+          {scan.kind === "quick" ? <ScanKindBadge kind={scan.kind} /> : null}
           {scan.status === "running" ? (
             <span className="text-xs text-muted-foreground">
               {t(`scans.phase.${scan.phase}` as MessageKey)}

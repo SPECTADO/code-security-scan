@@ -161,10 +161,33 @@ async fn finish_scans(app: &TestApp, project: Uuid) {
 
 /// A priced, tool-capable model configured for every group but `decision`.
 async fn configure_models(admin: &mut Client) {
+    configure_groups(
+        admin,
+        &[
+            "mapping",
+            "planner",
+            "first_pass",
+            "hunters",
+            "critic",
+            "reporter",
+            "test_writer",
+        ],
+    )
+    .await;
+}
+
+/// The same model configured for `groups` only.
+async fn configure_groups(admin: &mut Client, groups: &[&str]) {
+    // One connector per call (names are unique); "main" for the full set.
+    let name = if groups.len() == 7 {
+        "main".to_owned()
+    } else {
+        format!("only-{}", groups.join("-"))
+    };
     let r = admin
         .call(
             "llm_connectors.create",
-            json!({"name": "main", "kind": "openai_compat", "base_url": "https://llm.example.com/v1",
+            json!({"name": name, "kind": "openai_compat", "base_url": "https://llm.example.com/v1",
                    "key": "sk-test-0123456789", "enabled": true}),
         )
         .await;
@@ -181,15 +204,7 @@ async fn configure_models(admin: &mut Client) {
         .await;
     r.expect(200);
     let model = r.json()["id"].as_str().unwrap().to_owned();
-    for g in [
-        "mapping",
-        "planner",
-        "first_pass",
-        "hunters",
-        "critic",
-        "reporter",
-        "test_writer",
-    ] {
+    for g in groups {
         admin
             .call(
                 "agent_configs.put",
@@ -365,6 +380,138 @@ async fn scans_start_checks_repository_access_models_and_the_daily_cap() {
     r.expect(200);
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 3);
     assert_eq!(r.json()["items"][0]["id"], admin_scan.as_str());
+    app.finish().await;
+}
+
+/// ADR 0040: `scans.start {kind}` and schedules take the scan type; a quick scan needs only the
+/// critic and reporter models, counts toward the manual-scan cap and cannot run beside a full
+/// scan; `reverify` is refused as a type.
+#[tokio::test]
+async fn quick_scans_take_the_type_check_their_models_and_share_the_cap() {
+    let Some(app) = TestApp::with(opts()).await else {
+        return;
+    };
+    let mut admin = setup_admin(&app).await;
+    let resolver_id = create_user(&mut admin.client, "resolver", "user").await;
+    let project = create_project(&mut admin.client, "Quick").await;
+    set_member(&mut admin.client, project, resolver_id, "resolver").await;
+    make_public(&app, project).await;
+    let mut resolver = login_user_full(&app, "resolver", resolver_id).await;
+    let start = |kind: &'static str| json!({"project_id": project, "kind": kind});
+
+    let r = resolver.client.call("scans.start", start("reverify")).await;
+    r.expect_code(400, "validation_failed");
+    assert_eq!(field_reason(&r), ("kind".into(), "not_allowed".into()));
+    // An unknown type is a malformed request.
+    let r = resolver.client.call("scans.start", start("thorough")).await;
+    r.expect_code(400, "bad_request");
+
+    // Only the critic: a quick scan still needs the reporter, named in the message.
+    configure_groups(&mut admin.client, &["critic"]).await;
+    let r = resolver.client.call("scans.start", start("quick")).await;
+    r.expect_code(400, "validation_failed");
+    assert_eq!(
+        field_reason(&r),
+        ("models".into(), "no_usable_models".into())
+    );
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reporter"),
+        "{}",
+        r.json()
+    );
+    // Critic and reporter: enough for a quick scan, not for a full one (no hunters).
+    configure_groups(&mut admin.client, &["reporter"]).await;
+    let r = resolver.client.call("scans.start", start("full")).await;
+    assert_eq!(
+        field_reason(&r),
+        ("models".into(), "no_usable_models".into())
+    );
+    let r = resolver
+        .client
+        .call("scans.start", json!({"project_id": project}))
+        .await;
+    assert_eq!(
+        field_reason(&r),
+        ("models".into(), "no_usable_models".into())
+    );
+    admin
+        .client
+        .call("scan_settings.put", json!({"manual_scans_per_day": 2}))
+        .await
+        .expect(200);
+    let r = resolver.client.call("scans.start", start("quick")).await;
+    r.expect(200);
+    assert_eq!(r.json()["kind"], "quick");
+    assert_eq!(r.json()["trigger"], "manual");
+    let audit: String = sqlx::query_scalar(
+        "SELECT summary->>'kind' FROM audit_log WHERE action = 'scan.start' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, "quick");
+    // One active full or quick scan per project.
+    resolver
+        .client
+        .call("scans.start", start("quick"))
+        .await
+        .expect_code(409, "conflict");
+    configure_models(&mut admin.client).await;
+    resolver
+        .client
+        .call("scans.start", start("full"))
+        .await
+        .expect_code(409, "conflict");
+    finish_scans(&app, project).await;
+    // The full scan is the second manual scan of the day; a third of either type is refused.
+    resolver
+        .client
+        .call("scans.start", start("full"))
+        .await
+        .expect(200);
+    finish_scans(&app, project).await;
+    resolver
+        .client
+        .call("scans.start", start("quick"))
+        .await
+        .expect_code(429, "too_many_requests");
+
+    // Schedules choose the type; an update without it keeps the type.
+    let c = &mut admin.client;
+    let r = c
+        .call(
+            "projects.schedules.put",
+            json!({"project_id": project, "cron": "0 3 * * *", "enabled": true, "kind": "quick"}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["kind"], "quick");
+    let id = r.json()["id"].as_str().unwrap().to_owned();
+    let r = c
+        .call(
+            "projects.schedules.put",
+            json!({"project_id": project, "id": id, "cron": "0 4 * * *", "enabled": true}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["kind"], "quick");
+    let r = c
+        .call(
+            "projects.schedules.put",
+            json!({"project_id": project, "cron": "0 5 * * *", "enabled": true, "kind": "reverify"}),
+        )
+        .await;
+    assert_eq!(field_reason(&r), ("kind".into(), "not_allowed".into()));
+    let r = c
+        .call(
+            "projects.schedules.put",
+            json!({"project_id": project, "cron": "0 5 * * *", "enabled": true}),
+        )
+        .await;
+    assert_eq!(r.json()["kind"], "full");
     app.finish().await;
 }
 

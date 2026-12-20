@@ -80,6 +80,13 @@ pub struct Failure {
     message: String,
 }
 
+/// The two database volumes the broker initialises at start-up.
+#[derive(Debug, Clone, Copy)]
+enum DbVolume {
+    Trivy,
+    Osv,
+}
+
 impl Failure {
     fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -396,7 +403,7 @@ impl Broker {
     }
 
     /// Start-up: wait for Docker, make the images available, resolve the indexer image, remove
-    /// what a previous run left, and initialise the trivy DB volume.
+    /// what a previous run left, and initialise the trivy and osv-scanner DB volumes.
     pub async fn startup(self: &Arc<Self>) -> anyhow::Result<()> {
         let mut tries = 0;
         while let Err(e) = self.docker.ping().await {
@@ -410,8 +417,11 @@ impl Broker {
         self.discover().await;
         self.ensure_images().await;
         self.sweep(true).await;
-        if let Err(e) = self.init_trivy_volume().await {
+        if let Err(e) = self.init_db_volume(DbVolume::Trivy).await {
             tracing::error!(error = %e.message, "trivy DB volume initialisation failed");
+        }
+        if let Err(e) = self.init_db_volume(DbVolume::Osv).await {
+            tracing::error!(error = %e.message, "osv-scanner DB volume initialisation failed");
         }
         Ok(())
     }
@@ -461,24 +471,40 @@ impl Broker {
         s
     }
 
-    async fn init_trivy_volume(&self) -> R<()> {
+    /// Creates a database volume if missing and places its `db` directory, owned by the
+    /// sandbox user (the update step writes there, scans read it).
+    async fn init_db_volume(&self, which: DbVolume) -> R<()> {
         let s = self.settings();
+        let (volume, role, helper, dir, name) = match which {
+            DbVolume::Trivy => (
+                s.trivy_db_volume.clone(),
+                "trivy-db",
+                Helper::TrivyLoader,
+                templates::TRIVY_DIR,
+                "css-trivy-init",
+            ),
+            DbVolume::Osv => (
+                s.osv_db_volume.clone(),
+                "osv-db",
+                Helper::OsvLoader,
+                templates::OSV_DIR,
+                "css-osv-init",
+            ),
+        };
         let mut labels = self.base_labels(None);
-        labels.insert("css.role".into(), "trivy-db".into());
-        if !self.docker.volume_exists(&s.trivy_db_volume).await? {
-            self.docker
-                .volume_create(&s.trivy_db_volume, &labels)
-                .await?;
+        labels.insert("css.role".into(), role.into());
+        if !self.docker.volume_exists(&volume).await? {
+            self.docker.volume_create(&volume, &labels).await?;
         }
         let ctx = StepContext {
             scan_id: Uuid::nil(),
             step_id: crate::random_hex(8),
             ..Default::default()
         };
-        let spec = templates::helper(&Helper::TrivyLoader, &s, &ctx)?;
+        let spec = templates::helper(&helper, &s, &ctx)?;
         let id = self
             .docker
-            .create(&format!("css-trivy-init-{}", ctx.step_id), &spec)
+            .create(&format!("{name}-{}", ctx.step_id), &spec)
             .await?;
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
@@ -492,10 +518,7 @@ impl Broker {
         let data = b
             .into_inner()
             .map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "tar", e.to_string()))?;
-        let r = self
-            .docker
-            .put_archive(&id, templates::TRIVY_DIR, http::full(data))
-            .await;
+        let r = self.docker.put_archive(&id, dir, http::full(data)).await;
         self.docker.remove(&id).await?;
         r?;
         Ok(())
@@ -775,7 +798,7 @@ impl Broker {
         validate::step(&step)?;
         let sb = self.sandbox(id)?;
         let mut inner = sb.inner.lock().await;
-        let is_db_update = matches!(step, Step::TrivyDbUpdate);
+        let is_db_update = matches!(step, Step::TrivyDbUpdate | Step::OsvDbUpdate);
         if !is_db_update {
             if !inner.source_uploaded {
                 return Err(Failure::new(

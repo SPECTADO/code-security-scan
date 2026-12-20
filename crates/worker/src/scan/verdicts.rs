@@ -50,13 +50,39 @@ pub fn critic_prompt_major() -> i16 {
         .unwrap_or(1)
 }
 
-/// Identity of a cited flaw, resolved from the index.
+/// Prefix of a dependency identity (`pkg:<name>`), stored as the finding's symbol.
+pub const DEPENDENCY_PREFIX: &str = "pkg:";
+
+/// Identity of a cited flaw, resolved from the index. A `dependency` (`pkg:<name>`, quick-scan
+/// candidates from dependency analysers) of a `vulnerable_dependency` flaw makes the identity
+/// per package and lockfile (sink kind `dependency`, callee the package) instead of per unit;
+/// the lockfile's content hash stands in for a unit body, so upgrading the package changes the
+/// finding's code context.
 pub async fn resolve(
     pool: &PgPool,
     snapshot: Uuid,
     cwe: &str,
     loc: &CodeLocation,
+    dependency: Option<&str>,
 ) -> anyhow::Result<(ResolvedKey, Option<repo_index::CodeUnitRow>)> {
+    if let Some(dep) = dependency.filter(|d| d.starts_with(DEPENDENCY_PREFIX) && d.len() > 4) {
+        let key = resolve_key(cwe, &loc.file_path, None, &[])?;
+        if key.cwe_class == super::quick::DEPENDENCY_CLASS {
+            let file_hash = repo_index::file_by_path(pool, snapshot, &key.file_path)
+                .await?
+                .map(|f| f.sha256);
+            let dep: String = dep.chars().take(300).collect();
+            return Ok((
+                ResolvedKey {
+                    sink_kind: "dependency".into(),
+                    sink_callee: dep,
+                    enclosing_body_hash: file_hash,
+                    ..key
+                },
+                None,
+            ));
+        }
+    }
     let line = loc.start_line.unwrap_or(1).max(1);
     let enclosing = repo_index::enclosing_unit(pool, snapshot, &loc.file_path, line).await?;
     let end = loc.end_line.unwrap_or(line).max(line);
@@ -251,6 +277,8 @@ pub struct Apply<'a> {
     pub existing: Option<FindingRow>,
     pub entry_points: Vec<String>,
     pub submodule_path: Option<String>,
+    /// Package identity of a dependency finding (stored as its symbol).
+    pub dependency: Option<String>,
     pub critic: &'a Result<CriticOutput, agents::AgentError>,
 }
 
@@ -262,6 +290,9 @@ pub enum Applied {
     Updated(Uuid),
     Fixed(Uuid),
     Regression(Uuid),
+    /// A quick scan would have closed a finding its analysers do not cover: left unchanged
+    /// (ADR 0040, D6).
+    Kept(Uuid),
 }
 
 /// Stores the verdict in one transaction: new or updated finding, evidence, controls, events,
@@ -303,6 +334,14 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let applied = match effect {
         VerdictEffect::Reject => Applied::Rejected,
+        VerdictEffect::Fixed
+            if a.scan.kind == app_core::domain::ScanKind::Quick
+                && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
+        {
+            let f = a.existing.as_ref().expect("fixed needs a finding");
+            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick scan kept an uncovered finding open");
+            Applied::Kept(f.id)
+        }
         VerdictEffect::Fixed => {
             let f = a.existing.as_ref().expect("fixed needs a finding");
             frepo::set_state(&mut tx, f.id, FindingState::Fixed, None, None, None, None).await?;
@@ -365,7 +404,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
                             cwe_class: a.key.cwe_class.clone(),
                             file_path: a.key.file_path.clone(),
                             submodule_path: a.submodule_path.clone(),
-                            symbol: a.enclosing.map(|u| u.qualified_name.clone()),
+                            symbol: a
+                                .dependency
+                                .clone()
+                                .or_else(|| a.enclosing.map(|u| u.qualified_name.clone())),
                             start_line: a.claim.location.start_line,
                             end_line: a.claim.location.end_line,
                             entry_points: a.entry_points.clone(),
@@ -438,8 +480,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
         }
     };
     // Verdict cache (§ 14.3): decided verdicts only.
+    // A kept finding's refutation is not cached: a later scan must judge it itself.
     if let Some(o) = out
         && o.verdict != Verdict::Undecided
+        && !matches!(applied, Applied::Kept(_))
     {
         let key = VerdictKey {
             project_id: a.scan.project_id,
@@ -464,7 +508,7 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
         Applied::Updated(id) | Applied::Fixed(id) | Applied::Regression(id) => {
             Some((ev::FINDING_UPDATED, *id))
         }
-        Applied::Rejected => None,
+        Applied::Rejected | Applied::Kept(_) => None,
     };
     if let Some((name, id)) = event {
         super::state::publish(&mut tx, name, a.scan.project_id, json!({"finding_id": id})).await;
@@ -568,6 +612,7 @@ pub fn applied_json(a: &Applied) -> Value {
         Applied::Updated(id) => json!({"effect": "updated", "finding_id": id}),
         Applied::Fixed(id) => json!({"effect": "fixed", "finding_id": id}),
         Applied::Regression(id) => json!({"effect": "regression", "finding_id": id}),
+        Applied::Kept(id) => json!({"effect": "kept", "reason": "not_covered", "finding_id": id}),
     }
 }
 

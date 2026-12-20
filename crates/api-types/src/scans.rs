@@ -11,10 +11,12 @@ use crate::UserRef;
 use crate::llm::AgentGroup;
 
 crate::wire_enum! {
-    /// `reverify` re-examines one finding (§ 11.5).
+    /// `reverify` re-examines one finding (§ 11.5); `quick` sends the classic analysers' hits
+    /// to the Critic without Mapping, Planner or Hunters (ADR 0040, § 6.8).
     pub enum ScanKind {
         Full => "full",
         Reverify => "reverify",
+        Quick => "quick",
     }
 }
 
@@ -72,12 +74,15 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Why a scan ended `partial` (D1).
+    /// Why a scan ended `partial` (D1). `llm_unreachable`: the per-scan circuit breaker
+    /// stopped calling an LLM connector after repeated connection failures (§ 4.4); the
+    /// connector ids are in `config_snapshot.llm_unreachable`.
     pub enum PartialReason {
         BudgetExhausted => "budget_exhausted",
         TokenLimit => "token_limit",
         TimeLimit => "time_limit",
         TasksFailed => "tasks_failed",
+        LlmUnreachable => "llm_unreachable",
     }
 }
 
@@ -151,6 +156,8 @@ crate::wire_enum! {
         Semgrep => "semgrep",
         Gitleaks => "gitleaks",
         Trivy => "trivy",
+        Gosec => "gosec",
+        OsvScanner => "osv_scanner",
     }
 }
 
@@ -349,10 +356,14 @@ pub struct ScanListResponse {
     pub next_before: Option<Timestamp>,
 }
 
-/// `scans.start`: uses the admin's configuration only.
+/// `scans.start`: uses the admin's configuration only. `kind` is `full` (default) or `quick`;
+/// `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`): a
+/// re-verification is started with `findings.reverify`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartScanParams {
     pub project_id: uuid::Uuid,
+    #[serde(default)]
+    pub kind: Option<ScanKind>,
 }
 
 /// `scans.coverage`: aggregated by directory and file, units below a file.

@@ -42,6 +42,17 @@ async fn main() -> anyhow::Result<()> {
     if std::env::var_os("WORKER_QUEUES").is_none() {
         cfg.queues = vec![QUEUE_DEFAULT.into(), QUEUE_SCAN.into(), QUEUE_AGENT.into()];
     }
+    // A stage-1 `.env` carried over an upgrade often still says `WORKER_QUEUES=default`: scans
+    // then stay queued for ever. Say so at start (another replica may serve the queues).
+    for q in [QUEUE_SCAN, QUEUE_AGENT] {
+        if !cfg.queues.iter().any(|x| x == q) {
+            tracing::warn!(
+                queue = q,
+                "this worker does not serve the {q} queue; scans stay queued unless another \
+                 worker does (set WORKER_QUEUES=default,scan,agent, docs/deployment.md)"
+            );
+        }
+    }
     let scan_cfg = ScanWorkerConfig::from_env()?;
     let pool = app_core::db::connect(&db_cfg)
         .await

@@ -41,6 +41,8 @@ import { Switch, SwitchField } from "@/components/ui/switch";
 import { useTopic } from "@/features/admin/hooks";
 import { fieldReason, serverFieldErrors } from "@/features/admin/scan-settings/reasons";
 import { FormError } from "@/features/auth/shared";
+import type { ChoosableKind } from "@/features/scans/logic";
+import { ScanKindChoice } from "@/features/scans/parts";
 import { type MessageKey, useI18n } from "@/i18n";
 import { CRON_PRESETS, describeCron, isValidTimeZone, minGapMinutes, nextRuns } from "./cron";
 import { ProjectSettingsNav } from "./SettingsNav";
@@ -88,6 +90,7 @@ function ScheduleDialog({
   const [tz, setTz] = useState("UTC");
   const [branch, setBranch] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [kind, setKind] = useState<ChoosableKind>("full");
   const [touched, setTouched] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -95,6 +98,7 @@ function ScheduleDialog({
     setTz(schedule?.time_zone ?? "UTC");
     setBranch(schedule?.branch ?? "");
     setEnabled(schedule?.enabled ?? true);
+    setKind(schedule?.kind === "quick" ? "quick" : "full");
     setTouched(false);
   }, [open, schedule]);
 
@@ -144,6 +148,7 @@ function ScheduleDialog({
       time_zone: tz.trim() || "UTC",
       branch: branch.trim() || null,
       enabled,
+      kind,
     };
     put.mutate(p);
   };
@@ -239,6 +244,7 @@ function ScheduleDialog({
                 ))}
               </datalist>
             </Field>
+            <ScanKindChoice name="schedule-kind" value={kind} onChange={setKind} />
             <Field
               id="sch-branch"
               label={t("scan_settings.schedule_branch")}
@@ -306,6 +312,9 @@ function ScheduleCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="text-sm font-semibold">{cronText(s.cron)}</h3>
+            <Badge tone={s.kind === "quick" ? "accent" : "outline"}>
+              {t(`scans.kind.${s.kind}`)}
+            </Badge>
             {!s.enabled ? <Badge tone="neutral">{t("scan_settings.schedule_paused")}</Badge> : null}
           </div>
           <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">

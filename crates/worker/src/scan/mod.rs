@@ -24,6 +24,7 @@ pub mod mask;
 pub mod models;
 pub mod plan;
 pub mod prepare;
+pub mod quick;
 pub mod report;
 pub mod runtime;
 pub mod sandbox;

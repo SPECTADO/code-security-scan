@@ -109,6 +109,10 @@ pub enum Step {
     Semgrep,
     Gitleaks,
     Trivy,
+    /// `gosec` over the root Go module (ADR 0040; network none).
+    Gosec,
+    /// `osv-scanner` against the offline vulnerability database (ADR 0040; network none).
+    OsvScanner,
     /// Runs the isolated test `/work/build/<relative_dir>/<file_name>` (§ 13): `relative_dir` is
     /// a normalised relative path without `..`, `file_name` matches the `css_proof_` pattern of
     /// `PUT /files`. The broker sets a fresh `CSS_PROOF_NONCE` for the run (see [`StartedStep`]).
@@ -122,6 +126,8 @@ pub enum Step {
         package_dir: String,
     },
     TrivyDbUpdate,
+    /// Refreshes the offline osv-scanner database volume (`maintenance.osv_db`, ADR 0040).
+    OsvDbUpdate,
 }
 
 impl Step {

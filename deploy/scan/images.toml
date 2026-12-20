@@ -40,3 +40,18 @@ published = "2026-03-21"
 [images.trivy]
 ref = "ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 published = "2026-12-01"
+
+# gosec (Apache-2.0), Go security analyser, run over the root Go module with network none
+# (ADR 0040). Docker Hub's securego/gosec stopped at 2.24.6; releases are published on GHCR.
+# Alpine with its own Go toolchain; module dependencies come from `prepare_go` when a full scan
+# installed them, otherwise gosec reports packages it could not type-check.
+[images.gosec]
+ref = "ghcr.io/securego/gosec:2.30.0@sha256:7bcf1edbab3e80d8006a28d53e7031a9c9775be8eec30679e4adc1f51d272121"
+published = "2026-10-23"
+
+# osv-scanner (Apache-2.0), dependency vulnerabilities from lockfiles against the offline OSV
+# database in the css_osv_db volume (ADR 0040); the `osv_db_update` step refreshes that volume
+# through css-egress. 2.8.0 was younger than 7 days on 2026-12-20.
+[images.osv_scanner]
+ref = "ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
+published = "2026-11-09"

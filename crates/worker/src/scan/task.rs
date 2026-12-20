@@ -87,6 +87,10 @@ pub struct CriticTaskInput {
     pub class: AgentClass,
     pub entry_points: Vec<String>,
     pub submodule_path: Option<String>,
+    /// Package identity (`pkg:<name>`) of a dependency candidate from analyser hits (quick
+    /// scan, ADR 0040): one finding per package and lockfile.
+    #[serde(default)]
+    pub dependency: Option<String>,
 }
 
 /// Input of a re-examination or control recheck.
@@ -99,6 +103,42 @@ pub struct FindingTaskInput {
 pub enum TaskEnd {
     Done(Value),
     Skipped(TaskStatus, String),
+    /// Failed for good, without a job retry (its connectors are unreachable).
+    Failed(String),
+}
+
+/// The scan's connectors open in `config_snapshot.llm_unreachable` (ADR 0040).
+pub fn unreachable_connectors(config_snapshot: &Value) -> Vec<Uuid> {
+    config_snapshot
+        .get("llm_unreachable")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().and_then(|s| s.parse().ok()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Records the connectors this replica's breaker opened for the scan in its
+/// `config_snapshot.llm_unreachable` (merged in SQL, so concurrent replicas lose nothing).
+pub async fn record_unreachable(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<()> {
+    let rt = env.runtime.get(env, scan.id);
+    let open = rt.breaker.open_connectors();
+    let known = unreachable_connectors(&scan.config_snapshot);
+    let new: Vec<Uuid> = open.into_iter().filter(|c| !known.contains(c)).collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    tracing::warn!(scan_id = %scan.id, connectors = ?new, "LLM connector unreachable: no longer called in this scan");
+    let mut conn = env.pool.acquire().await?;
+    scans::add_llm_unreachable(&mut conn, scan.id, &new).await?;
+    Ok(())
+}
+
+/// Whether an agent failed because its connectors are unreachable (no retry helps).
+pub fn unreachable(e: &AgentError) -> bool {
+    matches!(e, AgentError::Llm(l) if llm::breaker::is_unreachable(l))
 }
 
 /// Everything an agent call needs.
@@ -115,6 +155,10 @@ pub async fn agent_call(
     task_id: Uuid,
 ) -> anyhow::Result<AgentCall> {
     let rt = env.runtime.get(env, scan.id);
+    // Connectors another replica found unreachable stay closed here too.
+    for c in unreachable_connectors(&scan.config_snapshot) {
+        rt.breaker.open(c);
+    }
     let (client, settings) = rt.llm(env, scan).await?;
     let llm = client.for_task(
         task_id,
@@ -287,6 +331,9 @@ pub async fn run_task(
         Ok(TaskEnd::Skipped(status, note)) => {
             tasks::end_running(&mut conn, task.id, status, &note).await?;
         }
+        Ok(TaskEnd::Failed(note)) => {
+            tasks::fail(&mut conn, task.id, &note).await?;
+        }
         Err(e) => {
             if !last_attempt {
                 return Err(e);
@@ -294,10 +341,8 @@ pub async fn run_task(
             tasks::fail(&mut conn, task.id, &super::short_error(&e)).await?;
         }
     }
-    let rt = env.runtime.get(env, scan.id);
-    if rt.cancel.is_cancelled() && scan.cancel_requested_at.is_none() {
-        // The token belongs to a scan that just ended; nothing else to do.
-    }
+    drop(conn);
+    record_unreachable(env, &scan).await?;
     Ok(())
 }
 
@@ -326,30 +371,29 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
             if let Some(end) = budget_or_cancel(&e) {
                 return Ok(end);
             }
+            if unreachable(&e) {
+                return Ok(TaskEnd::Failed("llm unreachable".into()));
+            }
             anyhow::bail!("hunt failed: {}", short_agent_error(&e));
         }
     };
     let rt = env.runtime.get(env, scan.id);
     let m = rt.masker(env, scan).await?;
-    let snapshot = scan.index_snapshot_id.context("no snapshot")?;
     let mut new_critic = 0usize;
     let mut merged = 0usize;
     let mut skipped = 0usize;
+    let origin = Origin {
+        task_id: Some(task.id),
+        critic_priority: task.priority + 1_000_000,
+        tier: task.tier,
+    };
     for claim in out.candidates.iter().take(50) {
         let Ok(cwe_id) = cwe::normalise(&claim.cwe) else {
             skipped += 1;
             continue;
         };
-        let Ok(cwe_class) = cwe::class_of(&cwe_id) else {
-            skipped += 1;
-            continue;
-        };
-        if super::source::safe_relative(&claim.location.file_path).is_none() {
-            skipped += 1;
-            continue;
-        }
         let mut claim = claim.clone();
-        claim.cwe = cwe_id.clone();
+        claim.cwe = cwe_id;
         claim.title = m.mask(&claim.title).chars().take(300).collect();
         claim.claim = m.mask(&claim.claim).chars().take(8000).collect();
         claim.preconditions = claim
@@ -358,88 +402,23 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
             .take(20)
             .map(|p| m.mask(p).chars().take(1000).collect())
             .collect();
-        let (key, enclosing) =
-            match verdicts::resolve(&env.pool, snapshot, &cwe_id, &claim.location).await {
-                Ok(k) => k,
-                Err(_) => {
-                    skipped += 1;
-                    continue;
-                }
-            };
-        let fp = key.fingerprint()?;
-        let submodule_path = submodule_of(env, scan.id, &key.file_path).await?;
-        let mut conn = env.pool.acquire().await?;
-        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-        let existing = frepo::lock_by_fingerprint(&mut tx, scan.project_id, &fp).await?;
-        let dup: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM candidates WHERE scan_id = $1 AND fingerprint = $2 \
-               AND status <> 'merged' LIMIT 1",
+        let path = m.mask_json(&serde_json::to_value(&claim.path)?);
+        match register_candidate(
+            env,
+            scan,
+            &origin,
+            class,
+            &claim,
+            path,
+            &input.entry_points,
+            None,
         )
-        .bind(scan.id)
-        .bind(&fp)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let cand = NewCandidate {
-            scan_id: scan.id,
-            task_id: Some(task.id),
-            fingerprint: fp.clone(),
-            agent_class: class,
-            cwe: cwe_id.clone(),
-            cwe_class: cwe_class.clone(),
-            title: claim.title.clone(),
-            file_path: key.file_path.clone(),
-            symbol: enclosing.as_ref().map(|u| u.qualified_name.clone()),
-            start_line: claim.location.start_line,
-            end_line: claim.location.end_line,
-            path: m.mask_json(&serde_json::to_value(&claim.path)?),
-            claim: claim.claim.clone(),
-            hunter_confidence: claim.confidence,
-            analyser_hit_ids: claim.analyser_hit_ids.clone(),
-        };
-        let cid = frepo::insert_candidate(&mut tx, &cand).await?;
-        let open_or_decided = existing.as_ref().filter(|f| f.state != FindingState::Fixed);
-        if dup.is_some() {
-            frepo::set_candidate_status(&mut tx, cid, CandidateStatus::Merged, None).await?;
-            merged += 1;
-        } else if let Some(f) = open_or_decided {
-            // Found again: an open finding is re-examined by the plan (tier 0); a decided one
-            // keeps its decision (§ 14.4).
-            frepo::set_candidate_status(&mut tx, cid, CandidateStatus::Merged, Some(f.id)).await?;
-            frepo::mark_seen(&mut tx, f.id, scan.id, &input.entry_points, false).await?;
-            merged += 1;
-        } else {
-            let critic_input = CriticTaskInput {
-                candidate_id: cid,
-                claim: claim.clone(),
-                class,
-                entry_points: input.entry_points.clone(),
-                submodule_path: submodule_path.clone(),
-            };
-            tasks::insert_many(
-                &mut tx,
-                scan.id,
-                &[NewTask {
-                    kind: TaskKind::Critic,
-                    task_key: format!("critic:{fp}"),
-                    agent_class: Some(class),
-                    priority: task.priority + 1_000_000,
-                    tier: task.tier,
-                    input: serde_json::to_value(&critic_input)?,
-                }],
-            )
-            .await?;
-            new_critic += 1;
+        .await?
+        {
+            Registered::Critic(_) => new_critic += 1,
+            Registered::Merged(_) => merged += 1,
+            Registered::Skipped => skipped += 1,
         }
-        if !claim.analyser_hit_ids.is_empty() {
-            hits_repo::set_dispositions(
-                &mut tx,
-                scan.id,
-                &claim.analyser_hit_ids,
-                HitDisposition::UsedInCandidate,
-            )
-            .await?;
-        }
-        tx.commit().await?;
     }
     let mut conn = env.pool.acquire().await?;
     let dismissed: Vec<i64> = out.dismissed_hits.iter().map(|d| d.hit_id).collect();
@@ -462,6 +441,144 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
     })))
 }
 
+/// Where a candidate comes from: a hunt task, or the quick-scan plan (no task).
+pub struct Origin {
+    pub task_id: Option<Uuid>,
+    /// Priority of the Critic task it gets.
+    pub critic_priority: i32,
+    pub tier: i16,
+}
+
+/// What [`register_candidate`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registered {
+    /// A Critic task was queued (or already existed for the fingerprint).
+    Critic(Uuid),
+    /// Merged into an earlier candidate of this scan or an open or decided finding.
+    Merged(Uuid),
+    /// Unusable (malformed CWE, unsafe path, unresolvable location).
+    Skipped,
+}
+
+/// Registers one candidate (§ 10.3, § 14.4), shared by hunt tasks and the quick-scan plan: the
+/// identity is resolved from the index, a duplicate of this scan or an open or decided finding
+/// with the same fingerprint absorbs it (the finding is marked seen and keeps its decision),
+/// otherwise a Critic task `critic:<fingerprint>` is queued. The claim's analyser hits become
+/// `used_in_candidate`; those of the finding's class are recorded on a merged finding
+/// (`findings.analyser_rules`, what a quick scan may later re-examine, ADR 0040). Claim texts
+/// must already be masked.
+#[allow(clippy::too_many_arguments)]
+pub async fn register_candidate(
+    env: &ScanEnv,
+    scan: &ScanRow,
+    origin: &Origin,
+    class: AgentClass,
+    claim: &CandidateClaim,
+    path: Value,
+    entry_points: &[String],
+    dependency: Option<&str>,
+) -> anyhow::Result<Registered> {
+    let snapshot = scan.index_snapshot_id.context("no snapshot")?;
+    let Ok(cwe_id) = cwe::normalise(&claim.cwe) else {
+        return Ok(Registered::Skipped);
+    };
+    let Ok(cwe_class) = cwe::class_of(&cwe_id) else {
+        return Ok(Registered::Skipped);
+    };
+    if super::source::safe_relative(&claim.location.file_path).is_none() {
+        return Ok(Registered::Skipped);
+    }
+    let Ok((key, enclosing)) =
+        verdicts::resolve(&env.pool, snapshot, &cwe_id, &claim.location, dependency).await
+    else {
+        return Ok(Registered::Skipped);
+    };
+    let fp = key.fingerprint()?;
+    let submodule_path = submodule_of(env, scan.id, &key.file_path).await?;
+    let mut conn = env.pool.acquire().await?;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    let existing = frepo::lock_by_fingerprint(&mut tx, scan.project_id, &fp).await?;
+    let dup: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM candidates WHERE scan_id = $1 AND fingerprint = $2 \
+           AND status <> 'merged' LIMIT 1",
+    )
+    .bind(scan.id)
+    .bind(&fp)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let cand = NewCandidate {
+        scan_id: scan.id,
+        task_id: origin.task_id,
+        fingerprint: fp.clone(),
+        agent_class: class,
+        cwe: cwe_id.clone(),
+        cwe_class: cwe_class.clone(),
+        title: claim.title.clone(),
+        file_path: key.file_path.clone(),
+        symbol: dependency
+            .map(str::to_owned)
+            .or_else(|| enclosing.as_ref().map(|u| u.qualified_name.clone())),
+        start_line: claim.location.start_line,
+        end_line: claim.location.end_line,
+        path,
+        claim: claim.claim.clone(),
+        hunter_confidence: claim.confidence,
+        analyser_hit_ids: claim.analyser_hit_ids.clone(),
+    };
+    let cid = frepo::insert_candidate(&mut tx, &cand).await?;
+    let open_or_decided = existing.as_ref().filter(|f| f.state != FindingState::Fixed);
+    let registered = if dup.is_some() {
+        frepo::set_candidate_status(&mut tx, cid, CandidateStatus::Merged, None).await?;
+        Registered::Merged(cid)
+    } else if let Some(f) = open_or_decided {
+        // Found again: an open finding is re-examined by the plan (tier 0); a decided one
+        // keeps its decision (§ 14.4).
+        frepo::set_candidate_status(&mut tx, cid, CandidateStatus::Merged, Some(f.id)).await?;
+        frepo::mark_seen(&mut tx, f.id, scan.id, entry_points, false).await?;
+        let rules = super::quick::rules_of_class(
+            &hits_repo::hits_by_id(&env.pool, scan.id, &claim.analyser_hit_ids).await?,
+            &f.cwe_class,
+            &f.file_path,
+        );
+        frepo::add_analyser_rules(&mut tx, f.id, &rules).await?;
+        Registered::Merged(cid)
+    } else {
+        let critic_input = CriticTaskInput {
+            candidate_id: cid,
+            claim: claim.clone(),
+            class,
+            entry_points: entry_points.to_vec(),
+            submodule_path: submodule_path.clone(),
+            dependency: dependency.map(str::to_owned),
+        };
+        tasks::insert_many(
+            &mut tx,
+            scan.id,
+            &[NewTask {
+                kind: TaskKind::Critic,
+                task_key: format!("critic:{fp}"),
+                agent_class: Some(class),
+                priority: origin.critic_priority,
+                tier: origin.tier,
+                input: serde_json::to_value(&critic_input)?,
+            }],
+        )
+        .await?;
+        Registered::Critic(cid)
+    };
+    if !claim.analyser_hit_ids.is_empty() {
+        hits_repo::set_dispositions(
+            &mut tx,
+            scan.id,
+            &claim.analyser_hit_ids,
+            HitDisposition::UsedInCandidate,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(registered)
+}
+
 async fn critic(
     env: &Arc<ScanEnv>,
     scan: &ScanRow,
@@ -471,8 +588,14 @@ async fn critic(
     let input: CriticTaskInput =
         serde_json::from_value(task.input.clone()).context("invalid critic task input")?;
     let snapshot = scan.index_snapshot_id.context("no snapshot")?;
-    let (key, enclosing) =
-        verdicts::resolve(&env.pool, snapshot, &input.claim.cwe, &input.claim.location).await?;
+    let (key, enclosing) = verdicts::resolve(
+        &env.pool,
+        snapshot,
+        &input.claim.cwe,
+        &input.claim.location,
+        input.dependency.as_deref(),
+    )
+    .await?;
     let fp = key.fingerprint()?;
     let existing = {
         let mut conn = env.pool.acquire().await?;
@@ -524,7 +647,8 @@ async fn critic(
                 if let Some(end) = budget_or_cancel(e) {
                     return Ok(end);
                 }
-                if !last_attempt && !matches!(e, AgentError::IterationLimit) {
+                // Unreachable connectors: no retry helps; verified fail-safe now (§ 11.5).
+                if !last_attempt && !matches!(e, AgentError::IterationLimit) && !unreachable(e) {
                     anyhow::bail!("critic failed: {}", short_agent_error(e));
                 }
             }
@@ -548,6 +672,7 @@ async fn critic(
             existing,
             entry_points: input.entry_points.clone(),
             submodule_path: input.submodule_path.clone(),
+            dependency: input.dependency.clone(),
             critic: &critic_out,
         },
     )
@@ -557,10 +682,23 @@ async fn critic(
         Applied::Created(id)
         | Applied::Updated(id)
         | Applied::Regression(id)
-        | Applied::Fixed(id) => (CandidateStatus::Verified, Some(*id)),
+        | Applied::Fixed(id)
+        | Applied::Kept(id) => (CandidateStatus::Verified, Some(*id)),
     };
     let mut conn = env.pool.acquire().await?;
     frepo::set_candidate_status(&mut conn, input.candidate_id, status, finding).await?;
+    // The analyser hits of the finding's class it was verified from: what a quick scan may
+    // re-examine later (ADR 0040).
+    if let Some(id) = finding
+        && status == CandidateStatus::Verified
+    {
+        let rules = super::quick::rules_of_class(
+            &hits_repo::hits_by_id(&env.pool, scan.id, &input.claim.analyser_hit_ids).await?,
+            &key.cwe_class,
+            &key.file_path,
+        );
+        frepo::add_analyser_rules(&mut conn, id, &rules).await?;
+    }
     Ok(TaskEnd::Done(verdicts::applied_json(&applied)))
 }
 
@@ -596,7 +734,23 @@ async fn reexamine(
         confidence: None,
         analyser_hit_ids: Vec::new(),
     };
-    let (key, enclosing) = verdicts::resolve(&env.pool, snapshot, &f.cwe, &claim.location).await?;
+    // A dependency finding from analyser hits keeps its package identity (`pkg:<name>`).
+    let dependency = f
+        .symbol
+        .as_deref()
+        .filter(|s| {
+            f.cwe_class == super::quick::DEPENDENCY_CLASS
+                && s.starts_with(verdicts::DEPENDENCY_PREFIX)
+        })
+        .map(str::to_owned);
+    let (key, enclosing) = verdicts::resolve(
+        &env.pool,
+        snapshot,
+        &f.cwe,
+        &claim.location,
+        dependency.as_deref(),
+    )
+    .await?;
     let resolver_note = if scan.kind == ScanKind::Reverify {
         scan.config_snapshot
             .get("resolver_note")
@@ -622,7 +776,7 @@ async fn reexamine(
         if let Some(end) = budget_or_cancel(e) {
             return Ok(end);
         }
-        if !last_attempt && !matches!(e, AgentError::IterationLimit) {
+        if !last_attempt && !matches!(e, AgentError::IterationLimit) && !unreachable(e) {
             anyhow::bail!("re-examination failed: {}", short_agent_error(e));
         }
     }
@@ -645,6 +799,7 @@ async fn reexamine(
             existing: Some(f),
             entry_points: eps,
             submodule_path: None,
+            dependency,
             critic: &r,
         },
     )

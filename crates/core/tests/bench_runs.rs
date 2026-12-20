@@ -22,6 +22,7 @@ fn run(suite: &str, complete: bool, tag: &str) -> NewBenchRun {
         prompt_versions: json!({"hunter": "1.0"}),
         summary: json!({"tag": tag}),
         complete,
+        scan_kind: "full".into(),
     }
 }
 
@@ -41,6 +42,18 @@ async fn insert_list_and_latest_complete() {
     let incomplete = bench::insert(&mut conn, &run(&suite, false, "partial"))
         .await
         .unwrap();
+    // A newer complete quick-scan run is stored apart and never gates (ADR 0040).
+    let quick = bench::insert(
+        &mut conn,
+        &NewBenchRun {
+            scan_kind: "quick".into(),
+            ..run(&suite, true, "quick")
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(quick.scan_kind, "quick");
+    assert_eq!(first.scan_kind, "full");
     drop(conn);
 
     let latest = bench::latest_complete(&pool, &suite)

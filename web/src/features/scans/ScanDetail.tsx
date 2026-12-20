@@ -20,7 +20,14 @@ import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { durationMs, formatDuration, isActive, shortSha } from "./logic";
 import { NotScannedTab } from "./NotScanned";
-import { BudgetGauge, DraftBadge, PartialBanner, PhaseStepper, ScanStatusBadge } from "./parts";
+import {
+  BudgetGauge,
+  DraftBadge,
+  PartialBanner,
+  PhaseStepper,
+  QuickScanNote,
+  ScanStatusBadge,
+} from "./parts";
 import { AnalysersTab, CandidatesTab, ConfigurationTab, SummaryTab, UsageTab } from "./ScanTabs";
 
 const TABS = ["summary", "not_scanned", "candidates", "analysers", "usage", "config"] as const;
@@ -48,7 +55,11 @@ function Header({ project, scan }: { project: Project; scan: Scan }) {
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <h2 className="text-lg font-semibold tracking-tight">
-            {scan.kind === "reverify" ? t("scans.reverify_title") : t("scans.detail_title")}
+            {scan.kind === "reverify"
+              ? t("scans.reverify_title")
+              : scan.kind === "quick"
+                ? t("scans.quick_title")
+                : t("scans.detail_title")}
           </h2>
           <ScanStatusBadge status={scan.status} />
           {scan.threat_model_unapproved ? <DraftBadge /> : null}
@@ -191,6 +202,7 @@ export function ScanDetail({ project }: { project: Project }) {
         {scan.cancel_requested_at && isActive(scan.status) ? (
           <Alert tone="info">{t("scans.cancel_pending")}</Alert>
         ) : null}
+        <QuickScanNote scan={scan} />
         <PartialBanner scan={scan} onShow={() => setTab("not_scanned")} />
         <div className="grid gap-4 lg:grid-cols-3">
           {showProgress ? (

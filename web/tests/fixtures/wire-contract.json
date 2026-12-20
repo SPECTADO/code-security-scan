@@ -120,7 +120,9 @@
     "AnalyserTool": [
       "semgrep",
       "gitleaks",
-      "trivy"
+      "trivy",
+      "gosec",
+      "osv_scanner"
     ],
     "AttackComplexity": [
       "low",
@@ -358,7 +360,8 @@
       "budget_exhausted",
       "token_limit",
       "time_limit",
-      "tasks_failed"
+      "tasks_failed",
+      "llm_unreachable"
     ],
     "PhaseStatus": [
       "pending",
@@ -419,7 +422,8 @@
     ],
     "ScanKind": [
       "full",
-      "reverify"
+      "reverify",
+      "quick"
     ],
     "ScanPhase": [
       "queued",
@@ -4999,6 +5003,7 @@
         "cron": "x",
         "enabled": true,
         "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "quick",
         "project_id": "09090909-0909-0909-0909-090909090909",
         "time_zone": "x"
       },
@@ -5007,18 +5012,21 @@
         "cron": "x",
         "enabled": false,
         "id": null,
+        "kind": null,
         "project_id": "09090909-0909-0909-0909-090909090909",
         "time_zone": null
       },
       "nullable": [
         "branch",
         "id",
+        "kind",
         "time_zone"
       ],
       "omittable": [
         "branch",
         "enabled",
         "id",
+        "kind",
         "time_zone"
       ]
     },
@@ -5766,6 +5774,7 @@
         "cron": "x",
         "enabled": true,
         "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "quick",
         "last_run_at": "2026-12-18T10:00:00Z",
         "last_scan_id": "09090909-0909-0909-0909-090909090909",
         "next_run_at": "2026-12-18T10:00:00Z",
@@ -5783,6 +5792,7 @@
         "cron": "x",
         "enabled": true,
         "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "quick",
         "last_run_at": null,
         "last_scan_id": null,
         "next_run_at": null,
@@ -6112,13 +6122,19 @@
     "StartScanParams": {
       "direction": "request",
       "full": {
+        "kind": "quick",
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
       "minimal": {
+        "kind": null,
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
-      "nullable": [],
-      "omittable": []
+      "nullable": [
+        "kind"
+      ],
+      "omittable": [
+        "kind"
+      ]
     },
     "SubscribeParams": {
       "direction": "request",

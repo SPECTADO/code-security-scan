@@ -20,6 +20,9 @@ use super::mask::Masker;
 pub struct ScanRuntime {
     pub scan_id: Uuid,
     pub cancel: CancellationToken,
+    /// Connectors this scan stopped calling (ADR 0040), shared by every client of the scan on
+    /// this replica; opened from `config_snapshot.llm_unreachable` for the others' findings.
+    pub breaker: Arc<llm::CircuitBreaker>,
     llm: OnceCell<(Arc<LlmClient>, agents::AgentSettings)>,
     masker: tokio::sync::Mutex<Option<Arc<Masker>>>,
     /// Held while the source copy is materialised; holds its root afterwards.
@@ -53,7 +56,8 @@ impl ScanRuntime {
                 ));
                 let mut client = LlmClient::new(groups, budget, recorder, self.cancel.clone())
                     .with_scan(scan.id)
-                    .with_payload_log(cfg.llm_debug_log_days > 0);
+                    .with_payload_log(cfg.llm_debug_log_days > 0)
+                    .with_breaker(self.breaker.clone());
                 if let Some(p) = env.timing.retry_policy.clone() {
                     client = client.with_retry_policy(p);
                 }
@@ -115,6 +119,7 @@ impl Registry {
                 Arc::new(ScanRuntime {
                     scan_id,
                     cancel: CancellationToken::new(),
+                    breaker: Arc::new(llm::CircuitBreaker::default()),
                     llm: OnceCell::new(),
                     masker: tokio::sync::Mutex::new(None),
                     source: tokio::sync::Mutex::new(None),

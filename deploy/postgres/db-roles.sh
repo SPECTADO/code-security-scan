@@ -234,7 +234,17 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
 -- END GRANTS
 SELECT format('GRANT %s ON %I TO %I', g.privileges, g.tbl, g.role)
   FROM css_grants g
- WHERE to_regclass(format('public.%I', g.tbl)) IS NOT NULL \gexec
+ WHERE to_regclass(format('public.%I', g.tbl)) IS NOT NULL
+   -- A column-level grant may name a column that a pending migration adds to an existing table
+   -- (an upgrade): skip the row now, db-grants applies it after the migrations.
+   AND NOT EXISTS (
+     SELECT 1
+       FROM regexp_matches(g.privileges, '\(([^)]*)\)', 'g') AS m,
+            unnest(string_to_array(m[1], ',')) AS col
+      WHERE NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = to_regclass(format('public.%I', g.tbl))
+           AND a.attname = btrim(col) AND NOT a.attisdropped)) \gexec
 
 -- Row-level security on secrets: the worker reads only the credentials scans need, never TOTP
 -- seeds. The owner is unaffected (no FORCE).

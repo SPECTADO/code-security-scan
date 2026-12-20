@@ -9,7 +9,7 @@ import {
   MinusIcon,
   XIcon,
 } from "lucide-react";
-import type { PhaseStatus, Scan, ScanBudget, ScanStatus } from "@/api/types";
+import type { PhaseStatus, Scan, ScanBudget, ScanKind, ScanStatus } from "@/api/types";
 import { Spinner } from "@/components/feedback/Spinner";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,8 +17,11 @@ import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   budgetShare,
+  CHOOSABLE_KINDS,
+  type ChoosableKind,
   formatUsd,
   PARTIAL_REASON_KEYS,
+  readSummary,
   type ScanDelta,
   STATUS_TONE,
   stepperPhases,
@@ -41,6 +44,74 @@ export function ScanStatusBadge({ status }: { status: ScanStatus }) {
       {Icon ? <Icon aria-hidden="true" /> : <Spinner className="size-3" />}
       {t(`scans.status.${status}`)}
     </Badge>
+  );
+}
+
+/** Type marker of a scan; a full scan is the default and stays unmarked in lists. */
+export function ScanKindBadge({ kind }: { kind: ScanKind }) {
+  const { t } = useI18n();
+  if (kind === "full") return null;
+  return <Badge tone="accent">{t(`scans.kind.${kind}`)}</Badge>;
+}
+
+/**
+ * Radio choice of the scan type with a one-line plain explanation of each (ADR 0040). Used by the
+ * start dialog and the schedule form; the server checks the type and the models it needs.
+ */
+export function ScanKindChoice({
+  value,
+  onChange,
+  name,
+}: {
+  value: ChoosableKind;
+  onChange: (k: ChoosableKind) => void;
+  name: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-2">
+      <legend className="mb-1.5 text-[0.8125rem] font-medium">{t("scans.kind.legend")}</legend>
+      {CHOOSABLE_KINDS.map((k) => (
+        <label
+          key={k}
+          className={cn(
+            "flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring",
+            value === k ? "border-primary/50 bg-primary/5" : "border-border hover:bg-accent/60",
+          )}
+        >
+          <input
+            type="radio"
+            name={name}
+            value={k}
+            checked={value === k}
+            onChange={() => onChange(k)}
+            className="mt-0.5 size-4 shrink-0 accent-primary"
+          />
+          <span className="min-w-0">
+            <span className="block text-sm font-medium">{t(`scans.kind.${k}`)}</span>
+            <span className="mt-0.5 block text-[0.8125rem] leading-5 text-muted-foreground">
+              {t(`scans.kind.${k}_text`)}
+            </span>
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** What a quick scan did not look for, stated plainly (ADR 0040); shown on every quick scan. */
+export function QuickScanNote({ scan }: { scan: Scan }) {
+  const { t } = useI18n();
+  if (scan.kind !== "quick") return null;
+  const quick = readSummary(scan.summary)?.quick;
+  return (
+    <Alert tone="info">
+      <p className="font-medium text-foreground">{t("scans.quick.title")}</p>
+      <p className="mt-0.5">{t("scans.quick.text")}</p>
+      {quick?.overCap ? (
+        <p className="mt-1">{t("scans.quick.over_cap", { n: quick.overCap })}</p>
+      ) : null}
+    </Alert>
   );
 }
 
@@ -266,6 +337,7 @@ export function PhaseStepper({ scan }: { scan: Scan }) {
 export function PartialBanner({ scan, onShow }: { scan: Scan; onShow: () => void }) {
   const { t } = useI18n();
   if (scan.status !== "partial") return null;
+  const unreachable = readSummary(scan.summary)?.llmUnreachable ?? 0;
   return (
     <Alert tone="warn">
       <p className="font-medium text-foreground">{t("scans.partial.title")}</p>
@@ -276,6 +348,11 @@ export function PartialBanner({ scan, onShow }: { scan: Scan; onShow: () => void
             <li key={r}>{t(PARTIAL_REASON_KEYS[r] as MessageKey)}</li>
           ))}
         </ul>
+      ) : null}
+      {scan.partial_reasons.includes("llm_unreachable") ? (
+        <p className="mt-1.5">
+          {t("scans.partial.llm_unreachable_detail", { n: unreachable || 1 })}
+        </p>
       ) : null}
       <button
         type="button"

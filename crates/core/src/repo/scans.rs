@@ -200,6 +200,13 @@ impl NewScan {
         }
     }
 
+    /// The same scan as another kind: `ScanKind::Quick` for a quick scan (ADR 0040, § 6.8),
+    /// which shares the full scan's ceilings, branch and settings.
+    pub fn with_kind(mut self, kind: ScanKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     /// A re-verification of one finding (§ 11.5) with `reverify_ceiling_micros`.
     pub fn reverify(
         project_id: Uuid,
@@ -493,17 +500,18 @@ pub async fn count_user_started_since(
     kind: ScanKind,
     since: OffsetDateTime,
 ) -> AppResult<i64> {
-    let trigger = match kind {
-        ScanKind::Full => ScanTrigger::Manual,
-        ScanKind::Reverify => ScanTrigger::Reverify,
+    // Quick and full scans share the manual-scan cap (ADR 0040, § 6.8): both count.
+    let (trigger, kinds): (ScanTrigger, &[&str]) = match kind {
+        ScanKind::Full | ScanKind::Quick => (ScanTrigger::Manual, &["full", "quick"]),
+        ScanKind::Reverify => (ScanTrigger::Reverify, &["reverify"]),
     };
     Ok(sqlx::query_scalar(
-        "SELECT count(*) FROM scans WHERE project_id = $1 AND trigger = $2 AND kind = $3 \
+        "SELECT count(*) FROM scans WHERE project_id = $1 AND trigger = $2 AND kind = ANY($3) \
          AND created_at >= $4",
     )
     .bind(project_id)
     .bind(trigger.as_str())
-    .bind(kind.as_str())
+    .bind(kinds)
     .bind(since)
     .fetch_one(conn)
     .await?)
@@ -833,6 +841,32 @@ pub async fn merge_config_snapshot(
         .bind(patch)
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// Adds connector ids to `config_snapshot.llm_unreachable` (the scan's circuit breaker, ADR
+/// 0040): a sorted set, merged in one statement so concurrent writers lose nothing.
+pub async fn add_llm_unreachable(
+    conn: &mut PgConnection,
+    scan_id: Uuid,
+    connectors: &[Uuid],
+) -> AppResult<()> {
+    if connectors.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = connectors.iter().map(Uuid::to_string).collect();
+    sqlx::query(
+        "UPDATE scans SET config_snapshot = jsonb_set(config_snapshot, '{llm_unreachable}', \
+           (SELECT coalesce(jsonb_agg(DISTINCT x ORDER BY x), '[]'::jsonb) FROM ( \
+              SELECT jsonb_array_elements_text(coalesce(config_snapshot->'llm_unreachable', \
+                       '[]'::jsonb)) AS x \
+              UNION SELECT unnest($2::text[])) u)) \
+         WHERE id = $1",
+    )
+    .bind(scan_id)
+    .bind(&ids)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

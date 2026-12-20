@@ -193,10 +193,11 @@ class Static(unittest.TestCase):
         locally, and the broker image ships the allow-list."""
         with open(os.path.join(ROOT, "deploy", "scan", "images.toml")) as f:
             text = f.read()
-        sections = re.findall(r"^\[images\.([a-z]+)\]$", text, re.M)
-        self.assertEqual(set(sections), {"indexer", "node", "go", "semgrep", "gitleaks", "trivy"})
+        sections = re.findall(r"^\[images\.([a-z_]+)\]$", text, re.M)
+        self.assertEqual(set(sections), {"indexer", "node", "go", "semgrep", "gitleaks", "trivy",
+                                         "gosec", "osv_scanner"})
         refs = re.findall(r'^ref\s*=\s*"([^"]+)"', text, re.M)
-        self.assertEqual(len(refs), 6)
+        self.assertEqual(len(refs), 8)
         for r in refs:
             if r != "code-security-scan/indexer:local":
                 self.assertRegex(r, r"^[a-z0-9.\-/]+:[A-Za-z0-9._\-]+@sha256:[0-9a-f]{64}$")
@@ -816,6 +817,7 @@ class SandboxRuntime(unittest.TestCase):
             "-e", f"SANDBOX_DEPLOYMENT={SBX}",
             "-e", f"SANDBOX_TRIVY_DB_VOLUME={SBX}-trivy-db",
             "-e", f"SANDBOX_TRIVY_NETWORK={trivy}",
+            "-e", f"SANDBOX_OSV_DB_VOLUME={SBX}-osv-db",
             "-e", "SANDBOX_IMAGES_FILE=/etc/css/test-images.toml",
             "-e", "SANDBOX_MAX_VOLUME_BYTES=1g",
             BACKEND_IMAGE, "scan-broker")
@@ -871,6 +873,8 @@ class SandboxRuntime(unittest.TestCase):
         for n in cls.objs["networks"]:
             sh("docker", "network", "rm", n, check=False)
         for v in sh("docker", "volume", "ls", "-q", "--filter", label, check=False).stdout.split():
+            sh("docker", "volume", "rm", "-f", v, check=False)
+        for v in (f"{SBX}-trivy-db", f"{SBX}-osv-db"):
             sh("docker", "volume", "rm", "-f", v, check=False)
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
@@ -995,6 +999,50 @@ class SandboxRuntime(unittest.TestCase):
         c = self.container(scan, "trivy")
         self.assertEqual(c["HostConfig"]["NetworkMode"], "none")
         self.assertEqual({m["Destination"]: m["RW"] for m in c["Mounts"]}, {"/work": False, "/trivy": False})
+
+    def test_osv_database_update_and_offline_scan(self):
+        """osv_db_update fills css_osv_db through css-egress (one host only); the osv_scanner step
+        then scans offline, network none, with the volume mounted read-only (ADR 0040)."""
+        scan, sb = self.sandbox({
+            "package-lock.json": json.dumps({
+                "name": "fx", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+                "packages": {"": {"name": "fx", "version": "1.0.0", "dependencies": {"lodash": "4.17.15"}},
+                             "node_modules/lodash": {"version": "4.17.15"}}}).encode(),
+            "package.json": b'{"name": "fx", "version": "1.0.0", "dependencies": {"lodash": "4.17.15"}}\n',
+        })
+        up = self.step(sb, "osv_db_update")
+        st = self.finish(sb, up, timeout=900)
+        self.assertEqual(st["exit_code"], 0, st)
+        osv = self.step(sb, "osv_scanner")
+        out = self.output(sb, osv)
+        st = self.finish(sb, osv, timeout=300)
+        self.assertIn(st["exit_code"], (0, 1), st)  # 1: vulnerabilities found
+        ids = [v["id"] for r in json.loads(out).get("results", []) for p in r.get("packages", [])
+               for v in p.get("vulnerabilities", [])]
+        self.assertTrue(ids, "lodash 4.17.15 has known vulnerabilities")
+        c = self.container(scan, "osv_scanner")
+        self.assertEqual(c["HostConfig"]["NetworkMode"], "none")
+        self.assertEqual({m["Destination"]: m["RW"] for m in c["Mounts"]}, {"/work": False, "/osv": False})
+
+    def test_gosec_runs_offline_with_the_pinned_image(self):
+        """The gosec template works offline (network none, GOPROXY=off) on a module without
+        dependencies and reports a known rule (ADR 0040)."""
+        scan, sb = self.sandbox({
+            "go.mod": b"module example.com/fx\n\ngo 1.22\n",
+            "main.go": b'package main\n\nimport (\n\t"database/sql"\n\t"net/http"\n)\n\n'
+                       b"var db *sql.DB\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n"
+                       b'\tdb.Query("SELECT * FROM t WHERE id = " + r.URL.Query().Get("id"))\n}\n\n'
+                       b'func main() { http.HandleFunc("/", h); _ = http.ListenAndServe(":8080", nil) }\n',
+        })
+        g = self.step(sb, "gosec")
+        out = self.output(sb, g)
+        st = self.finish(sb, g, timeout=300)
+        self.assertEqual(st["exit_code"], 0, st)
+        rules = [i["rule_id"] for i in (json.loads(out).get("Issues") or [])]
+        self.assertIn("G202", rules, out[:2000])  # SQL string concatenation
+        c = self.container(scan, "gosec")
+        self.assertEqual(c["HostConfig"]["NetworkMode"], "none")
+        self.assertTrue(c["HostConfig"]["ReadonlyRootfs"])
 
     def test_install_goes_through_the_allow_list_and_build_gets_no_registry(self):
         """A real npm install through css-egress: allowed when registry.npmjs.org is on the step's
@@ -1203,11 +1251,16 @@ class Database(unittest.TestCase):
                check=False, input=sql)
         return p.returncode == 0, (p.stdout + p.stderr).strip()
 
-    def migrate(self, pg, user):
-        ok, out = self.psql(pg, user, SQLX_TABLE)
-        self.assertTrue(ok, out)
+    def migrate(self, pg, user, before=None, after=None):
+        """Applies the migrations (optionally only those named before `before` or from `after`
+        on), recording them like sqlx does."""
+        if after is None:
+            ok, out = self.psql(pg, user, SQLX_TABLE)
+            self.assertTrue(ok, out)
         for name in sorted(os.listdir(os.path.join(ROOT, "migrations"))):
             if not name.endswith(".sql"):
+                continue
+            if (before is not None and name >= before) or (after is not None and name < after):
                 continue
             with open(os.path.join(ROOT, "migrations", name)) as f:
                 sql = f.read()
@@ -1366,6 +1419,27 @@ class Database(unittest.TestCase):
                             "SELECT count(*) FROM pg_default_acl d, aclexplode(d.defaclacl) a "
                             "WHERE a.grantee IN ('scanner_app'::regrole, 'scanner_worker'::regrole);")
         self.assertEqual((ok, out), (True, "0"), "default privileges must not grant the services anything")
+
+    def test_upgrade_from_stage_1_in_deployment_order(self):
+        """An installed stage 1 (roles, stage-1 schema, grants) upgraded the way compose starts
+        it: db-roles with the new script while the stage-2 migrations are still pending (a
+        column-level grant names columns those migrations add, e.g. projects.repo_visibility),
+        then the migrations, then db-grants. The result equals expected_privileges.json."""
+        admin = service("postgres")["environment"]["POSTGRES_USER"]
+        pg = self.start_postgres("pg-stage1", admin)
+        self.run_db_roles(admin)
+        self.migrate(pg, "scanner_owner", before="20261220")
+        self.run_db_roles(admin)
+        ok, out = self.psql(pg, "scanner_owner",
+                            "SELECT count(*) FROM pg_attribute WHERE attrelid = 'projects'::regclass "
+                            "AND attname = 'repo_visibility';")
+        self.assertEqual((ok, out), (True, "0"), "the fixture must start before stage 2")
+        # The upgrade: db-roles, migrate, db-grants (compose's order of one-shot services).
+        self.run_db_roles(admin)
+        self.migrate(pg, "scanner_owner", after="20261220")
+        self.run_db_roles(admin)
+        self.assert_privilege_matrix(pg)
+        self.assert_least_privilege(pg)
 
     def test_upgrade_of_a_single_superuser_install(self):
         # Before the role split everything ran as the superuser "scanner", which owned all tables.

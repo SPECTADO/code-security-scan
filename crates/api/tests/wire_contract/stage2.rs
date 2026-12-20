@@ -338,6 +338,7 @@ pub(super) fn ex_scan_schedule() -> ScanSchedule {
         cron: "x".into(),
         time_zone: "x".into(),
         branch: Some("x".into()),
+        kind: ScanKind::Quick,
         enabled: true,
         next_run_at: Some(ts()),
         last_run_at: Some(ts()),
@@ -355,6 +356,7 @@ pub(super) fn ex_put_schedule_params() -> PutScheduleParams {
         cron: "x".into(),
         time_zone: Some("x".into()),
         branch: Some("x".into()),
+        kind: Some(ScanKind::Quick),
         enabled: true,
     }
 }
@@ -444,7 +446,10 @@ pub(super) fn ex_scan_list_response() -> ScanListResponse {
     }
 }
 pub(super) fn ex_start_scan_params() -> StartScanParams {
-    StartScanParams { project_id: id(9) }
+    StartScanParams {
+        project_id: id(9),
+        kind: Some(ScanKind::Quick),
+    }
 }
 pub(super) fn ex_scan_coverage_query() -> ScanCoverageQuery {
     ScanCoverageQuery {
@@ -1199,7 +1204,11 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Nested,
         TooLarge
     }));
-    all.extend(enum_values!(ScanKind { Full, Reverify }));
+    all.extend(enum_values!(ScanKind {
+        Full,
+        Reverify,
+        Quick
+    }));
     all.extend(enum_values!(ScanTrigger {
         Manual,
         Schedule,
@@ -1241,7 +1250,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         BudgetExhausted,
         TokenLimit,
         TimeLimit,
-        TasksFailed
+        TasksFailed,
+        LlmUnreachable
     }));
     all.extend(enum_values!(TaskKind {
         Mapping,
@@ -1290,7 +1300,9 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
     all.extend(enum_values!(AnalyserTool {
         Semgrep,
         Gitleaks,
-        Trivy
+        Trivy,
+        Gosec,
+        OsvScanner
     }));
     all.extend(enum_values!(AnalyserRunStatus {
         Running,

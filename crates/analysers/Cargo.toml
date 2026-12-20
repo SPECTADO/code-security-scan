@@ -1,6 +1,6 @@
 [package]
 name = "analysers"
-description = "Classic analysers: parsers and normalisation of semgrep, gitleaks and trivy output (stage 2, WP11)."
+description = "Classic analysers: parsers and normalisation of semgrep, gitleaks, trivy, gosec and osv-scanner output (stage 2, WP11; ADR 0040)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

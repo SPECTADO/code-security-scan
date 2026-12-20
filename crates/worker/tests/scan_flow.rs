@@ -136,6 +136,15 @@ async fn settings(db: &TempDb, project: Uuid) -> app_core::repo::settings::Effec
         .unwrap()
 }
 
+/// Creates a quick scan the way `scans.start {kind: "quick"}` does.
+async fn start_quick_scan(db: &TempDb, project: Uuid) -> Uuid {
+    let s = settings(db, project).await;
+    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s)
+        .with_kind(app_core::domain::ScanKind::Quick);
+    let mut c = db.pool.acquire().await.unwrap();
+    scans::create(&mut c, &new).await.unwrap().id
+}
+
 /// Creates a full scan the way `scans.start` does (insert, first job, event).
 async fn start_scan(db: &TempDb, project: Uuid, ceiling: Option<i64>) -> Uuid {
     start_scan_with(db, project, |s| {
@@ -261,6 +270,24 @@ impl FakeSandbox {
                 0,
             ),
             Step::Trivy => (br#"{"SchemaVersion":2,"Results":[]}"#.to_vec(), 0),
+            Step::OsvScanner => (
+                json!({"results": [{
+                    "source": {"path": "/work/src/package-lock.json", "type": "lockfile"},
+                    "packages": [{
+                        "package": {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"},
+                        "groups": [{"ids": ["GHSA-p6mc-m468-83gw"], "aliases": ["CVE-2020-8203"],
+                                    "max_severity": "7.4"}],
+                        "vulnerabilities": [{"id": "GHSA-p6mc-m468-83gw",
+                            "summary": "Prototype pollution in lodash",
+                            "database_specific": {"cwe_ids": ["CWE-770"]},
+                            "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "4.17.19"}]}]}]}]
+                    }]
+                }]})
+                .to_string()
+                .into_bytes(),
+                1,
+            ),
+            Step::Gosec => (br#"{"Issues":[],"Stats":{}}"#.to_vec(), 0),
             _ => (Vec::new(), 0),
         }
     }
@@ -409,9 +436,12 @@ impl VisibilityCheck for FakeVisibility {
     }
 }
 
-/// A chat model that answers every request with a short text and fixed usage.
+/// A chat model that answers every request with a short text and fixed usage, or (when
+/// `down`) cannot be reached at all.
 struct FakeChat {
     caps: Capabilities,
+    down: bool,
+    calls: Arc<AtomicUsize>,
 }
 
 #[async_trait::async_trait]
@@ -426,6 +456,10 @@ impl ChatModel for FakeChat {
     ) -> Result<ChatResponse, LlmError> {
         if cx.cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.down {
+            return Err(LlmError::Transient("connection failed".into()));
         }
         Ok(ChatResponse {
             content: vec![ContentBlock::Text { text: "ok".into() }],
@@ -453,6 +487,8 @@ const CHAT_GROUPS: [AgentGroup; 7] = [
 
 struct FakeModels {
     model: ModelRef,
+    down: bool,
+    calls: Arc<AtomicUsize>,
 }
 
 impl FakeModels {
@@ -463,6 +499,16 @@ impl FakeModels {
                 connector_id: Uuid::new_v4(),
                 model_name: "fake-model".into(),
             },
+            down: false,
+            calls: Arc::default(),
+        }
+    }
+
+    /// A connector that refuses every connection.
+    fn unreachable() -> Self {
+        Self {
+            down: true,
+            ..Self::new()
         }
     }
 }
@@ -508,7 +554,11 @@ impl ModelProvider for FakeModels {
                         cache_write: Some(0),
                     },
                     capabilities: caps.clone(),
-                    handle: ModelHandle::Chat(Arc::new(FakeChat { caps: caps.clone() })),
+                    handle: ModelHandle::Chat(Arc::new(FakeChat {
+                        caps: caps.clone(),
+                        down: self.down,
+                        calls: self.calls.clone(),
+                    })),
                 }],
                 ensemble: Vec::new(),
                 max_iterations: 10,
@@ -527,6 +577,8 @@ struct Script {
     hunt_delay: Mutex<Duration>,
     /// Every masking needle the factory was given.
     needles: Mutex<Vec<String>>,
+    /// Re-examinations (a critic call with a finding) refute the finding as fixed.
+    reexamine_fixed: std::sync::atomic::AtomicBool,
 }
 
 struct FakeAgents {
@@ -703,9 +755,20 @@ impl Agents for FakeAgents {
         &self,
         cx: &AgentContext,
         llm: &llm::LlmClient,
-        _: CriticInput,
+        input: CriticInput,
     ) -> Result<CriticOutput, AgentError> {
         self.call(cx, llm, AgentGroup::Critic, "critic").await?;
+        if input.finding_id.is_some() && self.script.reexamine_fixed.load(Ordering::SeqCst) {
+            return Ok(CriticOutput {
+                verdict: Verdict::Refuted,
+                undecided_reason: None,
+                note: Some("the query now uses placeholders".into()),
+                exploit_path: None,
+                controls: Vec::new(),
+                facts: None,
+                fixed: Some(true),
+            });
+        }
         Ok(CriticOutput {
             verdict: Verdict::Exploitable,
             undecided_reason: None,
@@ -1561,7 +1624,7 @@ async fn the_scheduler_starts_due_scans_and_skips_busy_projects() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-    assert_eq!(maint, 2);
+    assert_eq!(maint, 3, "trivy, osv-scanner and prune");
     db.drop_db().await;
 }
 
@@ -1739,5 +1802,289 @@ async fn the_api_role_can_create_a_scan_and_the_worker_creates_its_phases() {
     .unwrap();
     assert_eq!(n, 12);
     drop(w);
+    db.drop_db().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quick scan (ADR 0040) and the LLM circuit breaker
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quick_scan_verifies_analyser_hits_without_mapping_or_hunters() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, Arc::new(FakeModels::new()), script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_quick_scan(&db, project).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let (status, error, phase) = scan_status(&db, scan).await;
+    assert_eq!(
+        (status.as_str(), error),
+        ("completed", None),
+        "phases: {:?}",
+        phases(&db, scan).await
+    );
+    assert_eq!(phase, "done");
+    let ph = phases(&db, scan).await;
+    for p in [
+        "source",
+        "sandbox",
+        "index",
+        "analysers",
+        "plan",
+        "hunt",
+        "report",
+        "finalise",
+        "cleanup",
+    ] {
+        assert_eq!(ph.get(p).map(String::as_str), Some("done"), "{p}: {ph:?}");
+    }
+    for p in ["prepare", "mapping", "isotest"] {
+        assert_eq!(
+            ph.get(p).map(String::as_str),
+            Some("skipped"),
+            "{p}: {ph:?}"
+        );
+    }
+    // Only the Critic and the Reporter were called: no mapping, Planner, first pass or Hunter.
+    let calls = script.calls.lock().unwrap().clone();
+    assert!(!calls.is_empty());
+    assert!(
+        calls.iter().all(|c| c == "critic" || c == "report"),
+        "{calls:?}"
+    );
+    // No install step ran; gosec was skipped (no go.mod), osv-scanner ran.
+    {
+        let log = h.sandbox.log.lock().unwrap();
+        assert!(
+            !log.steps.iter().any(|s| s.starts_with("prepare_")),
+            "{:?}",
+            log.steps
+        );
+        assert!(
+            log.steps.iter().any(|s| s == "osv_scanner"),
+            "{:?}",
+            log.steps
+        );
+        assert!(!log.steps.iter().any(|s| s == "gosec"), "{:?}", log.steps);
+        assert_eq!(log.destroyed, log.created);
+    }
+    let runs: HashMap<String, String> =
+        sqlx::query_as("SELECT tool, status FROM analyser_runs WHERE scan_id = $1")
+            .bind(scan)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    assert_eq!(runs.get("gosec").map(String::as_str), Some("skipped"));
+    assert_eq!(runs.get("osv_scanner").map(String::as_str), Some("done"));
+
+    // One candidate per identity: the semgrep SQL injection, the gitleaks secret and the
+    // vulnerable package; each verified into a finding that records its analyser rule.
+    let findings: Vec<(String, String, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT cwe_class, agent_class, symbol, analyser_rules FROM findings \
+         WHERE project_id = $1 ORDER BY cwe_class",
+    )
+    .bind(project)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let classes: Vec<&str> = findings.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(
+        classes,
+        vec!["hardcoded_secret", "sql_injection", "vulnerable_dependency"],
+        "{findings:?}"
+    );
+    let dep = &findings[2];
+    assert_eq!(dep.1, "dependencies");
+    assert_eq!(dep.2.as_deref(), Some("pkg:lodash"));
+    assert_eq!(dep.3, vec!["osv_scanner:GHSA-p6mc-m468-83gw".to_owned()]);
+    assert_eq!(
+        findings[1].3,
+        vec!["semgrep:css.js.sql-injection-template".to_owned()]
+    );
+    let cand: Vec<(String, Option<Uuid>)> =
+        sqlx::query_as("SELECT status, task_id FROM candidates WHERE scan_id = $1")
+            .bind(scan)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(cand.len(), 3, "{cand:?}");
+    assert!(cand.iter().all(|(s, t)| s == "verified" && t.is_none()));
+    // No coverage rows: a quick scan plans no unit x class work.
+    let cov: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_unit_coverage WHERE scan_id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(cov, 0);
+
+    // The summary says what was and was not looked for.
+    let (kind, summary): (String, serde_json::Value) =
+        sqlx::query_as("SELECT kind, summary FROM scans WHERE id = $1")
+            .bind(scan)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(kind, "quick");
+    let q = &summary["quick"];
+    assert_eq!(q["candidates"], 3, "{summary}");
+    assert_eq!(q["tools"]["gosec"], "skipped");
+    assert_eq!(q["not_looked_for"], json!(["authz", "business_logic"]));
+    let statement = q["statement"].as_str().unwrap();
+    assert!(statement.contains("not looked for"), "{statement}");
+    assert!(statement.contains("gosec"), "{statement}");
+    assert_eq!(summary["new"], 3);
+
+    // Masking holds in a quick scan too.
+    let leaks = tables_containing(&db, SECRET).await;
+    assert!(leaks.is_empty(), "the secret was stored in {leaks:?}");
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// D6 for quick scans: a finding the scan's analysers do not cover (no analyser rule of a tool
+/// that completed in this scan) is never re-examined, closed or even marked seen, however the
+/// Critic would judge it; the same finding covered by a completed tool is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quick_scan_never_closes_a_finding_its_analysers_do_not_cover() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, Arc::new(FakeModels::new()), script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    // A full scan creates the finding (the Hunters' SQL injection).
+    let full = start_scan(&db, project, None).await;
+    drive(&db, &h, "w1", full, None, &no_hook).await;
+    let finding: Uuid = sqlx::query_scalar("SELECT id FROM findings WHERE project_id = $1")
+        .bind(project)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    // Make it a finding the analysers never reported (another identity, so no hit merges into
+    // it) whose code changed since its verdict, and let every re-examination say "fixed".
+    script.reexamine_fixed.store(true, Ordering::SeqCst);
+    let prepare = |rules: &'static [&'static str]| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE findings SET analyser_rules = $2, fingerprint = md5(random()::text), \
+                   code_context_fingerprint = repeat('0', 64) WHERE id = $1",
+            )
+            .bind(finding)
+            .bind(rules.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let state = |scan: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            let (st, seen): (String, Option<Uuid>) =
+                sqlx::query_as("SELECT state, last_seen_scan_id FROM findings WHERE id = $1")
+                    .bind(finding)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let tasks: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM scan_tasks WHERE scan_id = $1 AND task_key LIKE '%' || $2",
+            )
+            .bind(scan)
+            .bind(finding.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (st, seen == Some(scan), tasks)
+        }
+    };
+
+    // 1. Found by Hunters only (no analyser rule): untouched.
+    prepare(&[]).await;
+    let q1 = start_quick_scan(&db, project).await;
+    drive(&db, &h, "w1", q1, None, &no_hook).await;
+    assert_eq!(scan_status(&db, q1).await.0, "completed");
+    assert_eq!(state(q1).await, ("new".to_owned(), false, 0));
+
+    // 2. Reported only by a tool that did not complete here (gosec: no go.mod): untouched.
+    prepare(&["gosec:G201"]).await;
+    let q2 = start_quick_scan(&db, project).await;
+    drive(&db, &h, "w1", q2, None, &no_hook).await;
+    assert_eq!(scan_status(&db, q2).await.0, "completed");
+    assert_eq!(state(q2).await, ("new".to_owned(), false, 0));
+    let fixed_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'finding.fixed' AND target_id = $1::text",
+    )
+    .bind(finding)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(fixed_events, 0);
+
+    // 3. The control: covered by semgrep, which completed, the same verdict closes it.
+    prepare(&["semgrep:css.js.sql-injection-template"]).await;
+    let q3 = start_quick_scan(&db, project).await;
+    drive(&db, &h, "w1", q3, None, &no_hook).await;
+    assert_eq!(scan_status(&db, q3).await.0, "completed");
+    let (st, _, tasks) = state(q3).await;
+    assert_eq!((st.as_str(), tasks), ("fixed", 1));
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partial() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::unreachable());
+    let connector = models.model.connector_id;
+    let calls = models.calls.clone();
+    let h = harness(&db, &fixture, models, Arc::default());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let (status, partial, snapshot): (String, Vec<String>, serde_json::Value) =
+        sqlx::query_as("SELECT status, partial_reasons, config_snapshot FROM scans WHERE id = $1")
+            .bind(scan)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "partial", "{:?}", phases(&db, scan).await);
+    assert!(
+        partial.contains(&"llm_unreachable".to_owned()),
+        "{partial:?}"
+    );
+    assert_eq!(snapshot["llm_unreachable"], json!([connector.to_string()]));
+    // The connector stopped being called once its circuit opened (5 consecutive connection
+    // failures, plus at most the calls already in flight on parallel tasks).
+    let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_tasks WHERE scan_id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let n = calls.load(Ordering::SeqCst);
+    assert!(
+        (5..=5 + 4).contains(&n),
+        "{n} connection attempts for {tasks} tasks"
+    );
+    assert!(tasks > n as i64, "{tasks} tasks, {n} calls");
+    // Each failed call was recorded; nothing stays reserved.
+    let reserved: i64 = sqlx::query_scalar("SELECT cost_reserved_micros FROM scans WHERE id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(reserved, 0);
+    drop(h);
+    drop(fixture);
     db.drop_db().await;
 }

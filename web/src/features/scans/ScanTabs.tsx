@@ -27,6 +27,7 @@ import {
   readSummary,
 } from "./logic";
 import { BudgetGauge } from "./parts";
+import { QuickResultCard } from "./QuickCards";
 
 function Stat({ label, value, tone }: { label: string; value: number | null; tone?: string }) {
   const { formatNumber } = useI18n();
@@ -87,6 +88,7 @@ export function SummaryTab({ project, scan }: { project: Project; scan: Scan }) 
           </CardContent>
         )}
       </Card>
+      <QuickResultCard scan={scan} />
       {summary && total > 0 ? (
         <Card>
           <CardHeader>
@@ -218,7 +220,7 @@ export function CandidatesTab({ scan }: { scan: Scan }) {
 
 // --- analysers ----------------------------------------------------------------------------------
 
-const TOOLS: AnalyserTool[] = ["semgrep", "gitleaks", "trivy"];
+const TOOLS: AnalyserTool[] = ["semgrep", "gitleaks", "trivy", "gosec", "osv_scanner"];
 const DISPOSITIONS: HitDisposition[] = [
   "pending",
   "used_in_candidate",

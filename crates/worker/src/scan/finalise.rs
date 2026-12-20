@@ -70,6 +70,11 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     if has(TaskStatus::Failed) {
         reasons.push(PartialReason::TasksFailed);
     }
+    // The scan stopped calling a connector it could not reach (circuit breaker, ADR 0040).
+    let unreachable = super::task::unreachable_connectors(&scan.config_snapshot);
+    if !unreachable.is_empty() {
+        reasons.push(PartialReason::LlmUnreachable);
+    }
     // Anything still open without a cause gets the scan-level one.
     let fallback = if cancel {
         Some(CoverageReason::Cancelled)
@@ -106,7 +111,13 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     } else {
         ScanStatus::Partial
     };
-    let summary = summary(env, scan, &all).await?;
+    let mut summary = summary(env, scan, &all).await?;
+    if scan.kind == ScanKind::Quick {
+        summary["quick"] = super::quick::summary(env, scan).await?;
+    }
+    if !unreachable.is_empty() {
+        summary["llm_unreachable_connectors"] = json!(unreachable);
+    }
     scans::set_summary(&mut tx, scan.id, &summary).await?;
     scans::set_status(
         &mut tx,

@@ -431,6 +431,80 @@ test("quote in customer breaks out of the string", async () => {
       cancel_requested_by: ref(dave?.id),
       finished_at: ago(11.98),
     });
+
+    // project 1: a finished quick scan and a partial one whose model connector was unreachable
+    const quickPhases = (partial) =>
+      phaseList("cleanup", "all", 30).map((x) =>
+        ["prepare", "mapping", "isotest"].includes(x.phase)
+          ? { ...x, status: "skipped", detail: { reason: "quick" } }
+          : x.phase === "plan"
+            ? {
+                ...x,
+                detail: { quick: true, hits: partial ? 9 : 14, critic_tasks: partial ? 6 : 9 },
+              }
+            : x,
+      );
+    const quickSummary = (o = {}) => ({
+      new: 2,
+      fixed: 0,
+      regressions: 0,
+      protected: 0,
+      needs_review: 0,
+      open: 9,
+      by_severity: { high: 1, medium: 1, low: 0 },
+      quick: {
+        tools: {
+          semgrep: "done",
+          gitleaks: "done",
+          trivy: "done",
+          gosec: "skipped",
+          osv_scanner: "done",
+        },
+        hits: 14,
+        candidates: 9,
+        merged_hits: 4,
+        hits_without_class: 1,
+        over_cap: 0,
+        not_looked_for: ["authz", "business_logic"],
+        statement:
+          "Only what the static analysers reported was verified; authorisation and business-logic flaws were not looked for.",
+      },
+      ...o,
+    });
+    const sQuick = mkScan(p0, {
+      kind: "quick",
+      created_at: ago(1),
+      status: "completed",
+      budget: budget(0.9),
+      requested_by: ref(alice?.id),
+      phases: quickPhases(false),
+      estimate: null,
+      threat_model_unapproved: true,
+      summary: quickSummary(),
+      delta: { new: 2, fixed: 0, regressions: 0, open: 9 },
+      finished_at: ago(0.98),
+    });
+    mkScan(p0, {
+      kind: "quick",
+      created_at: ago(3),
+      status: "partial",
+      partial_reasons: ["llm_unreachable"],
+      budget: budget(0.3),
+      trigger: "schedule",
+      phases: quickPhases(true),
+      estimate: null,
+      summary: quickSummary({
+        needs_review: 4,
+        llm_unreachable_connectors: [randomUUID()],
+        quick: {
+          ...quickSummary().quick,
+          over_cap: 12,
+          tools: { ...quickSummary().quick.tools, trivy: "failed" },
+        },
+      }),
+      delta: { new: 0, fixed: 0, regressions: 0, open: 7 },
+      finished_at: ago(2.98),
+    });
     p0.firstScan = sDone.id;
     p0.lastScan = sPartial.id;
 
@@ -865,6 +939,55 @@ test("quote in customer breaks out of the string", async () => {
       disposition: "dismissed_by_hunter",
     });
 
+    const qhit = (i, o) =>
+      hits.push({
+        id: i,
+        scan_id: sQuick.id,
+        tool: "semgrep",
+        rule_id: "css.ts.express.open-redirect",
+        file_path: "src/auth/login.ts",
+        start_line: 55,
+        end_line: 55,
+        tool_severity: "WARNING",
+        message: "Redirect target comes from the request.",
+        cwe: ["CWE-601"],
+        package: null,
+        package_version: null,
+        advisory_id: null,
+        disposition: "used_in_candidate",
+        ...o,
+      });
+    qhit(101, {});
+    qhit(102, {
+      tool: "osv_scanner",
+      rule_id: "GHSA-35jh-r3h4-6jhm",
+      file_path: "package-lock.json",
+      start_line: null,
+      end_line: null,
+      message: "lodash: command injection in template.",
+      package: "lodash",
+      package_version: "4.17.15",
+      advisory_id: "GHSA-35jh-r3h4-6jhm",
+      tool_severity: "HIGH",
+    });
+    qhit(103, {
+      tool: "gosec",
+      rule_id: "G304",
+      file_path: "internal/users/export.go",
+      start_line: 42,
+      message: "Potential file inclusion via variable.",
+      cwe: ["CWE-22"],
+      tool_severity: "MEDIUM",
+    });
+    qhit(104, {
+      rule_id: "css.ts.misc.todo-security",
+      file_path: "src/util/misc.ts",
+      start_line: 3,
+      message: "A rule without a class.",
+      cwe: [],
+      disposition: "not_reviewed",
+    });
+
     // project 2: a running scan
     if (p1) {
       p1.firstScan = null;
@@ -983,7 +1106,9 @@ test("quote in customer breaks out of the string", async () => {
 
   // --- scan simulation --------------------------------------------------------------------------
 
+  const SKIPPED_IN_QUICK = ["prepare", "mapping", "isotest"];
   function simulate(s, project) {
+    const quick = s.kind === "quick";
     let step = 0;
     s.timer = setInterval(() => {
       step += 1;
@@ -999,20 +1124,47 @@ test("quote in customer breaks out of the string", async () => {
         s.finished_at = now();
         s.phases = s.phases.map((x) => ({
           ...x,
-          status: "done",
+          status: quick && SKIPPED_IN_QUICK.includes(x.phase) ? "skipped" : "done",
           finished_at: now(),
           detail: null,
         }));
-        s.budget = budget(4.8);
-        s.summary = {
-          new: 1,
-          fixed: 0,
-          regressions: 0,
-          protected: 0,
-          needs_review: 0,
-          open: 8,
-          by_severity: { critical: 1, high: 3, medium: 3, low: 1 },
-        };
+        s.budget = budget(quick ? 0.7 : 4.8);
+        s.summary = quick
+          ? {
+              new: 1,
+              fixed: 0,
+              regressions: 0,
+              protected: 0,
+              needs_review: 0,
+              open: 8,
+              by_severity: { high: 1 },
+              quick: {
+                tools: {
+                  semgrep: "done",
+                  gitleaks: "done",
+                  trivy: "done",
+                  gosec: "skipped",
+                  osv_scanner: "done",
+                },
+                hits: 6,
+                candidates: 4,
+                merged_hits: 2,
+                hits_without_class: 0,
+                over_cap: 0,
+                not_looked_for: ["authz", "business_logic"],
+                statement:
+                  "Only what the static analysers reported was verified; authorisation and business-logic flaws were not looked for.",
+              },
+            }
+          : {
+              new: 1,
+              fixed: 0,
+              regressions: 0,
+              protected: 0,
+              needs_review: 0,
+              open: 8,
+              by_severity: { critical: 1, high: 3, medium: 3, low: 1 },
+            };
         s.delta = { new: 1, fixed: 0, regressions: 0, open: 8 };
         publishProject("scan.finished", project, {
           project_id: project.id,
@@ -1025,7 +1177,14 @@ test("quote in customer breaks out of the string", async () => {
       s.phase = phase;
       s.phases = STEPPER.map((x, i) => ({
         phase: x,
-        status: i < step - 1 ? "done" : i === step - 1 ? "running" : "pending",
+        status:
+          quick && SKIPPED_IN_QUICK.includes(x) && i < step
+            ? "skipped"
+            : i < step - 1
+              ? "done"
+              : i === step - 1
+                ? "running"
+                : "pending",
         started_at: i <= step - 1 ? now() : null,
         finished_at: i < step - 1 ? now() : null,
         detail: x === "hunt" && i === step - 1 ? { done: 40, total: 120 } : null,
@@ -1146,6 +1305,9 @@ test("quote in customer breaks out of the string", async () => {
     "scans.start": ({ u, p }) => {
       const project = projectFor(u, p.project_id);
       requireResolver(u, project);
+      const kind = p.kind ?? "full";
+      if (kind !== "full" && kind !== "quick")
+        throw err(400, "validation_failed", { fields: [{ field: "kind", reason: "not_allowed" }] });
       if (
         scans.some((s) => s.project_id === project.id && ["queued", "running"].includes(s.status))
       )
@@ -1163,6 +1325,7 @@ test("quote in customer breaks out of the string", async () => {
       if (u.role !== "admin" && recent >= 4)
         throw err(429, "too_many_requests", { retry_after_seconds: 3600 });
       const s = mkScan(project, {
+        kind,
         created_at: now(),
         started_at: now(),
         status: "queued",

@@ -87,9 +87,9 @@ export type SubmoduleStatus =
   | "fetch_failed"
   | "nested"
   | "too_large";
-/** `reverify` re-examines one finding (§ 11.5). */
-export type ScanKind = "full" | "reverify";
-export const SCAN_KIND_VALUES: readonly ScanKind[] = ["full", "reverify"] as const;
+/** `reverify` re-examines one finding (§ 11.5); `quick` verifies analyser hits only (§ 6.8). */
+export type ScanKind = "full" | "reverify" | "quick";
+export const SCAN_KIND_VALUES: readonly ScanKind[] = ["full", "reverify", "quick"] as const;
 /** What started a scan. */
 export type ScanTrigger = "manual" | "schedule" | "bench" | "reverify";
 export const SCAN_TRIGGER_VALUES: readonly ScanTrigger[] = [
@@ -150,12 +150,18 @@ export const PHASE_STATUS_VALUES: readonly PhaseStatus[] = [
   "skipped",
 ] as const;
 /** Why a scan ended `partial` (D1). */
-export type PartialReason = "budget_exhausted" | "token_limit" | "time_limit" | "tasks_failed";
+export type PartialReason =
+  | "budget_exhausted"
+  | "token_limit"
+  | "time_limit"
+  | "tasks_failed"
+  | "llm_unreachable";
 export const PARTIAL_REASON_VALUES: readonly PartialReason[] = [
   "budget_exhausted",
   "token_limit",
   "time_limit",
   "tasks_failed",
+  "llm_unreachable",
 ] as const;
 /** Kind of a scan task (§ 6, § 9.3). */
 export type TaskKind =
@@ -243,11 +249,13 @@ export const COST_SOURCE_VALUES: readonly CostSource[] = [
   "unpriced",
 ] as const;
 /** Classic analyser (§ 19). */
-export type AnalyserTool = "semgrep" | "gitleaks" | "trivy";
+export type AnalyserTool = "semgrep" | "gitleaks" | "trivy" | "gosec" | "osv_scanner";
 export const ANALYSER_TOOL_VALUES: readonly AnalyserTool[] = [
   "semgrep",
   "gitleaks",
   "trivy",
+  "gosec",
+  "osv_scanner",
 ] as const;
 /** Status of one analyser run. */
 export type AnalyserRunStatus = "running" | "done" | "failed" | "timeout" | "skipped";
@@ -945,6 +953,8 @@ export interface ScanSchedule {
   cron: string;
   time_zone: string;
   branch: string | null;
+  /** `full` or `quick` (ADR 0040). */
+  kind: ScanKind;
   enabled: boolean;
   next_run_at: Timestamp | null;
   last_run_at: Timestamp | null;
@@ -964,6 +974,8 @@ export interface PutScheduleParams {
   /** IANA name; default `UTC`. */
   time_zone?: string | null;
   branch?: string | null;
+  /** `full` or `quick`; omitted: `full` for a new schedule, unchanged otherwise. */
+  kind?: ScanKind | null;
   enabled?: boolean;
 }
 
@@ -1055,9 +1067,11 @@ export interface ScanListResponse {
   next_before: Timestamp | null;
 }
 
-/** `scans.start`: uses the admin's configuration only. */
+/** `scans.start`: the scan type (default `full`); everything else from the admin's configuration. */
 export interface StartScanParams {
   project_id: Uuid;
+  /** `full` (default) or `quick` (ADR 0040); `reverify` is refused. */
+  kind?: ScanKind | null;
 }
 
 /** `scans.coverage`: aggregated by directory and file, units below a file. */

@@ -310,7 +310,14 @@ pub fn step(s: &Step) -> Result<(), Invalid> {
             Ok(())
         }
         Step::TestRunGo { package_dir } => relative_dir("package_dir", package_dir),
-        Step::Index | Step::Semgrep | Step::Gitleaks | Step::Trivy | Step::TrivyDbUpdate => Ok(()),
+        Step::Index
+        | Step::Semgrep
+        | Step::Gitleaks
+        | Step::Trivy
+        | Step::Gosec
+        | Step::OsvScanner
+        | Step::TrivyDbUpdate
+        | Step::OsvDbUpdate => Ok(()),
     }
 }
 

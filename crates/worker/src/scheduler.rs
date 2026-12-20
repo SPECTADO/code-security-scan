@@ -13,7 +13,9 @@ use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
 use app_core::audit::{self, Actor, AuditEvent};
 use app_core::domain::ScanTrigger;
-use app_core::domain::jobs::{MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB, QUEUE_DEFAULT};
+use app_core::domain::jobs::{
+    MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB, QUEUE_DEFAULT,
+};
 use app_core::jobs::{self, NewJob};
 use app_core::repo::scans::{self, NewScan};
 use app_core::repo::schedules::{self, CronSchedule};
@@ -57,7 +59,8 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
                     Some(s.id),
                     s.branch.clone(),
                     &eff,
-                );
+                )
+                .with_kind(s.kind);
                 match scans::create(&mut tx, &new).await {
                     Ok(row) => scan_id = Some(row.id),
                     Err(e) if e.code() == api_types::ErrorCode::Conflict => {
@@ -101,7 +104,7 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
 /// enqueuing twice while one is active, the day in the key from enqueuing again after it ran).
 pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<()> {
     let day = now.date();
-    for kind in [MAINTENANCE_TRIVY_DB, MAINTENANCE_PRUNE] {
+    for kind in [MAINTENANCE_TRIVY_DB, MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE] {
         let key = format!("{kind}:{day}");
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1)")

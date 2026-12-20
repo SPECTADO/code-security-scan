@@ -28,7 +28,8 @@ use suite::Suite;
 
 #[derive(Subcommand)]
 pub enum BenchCommand {
-    /// Create or reuse the bench projects of a suite, start full scans (trigger `bench`), wait,
+    /// Create or reuse the bench projects of a suite, start full (or quick) scans (trigger
+    /// `bench`), wait,
     /// and write `<out>/<run>/raw.json` (with the suite path and a content hash of every app).
     /// Needs `DATABASE_URL` and a worker whose `BENCH_APPS_DIR` holds the suite's apps.
     Run {
@@ -44,6 +45,10 @@ pub enum BenchCommand {
         /// Longest wait for one app's scan, in minutes.
         #[arg(long, default_value_t = 240)]
         timeout_minutes: u64,
+        /// Scan type: `full` or `quick` (§ 6.8). Quick runs are scored and stored separately
+        /// and never count for the decision-layer gate.
+        #[arg(long, default_value = "full", value_parser = ["full", "quick"])]
+        kind: String,
     },
     /// Match the findings of a run against the answer keys of its suite (recorded in
     /// `raw.json`), print the report, write `score.json` into the run directory and the summary
@@ -73,12 +78,18 @@ pub async fn run(
             profile,
             out,
             timeout_minutes,
+            kind,
         } => {
             let dir = run::run(run::RunOptions {
                 suite,
                 profile,
                 out,
                 timeout: std::time::Duration::from_secs(timeout_minutes.saturating_mul(60)),
+                kind: if kind == "quick" {
+                    api_types::scans::ScanKind::Quick
+                } else {
+                    api_types::scans::ScanKind::Full
+                },
                 operator,
             })
             .await?;
@@ -159,6 +170,7 @@ pub fn score_run(run_dir: &Path) -> anyhow::Result<(RawRun, Suite, RunScore)> {
 
 async fn score_command(run_dir: &Path, no_db: bool) -> anyhow::Result<()> {
     let (raw, suite, scored) = score_run(run_dir)?;
+    println!("scan type: {}", raw.scan_kind);
     print!("{}", score::report(&scored.summary));
     let out = run_dir.join("score.json");
     fs::write(&out, serde_json::to_vec_pretty(&scored.summary)?)
@@ -188,6 +200,7 @@ async fn score_command(run_dir: &Path, no_db: bool) -> anyhow::Result<()> {
         },
         summary: scored.summary.clone(),
         complete: scored.complete,
+        scan_kind: raw.scan_kind.clone(),
     };
     let cfg = app_core::config::DatabaseConfig::from_env()?;
     let pool = app_core::db::connect(&cfg)

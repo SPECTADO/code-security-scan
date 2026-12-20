@@ -12,6 +12,7 @@ export async function runAdminAndThreatModel(h, projectPath) {
     navigate,
     waitFor,
     clickText,
+    clickSelector,
     typeInto,
     evaluate,
     bodyText,
@@ -134,8 +135,14 @@ export async function runAdminAndThreatModel(h, projectPath) {
     await clickText("Add schedule");
     await waitFor("dialog", has("New schedule"));
     await shots("34-project-schedule-dialog");
+    await clickSelector("input[name='schedule-kind'][value='quick']");
+    // The frame of a dialog never scrolls, only its body (a programmatic scroll cut the header off).
+    const top = await evaluate("document.querySelector('[role=dialog]').scrollTop");
+    if (top !== 0) throw new Error(`the dialog frame scrolled by ${top}px`);
+    await shots("34b-project-schedule-dialog-quick");
     await clickText("Save changes");
     await waitFor("saved", has("Schedule saved."));
+    await want("Quick scan");
     await noOverflowOnPhone("schedules");
   });
   await shots("35-project-schedules");

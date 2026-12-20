@@ -51,7 +51,15 @@ pub struct RawRun {
     pub models: Value,
     #[serde(default)]
     pub prompt_versions: Value,
+    /// `full` or `quick` (ADR 0040); the two are reported separately and only full runs feed
+    /// the decision-layer gate. Missing in runs written before quick scans: `full`.
+    #[serde(default = "full_kind")]
+    pub scan_kind: String,
     pub apps: Vec<RawApp>,
+}
+
+fn full_kind() -> String {
+    "full".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

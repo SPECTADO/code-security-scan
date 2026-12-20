@@ -9,6 +9,7 @@
 //!   validation with one repair turn, fallback and ensembles.
 //! - The worker job bodies [`test_connector`] and [`import_openrouter_prices`].
 
+pub mod breaker;
 pub mod budget;
 pub mod client;
 pub mod connector;
@@ -21,6 +22,7 @@ pub mod validate;
 mod adapters;
 
 pub use adapters::systemone::{MAX_QUESTIONS as MAX_DECISION_QUESTIONS, SCORE_LEVELS};
+pub use breaker::CircuitBreaker;
 pub use client::{LlmClient, RetryPolicy, structured_decision_request};
 pub use connector::{ConnectorConfig, ConnectorHandle, capabilities_of};
 pub use http::{Lookup, StackAddresses, SystemLookup};
@@ -236,6 +238,10 @@ pub enum LlmError {
     Exhausted(Vec<(String, String)>),
     #[error("no usable model configured for group {0}")]
     NoModel(AgentGroup),
+    /// The connector was unreachable too often in this scan; it is no longer called
+    /// ([`breaker::CircuitBreaker`], ADR 0040).
+    #[error("circuit open: connector unreachable")]
+    CircuitOpen,
 }
 
 /// A chat model behind one connector (§ 4.1).

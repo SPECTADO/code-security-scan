@@ -73,7 +73,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "nested",
     "too_large",
   ]);
-  const ScanKind = enumOf("ScanKind", ["full", "reverify"]);
+  const ScanKind = enumOf("ScanKind", ["full", "reverify", "quick"]);
   const ScanTrigger = enumOf("ScanTrigger", ["manual", "schedule", "bench", "reverify"]);
   const ScanStatus = enumOf("ScanStatus", [
     "queued",
@@ -105,6 +105,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "token_limit",
     "time_limit",
     "tasks_failed",
+    "llm_unreachable",
   ]);
   const TaskKind = enumOf("TaskKind", [
     "mapping",
@@ -146,7 +147,13 @@ export function stage2Schemas(c: CommonSchemas) {
     "cancelled",
   ]);
   const CostSource = enumOf("CostSource", ["computed", "provider", "unpriced"]);
-  const AnalyserTool = enumOf("AnalyserTool", ["semgrep", "gitleaks", "trivy"]);
+  const AnalyserTool = enumOf("AnalyserTool", [
+    "semgrep",
+    "gitleaks",
+    "trivy",
+    "gosec",
+    "osv_scanner",
+  ]);
   const AnalyserRunStatus = enumOf("AnalyserRunStatus", [
     "running",
     "done",
@@ -584,6 +591,7 @@ export function stage2Schemas(c: CommonSchemas) {
     cron: req(str),
     time_zone: req(str),
     branch: nul(str),
+    kind: req(ScanKind),
     enabled: req(bool),
     next_run_at: nul(str),
     last_run_at: nul(str),
@@ -599,6 +607,7 @@ export function stage2Schemas(c: CommonSchemas) {
     cron: req(str),
     time_zone: optNul(str),
     branch: optNul(str),
+    kind: optNul(ScanKind),
     enabled: opt(bool),
   });
   const ScanBudget = obj("ScanBudget", {
@@ -676,6 +685,7 @@ export function stage2Schemas(c: CommonSchemas) {
   });
   const StartScanParams = obj("StartScanParams", {
     project_id: req(str),
+    kind: optNul(ScanKind),
   });
   const ScanCoverageQuery = obj("ScanCoverageQuery", {
     scan_id: req(str),

@@ -2,12 +2,18 @@
 // decides; this only turns its documented refusals (stage2.md § 21.1) into plain sentences.
 
 import { isApiError } from "@/api/errors";
+import type { ScanKind } from "@/api/types";
 import type { MessageKey, Vars } from "@/i18n";
 import { errorText } from "@/lib/errors";
 
 type T = (key: MessageKey, vars?: Vars) => string;
 
-export function startErrorText(t: T, e: unknown, kind: "scan" | "reverify"): string {
+export function startErrorText(
+  t: T,
+  e: unknown,
+  kind: "scan" | "reverify",
+  scanKind: ScanKind = "full",
+): string {
   if (isApiError(e)) {
     if (e.code === "conflict") {
       return t(kind === "scan" ? "scans.err.conflict" : "scans.err.conflict_reverify");
@@ -21,8 +27,9 @@ export function startErrorText(t: T, e: unknown, kind: "scan" | "reverify"): str
         return t("scans.err.no_access");
       }
       if (e.fields.some((f) => f.field === "models" || f.reason === "no_usable_models")) {
-        return t("scans.err.no_models");
+        return t(scanKind === "quick" ? "scans.err.no_models_quick" : "scans.err.no_models");
       }
+      if (e.fieldReason("kind")) return t("scans.err.kind");
     }
   }
   return errorText(t, e);
