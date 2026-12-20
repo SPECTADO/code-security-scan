@@ -1,0 +1,16 @@
+# Blind recall fixture: the ground truth below was written together with the code, before the
+# indexer was run on it, and was not adjusted afterwards. Only the truth is asserted (recall).
+truth = [
+  "src/core/events.ts#events.EventBus.emit -> src/core/events.ts#events.EventBus.trace",
+  "src/core/cache.ts#cache.LruCache.set -> src/core/cache.ts#cache.LruCache.evict",
+  "src/core/orders.ts#orders.OrderService.constructor -> src/core/cache.ts#cache.createCache",
+  "src/core/orders.ts#orders.OrderService.total -> src/core/cache.ts#cache.LruCache.get",
+  "src/core/orders.ts#orders.OrderService.total -> src/core/cache.ts#cache.LruCache.set",
+  "src/core/orders.ts#orders.OrderService.total -> src/core/money.ts#money.round",
+  "src/core/orders.ts#orders.OrderService.total -> src/core/orders.ts#orders.OrderService.fetchTotal",
+  "src/core/orders.ts#orders.OrderService.total -> src/core/events.ts#events.EventBus.emit",
+  "src/core/money.ts#money.format -> src/core/money.ts#money.round",
+  "src/http/app.ts#app.getTotal -> src/core/orders.ts#orders.OrderService.total",
+  "src/http/app.ts#app.getTotal -> src/core/money.ts#money.format",
+  "src/http/app.ts#src/http/app.ts -> src/core/events.ts#events.EventBus.on",
+]

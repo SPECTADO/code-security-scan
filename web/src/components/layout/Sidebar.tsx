@@ -1,4 +1,5 @@
 import {
+  BotIcon,
   FolderGit2Icon,
   KeyRoundIcon,
   type LucideIcon,
@@ -6,6 +7,7 @@ import {
   PanelLeftOpenIcon,
   ScrollTextIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   UserRoundIcon,
   UsersIcon,
 } from "lucide-react";
@@ -31,6 +33,8 @@ const MAIN: NavItem[] = [{ to: "/projects", label: "nav.projects", icon: FolderG
 const ADMIN: NavItem[] = [
   { to: "/admin/users", label: "nav.users", icon: UsersIcon },
   { to: "/admin/github", label: "nav.github_credentials", icon: KeyRoundIcon },
+  { to: "/admin/llm", label: "nav.llm", icon: BotIcon },
+  { to: "/admin/scan-settings", label: "nav.scan_settings", icon: SlidersHorizontalIcon },
   { to: "/admin/audit", label: "nav.audit_log", icon: ScrollTextIcon },
 ];
 // The signed-in user's own account (every user).

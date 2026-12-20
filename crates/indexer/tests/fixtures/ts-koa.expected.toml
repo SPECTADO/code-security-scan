@@ -1,0 +1,26 @@
+# Koa (@koa/router): inline and named handlers.
+units = [
+  "src/orders.ts#orders.listOrders function",
+  "src/router.ts#router.cancelOrder function",
+  "src/router.ts#router.get(\"/orders\") function",
+]
+edges = [
+  "src/router.ts#router.get(\"/orders\") -> src/orders.ts#orders.listOrders call",
+  "src/router.ts#src/router.ts -> src/router.ts#router.cancelOrder call",
+]
+imports = [
+  "src/router.ts -> src/orders.ts",
+]
+entry_points = [
+  "src/router.ts#router.cancelOrder http_route koa POST /orders/:id/cancel ts.koa.route",
+  "src/router.ts#router.get(\"/orders\") http_route koa GET /orders ts.koa.route",
+]
+sinks = [
+  "src/orders.ts#orders.listOrders L6 sql sequelize.query ts.sql.string_building",
+  "src/router.ts#router.cancelOrder L13 redirect ctx.redirect ts.redirect",
+]
+markers = [
+]
+truth = [
+  "src/router.ts#router.get(\"/orders\") -> src/orders.ts#orders.listOrders",
+]

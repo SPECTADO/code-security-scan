@@ -1,0 +1,83 @@
+# Text-tier sink patterns (docs/design/stage2.md § 8.2): case-sensitive substrings searched per
+# line, restricted to the listed languages (empty = any text-tier language).
+
+[[sink]]
+id = "text.exec.python"
+kind = "command_exec"
+languages = ["python"]
+patterns = ["os.system(", "os.popen(", "subprocess.", "commands.getoutput(", "pty.spawn("]
+
+[[sink]]
+id = "text.exec.ruby_php_shell"
+kind = "command_exec"
+languages = ["ruby", "php", "perl"]
+patterns = ["system(", "exec(", "shell_exec(", "passthru(", "popen(", "proc_open(", "`", "%x(",
+  "Open3."]
+
+[[sink]]
+id = "text.exec.jvm"
+kind = "command_exec"
+languages = ["java", "scala", "groovy", "csharp"]
+patterns = ["Runtime.getRuntime().exec(", "new ProcessBuilder(", "Process.Start("]
+
+[[sink]]
+id = "text.exec.c"
+kind = "command_exec"
+languages = ["c", "cpp", "objective-c"]
+patterns = ["system(", "popen(", "execl(", "execlp(", "execv(", "execvp(", "execve("]
+
+[[sink]]
+id = "text.sql"
+kind = "sql"
+languages = ["python", "ruby", "php", "java", "scala", "csharp", "groovy"]
+patterns = ["cursor.execute(", ".execute(f\"", ".execute(\"", "executeQuery(", "createStatement(",
+  "mysqli_query(", "mysql_query(", "pg_query(", "->query(", ".raw(", "find_by_sql(",
+  "SqlCommand(", ".where(\"", "createNativeQuery("]
+
+[[sink]]
+id = "text.eval"
+kind = "eval"
+languages = ["python", "ruby", "php", "perl", "lua", "shell"]
+patterns = ["eval(", "exec(", "instance_eval", "class_eval", "create_function(", "assert(",
+  "loadstring(", "compile("]
+
+[[sink]]
+id = "text.deserialize"
+kind = "deserialization"
+languages = ["python", "ruby", "php", "java", "scala", "csharp"]
+patterns = ["pickle.load", "cPickle.load", "yaml.load(", "marshal.load", "Marshal.load",
+  "unserialize(", "ObjectInputStream", "BinaryFormatter", "YAML.load(", "jsonpickle.decode"]
+
+[[sink]]
+id = "text.fs"
+kind = "filesystem"
+languages = ["python", "ruby", "php", "java", "csharp"]
+patterns = ["open(", "send_file(", "File.read(", "File.open(", "file_get_contents(",
+  "file_put_contents(", "include(", "require(", "new FileInputStream(", "File.ReadAllText("]
+
+[[sink]]
+id = "text.template"
+kind = "template"
+languages = ["python", "ruby", "php", "html", "vue", "svelte"]
+patterns = ["render_template_string(", "Markup(", "mark_safe(", "|safe", "html_safe", "raw(",
+  "v-html", "{@html", "{{{", "innerHTML"]
+
+[[sink]]
+id = "text.redirect"
+kind = "redirect"
+languages = ["python", "ruby", "php"]
+patterns = ["redirect(", "redirect_to", "header(\"Location", "HttpResponseRedirect("]
+
+[[sink]]
+id = "text.crypto"
+kind = "crypto"
+languages = ["python", "ruby", "php", "java", "csharp", "c", "cpp"]
+patterns = ["hashlib.md5", "hashlib.sha1", "MD5.Create", "md5(", "sha1(", "DES.Create",
+  "Cipher.getInstance(", "random.random(", "mt_rand(", "rand("]
+
+[[sink]]
+id = "text.outbound_http"
+kind = "outbound_http"
+languages = ["python", "ruby", "php", "java", "csharp"]
+patterns = ["requests.get(", "requests.post(", "urllib.request", "urlopen(", "Net::HTTP",
+  "curl_exec(", "HttpClient(", "new URL("]

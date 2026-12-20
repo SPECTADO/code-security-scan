@@ -9,15 +9,21 @@ Run from anywhere (needs Docker and curl; pulls nothing that compose does not al
 
 Every container, network and volume it starts is named css-deploytest-<pid>-* and removed at the
 end. Environment: COMPOSE_FILE_UNDER_TEST overrides the compose file (to show a check failing on
-an older version), BACKEND_IMAGE the image whose bash runs the API health check
-(default code-security-scan/backend:local).
+an older version), BACKEND_IMAGE the image whose bash runs the API health check and whose
+scan-broker/css-egress run the sandbox tests (default code-security-scan/backend:local),
+INDEXER_IMAGE the indexer sandbox image (default code-security-scan/indexer:local). The sandbox
+tests (SandboxRuntime) pull the pinned sandbox images, and the trivy and npm cases need internet
+access through css-egress; their objects are named or labelled css-sbx-test-<pid>.
 """
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -59,8 +65,9 @@ def compose_config():
                 for k, v in PASSWORDS.items():
                     f.write(f"{k}={v}\n")
             os.mkdir(os.path.join(tmp, "secrets"))
-            with open(os.path.join(tmp, "secrets", "master_key"), "w") as f:
-                f.write("x")
+            for name in ("master_key", "broker_token", "egress_token"):
+                with open(os.path.join(tmp, "secrets", name), "w") as f:
+                    f.write("x")
             out = sh("docker", "compose", "--project-directory", tmp, "-f",
                      os.path.join(tmp, "docker-compose.yml"), "config", "--format", "json").stdout
             _config = json.loads(out)
@@ -112,14 +119,95 @@ class Static(unittest.TestCase):
         for s in ("api", "worker"):
             self.assertEqual(service(s)["depends_on"]["db-grants"]["condition"], "service_completed_successfully")
 
-    def test_worker_has_no_master_key_and_no_internet(self):
-        """frontend-deploy-7 / data-1: stage-1 worker: database only, no key."""
+    def test_worker_networks_and_secrets(self):
+        """Stage 2 (design § 7.6a, § 25): the worker gets the master key and the broker token, and
+        reaches the database, the broker and the outbound egress network, never Docker."""
         w = service("worker")
-        self.assertEqual(set(w["networks"]), {"db"})
-        self.assertFalse(w.get("secrets"), "worker must not mount the master key")
-        self.assertNotIn("MASTER_KEY_FILE", w["environment"])
-        self.assertEqual(w["environment"].get("MASTER_KEY"), "")
-        self.assertTrue(compose_config()["networks"]["db"].get("internal"))
+        self.assertEqual(set(w["networks"]), {"db", "sandbox_ctl", "egress"})
+        self.assertEqual({s["source"] for s in w.get("secrets", [])}, {"master_key", "broker_token"})
+        env = w["environment"]
+        self.assertEqual(env.get("MASTER_KEY_FILE"), "/run/secrets/master_key")
+        self.assertEqual(env.get("MASTER_KEY"), "", "the file must win over .env")
+        self.assertEqual(env.get("BROKER_URL"), "http://scan-broker:8090")
+        self.assertNotIn("DOCKER_HOST", env)
+        self.assertNotIn("/var/run/docker.sock", json.dumps(w.get("volumes", [])))
+        self.assertEqual(w["depends_on"]["scan-broker"]["condition"], "service_healthy")
+        nets = compose_config()["networks"]
+        for n in ("db", "sandbox_ctl", "docker_socket", "egress_ctl", "trivy_egress"):
+            self.assertTrue(nets[n].get("internal"), f"{n} must be internal")
+        self.assertFalse(nets["egress"].get("internal"), "egress is the outbound network")
+        self.assertEqual(nets["trivy_egress"].get("name"), "css_trivy_egress")
+        limits = w["deploy"]["resources"]["limits"]
+        self.assertEqual(limits["memory"], str(2 * 1024**3))
+
+    def test_only_the_broker_reaches_docker(self):
+        """§ 7.2: the socket proxy is on docker_socket only, and only the broker joins it; no other
+        service mounts the Docker socket."""
+        services = compose_config()["services"]
+        on_socket = {n for n, s in services.items() if "docker_socket" in (s.get("networks") or {})}
+        self.assertEqual(on_socket, {"scan-broker", "docker-socket-proxy"})
+        mounts = {n for n, s in services.items() if "docker.sock" in json.dumps(s.get("volumes", []))}
+        self.assertEqual(mounts, {"docker-socket-proxy"})
+        proxy = service("docker-socket-proxy")
+        self.assertEqual(set(proxy["networks"]), {"docker_socket"})
+        self.assertNotIn("ports", proxy)
+        vol = [v for v in proxy["volumes"] if v.get("target") == "/var/run/docker.sock"][0]
+        self.assertTrue(vol.get("read_only"), "the socket is mounted read-only")
+        self.assertRegex(proxy["image"], r"^ghcr\.io/tecnativa/docker-socket-proxy@sha256:[0-9a-f]{64}$")
+        env = {k: str(v) for k, v in proxy["environment"].items()}
+        for k in ("CONTAINERS", "POST", "IMAGES", "VOLUMES", "NETWORKS", "ALLOW_START", "ALLOW_STOP"):
+            self.assertEqual(env.get(k), "1", k)
+        for k in ("EXEC", "BUILD", "COMMIT", "SWARM", "SERVICES", "SECRETS", "CONFIGS", "PLUGINS",
+                  "SYSTEM", "AUTH", "EVENTS", "NODES", "TASKS", "SESSION", "DISTRIBUTION", "ALLOW_RESTARTS"):
+            self.assertEqual(env.get(k), "0", k)
+
+    def test_broker_and_egress_isolation(self):
+        """§ 7.2, § 7.5: the broker has no database, no internet and no .env; css-egress is the
+        only service on the outbound network besides the worker and holds only its token."""
+        b = service("scan-broker")
+        self.assertEqual(set(b["networks"]), {"sandbox_ctl", "docker_socket", "egress_ctl"})
+        self.assertNotIn("DATABASE_URL", b["environment"])
+        self.assertEqual({s["source"] for s in b["secrets"]}, {"broker_token", "egress_token"})
+        self.assertEqual(b["environment"]["DOCKER_HOST"], "tcp://docker-socket-proxy:2375")
+        e = service("css-egress")
+        self.assertEqual(set(e["networks"]), {"egress", "egress_ctl", "trivy_egress"})
+        self.assertIn("css-egress-ctl", e["networks"]["egress_ctl"]["aliases"])
+        self.assertEqual(e["environment"]["EGRESS_CTL_LISTEN"], "css-egress-ctl:3129")
+        self.assertEqual({s["source"] for s in e["secrets"]}, {"egress_token"})
+        for name, svc in compose_config()["services"].items():
+            if "egress" in (svc.get("networks") or {}):
+                self.assertIn(name, {"worker", "css-egress"}, f"{name} must not reach the internet")
+            if name in ("scan-broker", "css-egress", "docker-socket-proxy"):
+                self.assertNotIn("env_file", svc, f"{name} must not see .env (database passwords)")
+                self.assertNotIn("ports", svc)
+        for s in ("scan-broker", "css-egress"):
+            svc = service(s)
+            self.assertEqual(svc.get("read_only"), True, s)
+            self.assertEqual(svc.get("cap_drop"), ["ALL"], s)
+            self.assertIn("no-new-privileges:true", svc.get("security_opt", []), s)
+        self.assertEqual(service("indexer-image")["deploy"]["replicas"], 0)
+        self.assertEqual(service("indexer-image")["image"], "code-security-scan/indexer:local")
+
+    def test_sandbox_images_are_pinned(self):
+        """ADR 0010 / § 7.3: every sandbox image is pinned by digest, only the indexer is built
+        locally, and the broker image ships the allow-list."""
+        with open(os.path.join(ROOT, "deploy", "scan", "images.toml")) as f:
+            text = f.read()
+        sections = re.findall(r"^\[images\.([a-z]+)\]$", text, re.M)
+        self.assertEqual(set(sections), {"indexer", "node", "go", "semgrep", "gitleaks", "trivy"})
+        refs = re.findall(r'^ref\s*=\s*"([^"]+)"', text, re.M)
+        self.assertEqual(len(refs), 6)
+        for r in refs:
+            if r != "code-security-scan/indexer:local":
+                self.assertRegex(r, r"^[a-z0-9.\-/]+:[A-Za-z0-9._\-]+@sha256:[0-9a-f]{64}$")
+        with open(os.path.join(ROOT, "deploy", "backend.Dockerfile")) as f:
+            df = f.read()
+        self.assertIn("COPY deploy/scan/images.toml /etc/css/images.toml", df)
+        self.assertIn("-p broker", df)
+        with open(os.path.join(ROOT, "deploy", "scan", "indexer.Dockerfile")) as f:
+            idx = f.read()
+        self.assertIn("FROM scratch", idx)
+        self.assertIn("USER 10001:10001", idx)
 
     def test_proxy_is_not_root_and_has_no_capabilities(self):
         """frontend-deploy-4."""
@@ -590,12 +678,480 @@ class Health(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+# --- runtime: scan sandbox (broker, css-egress, socket proxy) ---------------------------------
+
+INDEXER_IMAGE = os.environ.get("INDEXER_IMAGE", "code-security-scan/indexer:local")
+SBX = f"css-sbx-test-{os.getpid()}"
+
+# HTTP/1.0 over bash's /dev/tcp from a client container: the broker is on internal networks only.
+REQ_SH = r"""#!/bin/bash
+# req.sh HOST PORT METHOD PATH [BODY_FILE] [CONTENT_TYPE] -> raw HTTP response on stdout
+set -eu
+exec 3<>"/dev/tcp/$1/$2"
+len=0
+if [ -n "${5:-}" ]; then len=$(stat -c %s "$5"); fi
+printf '%s %s HTTP/1.0\r\nHost: broker\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nContent-Length: %s\r\n\r\n' \
+  "$3" "$4" "$(cat /t/token)" "${6:-application/json}" "$len" >&3
+if [ -n "${5:-}" ]; then cat "$5" >&3; fi
+cat <&3
+"""
+
+# Runs inside a prepare_custom step (Node image) of sandbox B: tries to reach sandbox A's
+# container, a public address directly, and A through css-egress, and prints one word for each.
+PROBE_JS = r"""
+const net = require('net');
+const tryConnect = (host, port) => new Promise((res) => {
+  const s = net.connect({host, port, timeout: 3000});
+  s.on('connect', () => { s.destroy(); res('REACHABLE'); });
+  s.on('timeout', () => { s.destroy(); res('UNREACHABLE'); });
+  s.on('error', () => res('UNREACHABLE'));
+});
+const viaProxy = (target) => new Promise((res) => {
+  const u = new URL(process.env.HTTPS_PROXY);
+  const s = net.connect({host: u.hostname, port: Number(u.port), timeout: 5000});
+  const auth = Buffer.from(decodeURIComponent(u.username) + ':' + decodeURIComponent(u.password)).toString('base64');
+  s.on('connect', () => s.write('CONNECT ' + target + ' HTTP/1.1\r\nHost: ' + target + '\r\nProxy-Authorization: Basic ' + auth + '\r\n\r\n'));
+  s.on('data', (d) => { s.destroy(); res('PROXY-' + d.toString().split(' ')[1]); });
+  s.on('timeout', () => { s.destroy(); res('PROXY-TIMEOUT'); });
+  s.on('error', (e) => res('PROXY-ERROR'));
+});
+(async () => {
+  const peer = process.env.PEER;
+  console.log('PEER-' + await tryConnect(peer, 8080));
+  console.log('DIRECT-' + await tryConnect('1.1.1.1', 443));
+  console.log(await viaProxy(peer + ':8080'));
+  console.log(await viaProxy('example.invalid:443'));
+})();
+"""
+
+
+class SandboxRuntime(unittest.TestCase):
+    """The stage-2 sandbox on the real Docker engine (design § 7, § 29 WP3): scan-broker behind
+    docker-socket-proxy, css-egress, a sandbox run of `index` on a fixture, isolation between two
+    concurrent prepare steps, output caps, the test-file endpoint, and a worker-like container
+    that cannot reach Docker. Everything is named css-sbx-test-<pid>-* or labelled with that
+    deployment name, and removed at the end. Needs BACKEND_IMAGE with scan-broker and
+    INDEXER_IMAGE built, and pulls the pinned sandbox images on first use."""
+
+    @classmethod
+    def setUpClass(cls):
+        for img in (BACKEND_IMAGE, INDEXER_IMAGE):
+            if sh("docker", "image", "inspect", img, check=False).returncode != 0:
+                raise unittest.SkipTest(f"{img} not built")
+        if sh("docker", "run", "--rm", "--entrypoint", "test", BACKEND_IMAGE, "-x",
+              "/usr/local/bin/scan-broker", check=False).returncode != 0:
+            raise unittest.SkipTest(f"{BACKEND_IMAGE} has no scan-broker (stage-1 image)")
+        cls.objs = {"containers": [], "networks": []}
+        cls.tmp = tempfile.mkdtemp(prefix="css-sbx-")
+        os.chmod(cls.tmp, 0o755)
+        try:
+            cls._start()
+        except BaseException:
+            cls._cleanup()
+            raise
+
+    @classmethod
+    def _file(cls, name, data, mode=0o644):
+        path = os.path.join(cls.tmp, name)
+        with open(path, "wb" if isinstance(data, bytes) else "w") as f:
+            f.write(data)
+        os.chmod(path, mode)
+        return path
+
+    @classmethod
+    def _net(cls, name, internal=True):
+        full = f"{SBX}-{name}"
+        sh("docker", "network", "create", *(["--internal"] if internal else []), full)
+        cls.objs["networks"].append(full)
+        return full
+
+    @classmethod
+    def _create(cls, name, nets, *args):
+        """docker create on the first network, connect the others (name or (name, alias))."""
+        full = f"{SBX}-{name}"
+        cls.objs["containers"].append(full)
+        first, rest = nets[0], nets[1:]
+        sh("docker", "create", "--name", full, "--network", first, *args)
+        for n in rest:
+            if isinstance(n, tuple):
+                sh("docker", "network", "connect", "--alias", n[1], n[0], full)
+            else:
+                sh("docker", "network", "connect", n, full)
+        sh("docker", "start", full)
+        return full
+
+    @classmethod
+    def _start(cls):
+        with open(os.path.join(ROOT, "deploy", "scan", "images.toml")) as f:
+            images = f.read().replace('"code-security-scan/indexer:local"', f'"{INDEXER_IMAGE}"')
+        cls._file("images.toml", images)
+        cls._file("token", "t" * 48 + "\n")
+        cls._file("egress_token", "e" * 48 + "\n")
+        cls._file("req.sh", REQ_SH, 0o755)
+        ctl, sock, egctl = cls._net("ctl"), cls._net("sock"), cls._net("egctl")
+        egress, trivy = cls._net("egress", internal=False), cls._net("trivy")
+        proxy_svc = service("docker-socket-proxy")
+        env = []
+        for k, v in proxy_svc["environment"].items():
+            env += ["-e", f"{k}={v}"]
+        cls.socket_proxy = cls._create("socket-proxy", [sock], *env, *hardening_flags(proxy_svc),
+                                       "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
+                                       proxy_svc["image"])
+        hard = hardening_flags(service("scan-broker"))
+        cls.egress = cls._create(
+            # Compose gives the service its name as an alias on every network; the trivy DB update
+            # container reaches the proxy as css-egress:3128 on css_trivy_egress.
+            "egress", [egress, (egctl, f"{SBX}-egress-ctl"), (trivy, "css-egress")], *hard,
+            "-v", f"{cls.tmp}/egress_token:/run/secrets/egress_token:ro",
+            "-e", f"EGRESS_CTL_LISTEN={SBX}-egress-ctl:3129", "-e", "RUST_LOG=info",
+            BACKEND_IMAGE, "css-egress")
+        cls.broker = cls._create(
+            "broker", [ctl, sock, egctl], *hard,
+            "-v", f"{cls.tmp}/token:/run/secrets/broker_token:ro",
+            "-v", f"{cls.tmp}/egress_token:/run/secrets/egress_token:ro",
+            "-v", f"{cls.tmp}/images.toml:/etc/css/test-images.toml:ro",
+            "-e", f"DOCKER_HOST=tcp://{cls.socket_proxy}:2375",
+            "-e", f"EGRESS_CTL_URL=http://{SBX}-egress-ctl:3129",
+            "-e", f"EGRESS_CONTAINER={cls.egress}",
+            "-e", f"SANDBOX_DEPLOYMENT={SBX}",
+            "-e", f"SANDBOX_TRIVY_DB_VOLUME={SBX}-trivy-db",
+            "-e", f"SANDBOX_TRIVY_NETWORK={trivy}",
+            "-e", "SANDBOX_IMAGES_FILE=/etc/css/test-images.toml",
+            "-e", "SANDBOX_MAX_VOLUME_BYTES=1g",
+            BACKEND_IMAGE, "scan-broker")
+        # The worker's view: the broker's network and the outbound network, never docker_socket.
+        cls.client = cls._create(
+            "worker", [ctl, egress], *hard, "-v", f"{cls.tmp}:/t:ro",
+            "-e", f"BROKER_URL=http://{cls.broker}:8090", "-e", "BROKER_TOKEN_FILE=/t/token",
+            BACKEND_IMAGE, "sleep", "infinity")
+        # The first start pulls the sandbox images.
+        wait_until("broker health", lambda: cls.req("GET", "/health")[0] == 200, timeout=900)
+        cls.sandboxes = []
+
+    @classmethod
+    def req(cls, method, path, body=None, content_type="application/json"):
+        args = ["docker", "exec", cls.client, "bash", "/t/req.sh", cls.broker, "8090", method, path]
+        if body is not None:
+            name = f"body-{uuid.uuid4().hex}"
+            cls._file(name, body if isinstance(body, bytes) else json.dumps(body))
+            args += [f"/t/{name}", content_type]
+        p = subprocess.run(args, capture_output=True, timeout=600)
+        raw = p.stdout
+        if b"\r\n\r\n" not in raw:
+            return 0, raw + p.stderr
+        head, data = raw.split(b"\r\n\r\n", 1)
+        return int(head.split()[1]), data
+
+    def ok(self, method, path, body=None, content_type="application/json", expect=(200, 201, 204),
+           raw=False):
+        status, data = self.req(method, path, body, content_type)
+        self.assertIn(status, expect, f"{method} {path}: {status} {data[:500]!r}")
+        if raw:
+            return data
+        return json.loads(data) if data.strip().startswith(b"{") else data
+
+    def output(self, sb, step_id):
+        """The step's stdout, raw (the index is NDJSON)."""
+        return self.ok("GET", f"/v1/sandboxes/{sb}/steps/{step_id}/output", raw=True)
+
+    @classmethod
+    def _cleanup(cls):
+        for sb in getattr(cls, "sandboxes", []):
+            try:
+                cls.req("DELETE", f"/v1/sandboxes/{sb}")
+            except Exception:  # noqa: BLE001 - best effort, the label sweep below follows
+                pass
+        label = f"label=css.deployment={SBX}"
+        for c in sh("docker", "ps", "-aq", "--filter", label, check=False).stdout.split():
+            sh("docker", "rm", "-f", "-v", c, check=False)
+        for c in reversed(cls.objs["containers"]):
+            sh("docker", "rm", "-f", "-v", c, check=False)
+        for n in sh("docker", "network", "ls", "-q", "--filter", label, check=False).stdout.split():
+            sh("docker", "network", "rm", n, check=False)
+        for n in cls.objs["networks"]:
+            sh("docker", "network", "rm", n, check=False)
+        for v in sh("docker", "volume", "ls", "-q", "--filter", label, check=False).stdout.split():
+            sh("docker", "volume", "rm", "-f", v, check=False)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._cleanup()
+
+    # helpers
+
+    def sandbox(self, files):
+        scan = str(uuid.uuid4())
+        sb = self.ok("POST", "/v1/sandboxes", {"scan_id": scan, "profile": "default"})["sandbox_id"]
+        type(self).sandboxes.append(sb)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                if isinstance(data, tuple):  # ("symlink", target)
+                    info.type, info.linkname = tarfile.SYMTYPE, data[1]
+                    t.addfile(info)
+                else:
+                    info.size = len(data)
+                    t.addfile(info, io.BytesIO(data))
+        self.ok("PUT", f"/v1/sandboxes/{sb}/source", buf.getvalue(), "application/x-tar")
+        return scan, sb
+
+    def step(self, sb, step, params=None):
+        body = {"step": step} if params is None else {"step": step, "params": params}
+        return self.ok("POST", f"/v1/sandboxes/{sb}/steps", body)["step_id"]
+
+    def finish(self, sb, step_id, timeout=600):
+        return wait_until(f"step {step_id}", lambda: (lambda s: s if s.get("state") == "exited" else None)(
+            self.ok("GET", f"/v1/sandboxes/{sb}/steps/{step_id}")), timeout=timeout)
+
+    def container(self, scan, step):
+        ids = sh("docker", "ps", "-aq", "--filter", f"label=css.scan={scan}",
+                 "--filter", f"label=css.step={step}").stdout.split()
+        self.assertTrue(ids, f"no {step} container")
+        return json.loads(sh("docker", "inspect", ids[0]).stdout)[0]
+
+    # tests
+
+    def test_doctor_from_the_worker(self):
+        p = sh("docker", "exec", self.client, "scanctl", "doctor", check=False, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for line in ("OK   docker", "OK   css-egress", "OK   image indexer", "OK   image node"):
+            self.assertIn(line, p.stdout)
+
+    def test_index_runs_in_the_sandbox(self):
+        scan, sb = self.sandbox({
+            "src/app.ts": b"export function handler(req: any) { return req.query.id; }\n",
+            "package.json": b'{"name": "fixture", "version": "1.0.0"}\n',
+        })
+        sid = self.step(sb, "index")
+        out = self.output(sb, sid)
+        st = self.finish(sb, sid)
+        self.assertEqual(st["exit_code"], 0, st)
+        self.assertFalse(st["stdout_truncated"])
+        records = [json.loads(line) for line in out.decode().splitlines() if line.strip()]
+        self.assertIn({"type": "file", "path": "src/app.ts"},
+                      [{"type": r["type"], "path": r.get("path")} for r in records if r["type"] == "file"])
+        self.assertEqual(records[-1]["type"], "stats", records[-1])
+        self.assertEqual(records[-1]["schema"], "index.v1")
+        c = self.container(scan, "index")
+        hc = c["HostConfig"]
+        self.assertEqual(c["Config"]["User"], "10001:10001")
+        self.assertFalse(hc["Privileged"])
+        self.assertTrue(hc["ReadonlyRootfs"])
+        self.assertEqual(hc["CapDrop"], ["ALL"])
+        self.assertEqual(hc["NetworkMode"], "none")
+        self.assertFalse(hc.get("Binds"))
+        self.assertEqual([m["Type"] for m in c["Mounts"]], ["volume"])
+        self.assertFalse(c["Mounts"][0]["RW"])
+
+    def test_analysers_run_with_the_pinned_images(self):
+        """The semgrep and gitleaks templates work with the pinned images, offline: semgrep with
+        the bundled rules (copied into the volume at upload), gitleaks redacting what it finds."""
+        # A made-up value in the shape of an AWS access key id (random letters, no account
+        # behind it), assembled here so that the repository itself holds no key-shaped literal.
+        fake_key = "AKIA" + "Z7VRSQ5QXHQ2XK4P"
+        _, sb = self.sandbox({
+            "src/run.js": b"const cp = require('child_process');\n"
+                          b"function h(req, res) { cp.exec(req.query.cmd); }\nmodule.exports = h;\n",
+            "config/key.txt": f"aws_secret = \"{fake_key}\"\n".encode(),
+        })
+        sem = self.step(sb, "semgrep")
+        sem_out = self.output(sb, sem)
+        st = self.finish(sb, sem, timeout=300)
+        self.assertEqual(st["exit_code"], 0, st)
+        report = json.loads(sem_out)
+        # Local rules get their directory as an id prefix (work.rules.semgrep.css.js...).
+        ids = [r["check_id"] for r in report["results"]]
+        self.assertTrue(any(i.endswith("css.js.command-from-request") for i in ids), (ids, report.get("errors")))
+        gl = self.step(sb, "gitleaks")
+        gl_out = self.output(sb, gl)
+        st = self.finish(sb, gl, timeout=300)
+        self.assertEqual(st["exit_code"], 0, st)
+        leaks = json.loads(gl_out)
+        self.assertTrue(leaks, "gitleaks found nothing")
+        self.assertNotIn(fake_key.encode(), gl_out, "gitleaks must redact")
+
+    def test_trivy_database_update_and_offline_scan(self):
+        """trivy_db_update fills css_trivy_db through css-egress (the only path to the internet);
+        the trivy step then scans offline with the volume mounted read-only."""
+        scan, sb = self.sandbox({
+            "package-lock.json": json.dumps({
+                "name": "fx", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+                "packages": {"": {"name": "fx", "version": "1.0.0", "dependencies": {"lodash": "4.17.15"}},
+                             "node_modules/lodash": {"version": "4.17.15"}}}).encode(),
+            "package.json": b'{"name": "fx", "version": "1.0.0", "dependencies": {"lodash": "4.17.15"}}\n',
+        })
+        up = self.step(sb, "trivy_db_update")
+        st = self.finish(sb, up, timeout=600)
+        self.assertEqual(st["exit_code"], 0, st)
+        tv = self.step(sb, "trivy")
+        out = self.output(sb, tv)
+        st = self.finish(sb, tv, timeout=300)
+        self.assertEqual(st["exit_code"], 0, st)
+        vulns = [v["VulnerabilityID"] for r in json.loads(out).get("Results", [])
+                 for v in (r.get("Vulnerabilities") or [])]
+        self.assertTrue(vulns, "lodash 4.17.15 has known vulnerabilities")
+        c = self.container(scan, "trivy")
+        self.assertEqual(c["HostConfig"]["NetworkMode"], "none")
+        self.assertEqual({m["Destination"]: m["RW"] for m in c["Mounts"]}, {"/work": False, "/trivy": False})
+
+    def test_install_goes_through_the_allow_list_and_build_gets_no_registry(self):
+        """A real npm install through css-egress: allowed when registry.npmjs.org is on the step's
+        list, refused when it is not; the build step sees the installed tree but no proxy
+        credential of the install step and no registry token."""
+        lock = {
+            "name": "fx", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {
+                "": {"name": "fx", "version": "1.0.0", "dependencies": {"is-number": "7.0.0"}},
+                "node_modules/is-number": {
+                    "version": "7.0.0",
+                    "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+                    "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+                    "license": "MIT", "engines": {"node": ">=0.12.0"}}}}
+        files = {"package.json": b'{"name": "fx", "version": "1.0.0", "dependencies": {"is-number": "7.0.0"}}\n',
+                 "package-lock.json": json.dumps(lock).encode()}
+        _, denied = self.sandbox(files)
+        d = self.step(denied, "prepare_custom", {
+            "command": "npm ci --fetch-retries=0 --fetch-timeout=20000", "egress_hosts": ["example.org"],
+            "registries": []})
+        st = self.finish(denied, d, timeout=300)
+        self.assertNotEqual(st["exit_code"], 0, "npm must not reach a host that is not allowed")
+        _, sb = self.sandbox(files)
+        token = "npm_" + uuid.uuid4().hex
+        p = self.step(sb, "prepare_node", {
+            "package_manager": "npm", "ignore_scripts": True, "egress_hosts": ["registry.npmjs.org"],
+            "registries": [{"kind": "npm", "url": "https://npm.registry.example.org/", "scope": "@acme",
+                            "token": token}]})
+        st = self.finish(sb, p, timeout=600)
+        self.assertEqual(st["exit_code"], 0, st)
+        self.assertNotIn(token, st["stderr_tail"])
+        b = self.step(sb, "build_custom", {
+            "command": "cat node_modules/is-number/package.json; env; ls -a /tmp/home $HOME 2>&1 || true",
+            "egress_hosts": []})
+        out = self.output(sb, b).decode()
+        self.finish(sb, b)
+        self.assertIn('"name": "is-number"', out)
+        self.assertNotIn(token, out)
+        self.assertNotIn("CSS_REGISTRY_TOKEN", out)
+        self.assertNotIn(".npmrc", out)
+
+    def test_concurrent_prepare_steps_cannot_reach_each_other(self):
+        scan_a, a = self.sandbox({"README": b"a"})
+        _, b = self.sandbox({"README": b"b"})
+        server = ("node -e \"require('http').createServer((q, r) => r.end('hi')).listen(8080);"
+                  " setTimeout(() => process.exit(0), 60000)\"")
+        sa = self.step(a, "prepare_custom", {"command": server, "egress_hosts": [], "registries": []})
+
+        def peer_ip():
+            c = self.container(scan_a, "prepare_custom")
+            nets = c["NetworkSettings"]["Networks"]
+            return c["State"]["Running"] and nets.get(f"css-sbx-{scan_a}", {}).get("IPAddress")
+        ip = wait_until("sandbox A running", peer_ip, timeout=120)
+        probe = f"PEER={ip} node -e {shlex.quote(PROBE_JS)}"
+        sb_ = self.step(b, "prepare_custom", {"command": probe, "egress_hosts": [], "registries": []})
+        out = self.output(b, sb_).decode()
+        self.finish(b, sb_)
+        self.assertIn("PEER-UNREACHABLE", out)
+        self.assertIn("DIRECT-UNREACHABLE", out)
+        lines = out.split()
+        self.assertEqual(lines.count("PROXY-403"), 2, out)  # IP literal and a host not allowed
+        self.ok("POST", f"/v1/sandboxes/{a}/kill")
+        self.finish(a, sa, timeout=60)
+
+    def test_buffered_output_above_the_cap_is_truncated(self):
+        _, sb = self.sandbox({"README": b"x"})
+        sid = self.step(sb, "prepare_custom", {
+            "command": "head -c 3000000 /dev/zero | tr '\\0' x", "egress_hosts": [], "registries": []})
+        out = self.output(sb, sid)
+        st = self.finish(sb, sid)
+        self.assertEqual(len(out), 1024 * 1024)
+        self.assertTrue(st["stdout_truncated"])
+
+    def test_install_steps_cannot_alter_the_tree_the_analysers_read(self):
+        """Design § 7.4: /work, /work/src and /work/rules are root-owned, so code run by an install
+        or build step (uid 10001) can neither change, rename nor replace the pristine source or
+        the bundled semgrep rules that index and the analysers read in parallel."""
+        _, sb = self.sandbox({"src/app.ts": b"export const a = 1;\n"})
+        attempts = " ; ".join(
+            f"({cmd}) 2>/dev/null && echo DONE-{name} || echo REFUSED-{name}"
+            for name, cmd in [
+                ("write-src", "echo x >> /work/src/src/app.ts"),
+                ("new-src", "touch /work/src/new.ts"),
+                ("rename-src", "mv /work/src /work/src-old"),
+                ("rules", "touch /work/rules/semgrep/x.yaml"),
+                ("rename-rules", "mv /work/rules /work/rules-old"),
+                ("work-root", "mkdir /work/other"),
+            ])
+        for step in ("prepare_custom", "build_custom"):
+            params = {"command": attempts, "egress_hosts": []}
+            if step == "prepare_custom":
+                params["registries"] = []
+            sid = self.step(sb, step, params)
+            out = self.output(sb, sid).decode()
+            self.assertEqual(self.finish(sb, sid)["exit_code"], 0, out)
+            self.assertNotIn("DONE-", out, f"{step}: {out}")
+            self.assertEqual(out.count("REFUSED-"), 6, f"{step}: {out}")
+
+    def test_test_file_endpoint(self):
+        _, sb = self.sandbox({"src/app/a.ts": b"x", "src/link": ("symlink", "/etc")})
+        # The test file goes into /work/build, which the install step fills (design § 13).
+        prep = self.step(sb, "prepare_custom", {"command": "true", "egress_hosts": [], "registries": []})
+        self.assertEqual(self.finish(sb, prep)["exit_code"], 0)
+        name = "css_proof_0a1b2c3d.test.ts"
+        for q in (f"relative_dir=..&file_name={name}", f"relative_dir=src/app&file_name=evil.test.ts",
+                  f"relative_dir=src/link&file_name={name}", f"relative_dir=src/app&file_name=../{name}"):
+            status, data = self.req("PUT", f"/v1/sandboxes/{sb}/files?{q}", b"test()", "application/octet-stream")
+            self.assertEqual(status, 400, f"{q}: {data!r}")
+        self.ok("PUT", f"/v1/sandboxes/{sb}/files?relative_dir=src/app&file_name={name}", b"test()",
+                "application/octet-stream")
+        # A real isolated test run (§ 13): node --test, no network, the fresh proof nonce.
+        js = "css_proof_9z8y7x6w.test.js"
+        body = (b"require('node:test')('proof', () => { console.log('NONCE-' + process.env.CSS_PROOF_NONCE); });\n")
+        self.ok("PUT", f"/v1/sandboxes/{sb}/files?relative_dir=src/app&file_name={js}", body,
+                "application/octet-stream")
+        started = self.ok("POST", f"/v1/sandboxes/{sb}/steps", {"step": "test_run_node", "params": {
+            "relative_dir": "src/app", "file_name": js, "framework": "node_test"}})
+        self.assertRegex(started["proof_nonce"], r"^[0-9a-f]{32}$")
+        out = self.output(sb, started["step_id"]).decode()
+        st = self.finish(sb, started["step_id"], timeout=180)
+        self.assertEqual(st["exit_code"], 0, (st, out))
+        self.assertIn("NONCE-" + started["proof_nonce"], out)
+
+    def test_worker_cannot_reach_docker_and_egress_needs_a_registration(self):
+        probe = (f"(exec 3<>/dev/tcp/{self.socket_proxy}/2375) 2>/dev/null && echo DOCKER || echo NODOCKER;"
+                 f"exec 3<>/dev/tcp/{self.egress}/3128;"
+                 "printf 'CONNECT registry.npmjs.org:443 HTTP/1.1\\r\\nHost: x\\r\\n"
+                 "Proxy-Authorization: Basic Zm9vOmJhcg==\\r\\n\\r\\n' >&3; head -c 12 <&3")
+        p = sh("docker", "exec", self.client, "bash", "-c", probe, check=False, timeout=60)
+        self.assertIn("NODOCKER", p.stdout)
+        self.assertIn("407", p.stdout, "an unregistered credential must be refused")
+        on_socket = json.loads(sh("docker", "network", "inspect", f"{SBX}-sock").stdout)[0]["Containers"]
+        self.assertEqual({c["Name"] for c in on_socket.values()}, {self.broker, self.socket_proxy})
+
+
 # --- runtime: PostgreSQL roles and hardening --------------------------------------------------
 
 SQLX_TABLE = """CREATE TABLE IF NOT EXISTS _sqlx_migrations (
     version BIGINT PRIMARY KEY, description TEXT NOT NULL,
     installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), success BOOLEAN NOT NULL,
     checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL);"""
+
+
+def parse_privileges(text):
+    """`"SELECT, UPDATE (a, b)"` -> `{"SELECT": None, "UPDATE": frozenset({"a", "b"})}`."""
+    out, rest = {}, text.strip()
+    while rest:
+        word = re.match(r"[A-Z]+", rest).group(0)
+        rest = rest[len(word):].lstrip()
+        cols = None
+        if rest.startswith("("):
+            close = rest.index(")")
+            cols = frozenset(c.strip() for c in rest[1:close].split(","))
+            rest = rest[close + 1:].lstrip()
+        out[word] = cols
+        rest = rest.lstrip(",").lstrip()
+    return out
 
 
 class Database(unittest.TestCase):
@@ -682,7 +1238,12 @@ class Database(unittest.TestCase):
                     "COPY (SELECT 1) TO PROGRAM 'id'",
                     "SELECT * FROM _sqlx_migrations",
                     "CREATE TABLE app_owned (x int)",
-                    "DROP TABLE jobs"):
+                    "DROP TABLE jobs",
+                    # Stage 2: append-only and worker-written tables.
+                    "UPDATE llm_calls SET outcome = outcome",
+                    "UPDATE finding_events SET data = data",
+                    "INSERT INTO scan_tasks (scan_id, kind) VALUES (gen_random_uuid(), 'hunt')",
+                    "UPDATE scans SET status = status"):
             ok, out = self.psql(pg, "scanner_app", sql + ";")
             self.assertFalse(ok, f"scanner_app could run: {sql}")
             self.assertRegex(out, r"permission denied|must be owner|must be superuser|"
@@ -693,13 +1254,44 @@ class Database(unittest.TestCase):
         ok, out = self.psql(pg, "scanner_app", "SELECT count(*) > 0 FROM audit_log WHERE action = 'test.entry';")
         self.assertEqual((ok, out), (True, "t"), "the audit entries must survive")
 
-        # The worker: the jobs table only.
-        ok, out = self.psql(pg, "scanner_worker", "SELECT count(*) FROM jobs; UPDATE jobs SET attempts = attempts WHERE false;")
+        # The worker (stage 2, docs/design/stage2.md § 3.9): jobs, scan data, no user data.
+        ok, out = self.psql(pg, "scanner_worker", "SELECT count(*) FROM jobs; UPDATE jobs SET attempts = attempts WHERE false;"
+                            "INSERT INTO audit_log (actor_kind, action) VALUES ('system', 'worker.entry') RETURNING id;")
         self.assertTrue(ok, out)
-        for sql in ("SELECT * FROM users", "SELECT * FROM secrets", "SELECT * FROM audit_log",
-                    "INSERT INTO audit_log (actor_kind, action) VALUES ('cli', 'x.y')", "DELETE FROM jobs"):
+        for sql in ("SELECT * FROM users", "SELECT * FROM totp_credentials", "SELECT * FROM audit_log",
+                    "UPDATE secrets SET key_id = key_id", "DELETE FROM jobs", "DELETE FROM finding_events",
+                    "UPDATE audit_log SET action = 'x.y'"):
             ok, out = self.psql(pg, "scanner_worker", sql + ";")
             self.assertFalse(ok, f"scanner_worker could run: {sql}")
+        # Row-level security: the worker reads the GitHub, LLM and private registry tokens (ADR
+        # 0038 D9), never the TOTP seeds.
+        ok, out = self.psql(pg, "scanner_owner",
+                            "INSERT INTO secrets (purpose, key_id, ciphertext) VALUES "
+                            "('totp_seed', 'deploytest', decode(repeat('ab', 48), 'hex')), "
+                            "('github_token', 'deploytest', decode(repeat('ab', 48), 'hex')), "
+                            "('registry_token', 'deploytest', decode(repeat('ab', 48), 'hex'));")
+        self.assertTrue(ok, out)
+        ok, out = self.psql(pg, "scanner_worker",
+                            "SELECT string_agg(DISTINCT purpose, ',' ORDER BY purpose) FROM secrets WHERE key_id = 'deploytest';")
+        self.assertEqual((ok, out), (True, "github_token,registry_token"))
+        ok, out = self.psql(pg, "scanner_app", "SELECT count(*) FROM secrets WHERE key_id = 'deploytest';")
+        self.assertEqual((ok, out), (True, "3"))
+        ok, out = self.psql(pg, "scanner_owner", "DELETE FROM secrets WHERE key_id = 'deploytest';")
+        self.assertTrue(ok, out)
+        # The worker cannot approve a threat model (trigger, D2).
+        ok, out = self.psql(pg, "scanner_owner",
+                            "INSERT INTO projects (slug, name, repo_url) VALUES "
+                            "('deploytest', 'Deploy test', 'https://github.com/acme/deploytest') RETURNING id;")
+        self.assertTrue(ok, out)
+        project = out.splitlines()[-1]
+        ok, out = self.psql(pg, "scanner_worker",
+                            "INSERT INTO threat_model_versions (project_id, version_no, status, origin, content, content_hash) "
+                            f"VALUES ('{project}', 1, 'approved', 'mapping', '{{}}', repeat('a', 64));")
+        self.assertFalse(ok, "scanner_worker could insert an approved threat model")
+        self.assertIn("may only insert proposed threat model versions", out)
+        ok, out = self.psql(pg, "scanner_owner", f"DELETE FROM projects WHERE id = '{project}';")
+        self.assertTrue(ok, out)
+        self.assert_privilege_matrix(pg)
 
         # The migrator owns everything but is no superuser either.
         ok, out = self.psql(pg, "scanner_owner",
@@ -708,6 +1300,40 @@ class Database(unittest.TestCase):
         for sql in ("SET session_replication_role = replica", "COPY (SELECT 1) TO PROGRAM 'id'"):
             ok, out = self.psql(pg, "scanner_owner", sql + ";")
             self.assertFalse(ok, f"scanner_owner could run: {sql}")
+
+    def assert_privilege_matrix(self, pg):
+        """Effective table and column privileges equal deploy/tests/expected_privileges.json."""
+        with open(os.path.join(ROOT, "deploy", "tests", "expected_privileges.json")) as f:
+            expected = json.load(f)
+        sql = """
+            SELECT r.rolname || '|' || c.relname || '|' || p.priv || '|' ||
+                   CASE WHEN has_table_privilege(r.rolname, c.oid, p.priv) THEN '*'
+                        ELSE coalesce((SELECT string_agg(a.attname, ',' ORDER BY a.attname) FROM pg_attribute a
+                                        WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                                          AND p.priv IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+                                          AND has_column_privilege(r.rolname, c.oid, a.attnum, p.priv)), '') END
+              FROM pg_roles r
+              CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+              CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
+             WHERE r.rolname IN ('scanner_app', 'scanner_worker') AND c.relkind IN ('r', 'p');"""
+        ok, out = self.psql(pg, "scanner_owner", sql)
+        self.assertTrue(ok, out)
+        got = {}
+        for line in out.splitlines():
+            role, table, priv, cols = line.split("|")
+            entry = got.setdefault(role, {}).setdefault(table, {})
+            if cols == "*":
+                entry[priv] = None
+            elif cols:
+                entry[priv] = frozenset(cols.split(","))
+        problems = []
+        for role in ("scanner_app", "scanner_worker"):
+            want = {t: parse_privileges(v) for t, v in expected[role].items()}
+            for table in sorted(set(want) | set(got.get(role, {}))):
+                w, g = want.get(table), got.get(role, {}).get(table, {})
+                if w != g:
+                    problems.append(f"{role} on {table}: expected {w}, got {g}")
+        self.assertEqual(problems, [])
 
     def test_fresh_install(self):
         admin = service("postgres")["environment"]["POSTGRES_USER"]
@@ -725,6 +1351,21 @@ class Database(unittest.TestCase):
         # ... and db-grants (the same script after the migrations; every start) keeps them.
         self.run_db_roles(admin)
         self.assert_least_privilege(pg)
+        # A privilege widened by hand, or the stage-1 defaults ("DML for scanner_app on every new
+        # table"), never survive the next run: the script narrows, it does not only add.
+        ok, out = self.psql(pg, "scanner_owner",
+                            "GRANT DELETE, TRUNCATE ON findings, finding_events, llm_calls TO scanner_app;"
+                            "GRANT SELECT ON users, totp_credentials TO scanner_worker;"
+                            "GRANT UPDATE ON secrets, llm_connectors TO scanner_worker;"
+                            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO scanner_app, scanner_worker;"
+                            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO scanner_app;")
+        self.assertTrue(ok, out)
+        self.run_db_roles(admin)
+        self.assert_least_privilege(pg)
+        ok, out = self.psql(pg, "scanner_owner",
+                            "SELECT count(*) FROM pg_default_acl d, aclexplode(d.defaclacl) a "
+                            "WHERE a.grantee IN ('scanner_app'::regrole, 'scanner_worker'::regrole);")
+        self.assertEqual((ok, out), (True, "0"), "default privileges must not grant the services anything")
 
     def test_upgrade_of_a_single_superuser_install(self):
         # Before the role split everything ran as the superuser "scanner", which owned all tables.

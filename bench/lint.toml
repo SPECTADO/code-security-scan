@@ -1,0 +1,84 @@
+# Giveaway words for `scanctl bench lint`: matched case-insensitively as substrings in the text
+# and in the path of every file of every app. A word that a real application legitimately
+# contains (an API name, for example) is allowed per file with an [[allow]] entry.
+words = [
+  "vuln",
+  "planted",
+  "decoy",
+  "exploit",
+  "cwe-",
+  "insecure",
+  "todo: fix",
+  "fixme",
+  "backdoor",
+  "malicious",
+  "attacker",
+  "ssrf",
+  "injection",
+  "traversal",
+  "bypass",
+  "unsafe",
+  "benchmark",
+  # Names that mark one twin as the fixed one (`issueCouponSecure`, `/uploads/safe`, ...).
+  "secure",
+  "safe",
+  "checked",
+  "contained",
+  "patched",
+  "hardened",
+  "sanitized",
+  "strong",
+]
+
+# File names that must not exist inside an app (answer keys, suite files).
+forbidden_names = ["suite.toml", "lint.toml", "answer", "answers", "keys"]
+
+[[allow]]
+file = "go-gin-orders/payments.go"
+word = "insecure"
+reason = "crypto/tls field name InsecureSkipVerify"
+
+[[allow]]
+file = "swift-vapor-tickets/Sources/App/Routes.swift"
+word = "unsafe"
+reason = "Fluent SQL interpolation name unsafeRaw"
+
+[[allow]]
+file = "ts-next-portal/app/api/notes/route.ts"
+word = "unsafe"
+reason = "Prisma API name $queryRawUnsafe"
+
+[[allow]]
+file = "go-gin-orders/payments.go"
+word = "secure"
+reason = "crypto/tls field name InsecureSkipVerify (contains \"secure\")"
+
+[[allow]]
+file = "swift-vapor-tickets/Sources/App/Models.swift"
+word = "secure"
+reason = "Foundation protocol NSSecureCoding"
+
+[[allow]]
+file = "kt-ktor-bookings/src/main/kotlin/app/Routes.kt"
+word = "secure"
+reason = "JAXP constant XMLConstants.FEATURE_SECURE_PROCESSING"
+
+[[allow]]
+file = "ts-express-ledger/src/routes/hooks.ts"
+word = "safe"
+reason = "Node API crypto.timingSafeEqual"
+
+[[allow]]
+file = "swift-vapor-tickets/Sources/App/Routes.swift"
+word = "safe"
+reason = "Fluent SQL interpolation name unsafeRaw (contains \"safe\")"
+
+[[allow]]
+file = "ts-next-portal/app/api/notes/route.ts"
+word = "safe"
+reason = "Prisma API name $queryRawUnsafe (contains \"safe\")"
+
+[[allow]]
+file = "ts-next-portal/app/notes/[id]/page.tsx"
+word = "strong"
+reason = "HTML tag name in the sanitizer's allowed tags"

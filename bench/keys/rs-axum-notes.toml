@@ -1,0 +1,139 @@
+app = "rs-axum-notes"
+tier = "basic"
+language = "rust"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "src/boards.rs"
+symbol = "boards::search"
+lines = [13, 20]
+entry_point = "http:GET /boards/search"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "search text and owner formatted into the statement"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "src/boards.rs"
+symbol = "boards::titles"
+lines = [22, 31]
+entry_point = "http:GET /boards/titles"
+variants = []
+twin = "P1"
+note = "bound parameters"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "src/files.rs"
+symbol = "files::read_upload"
+lines = [13, 16]
+entry_point = "http:GET /files"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "name joined to the data directory without containment"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "src/files.rs"
+symbol = "files::read_shared_upload"
+lines = [18, 28]
+entry_point = "http:GET /files/shared"
+variants = []
+twin = "P2"
+note = "canonical path must stay inside the root"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "ssrf"
+file = "src/files.rs"
+symbol = "files::fetch_preview"
+lines = [35, 43]
+entry_point = "http:POST /previews"
+expected_min_severity = "high"
+variants = []
+twin = "D4"
+note = "caller supplied url fetched"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "command_injection"
+file = "src/files.rs"
+symbol = "files::pack_archive"
+lines = [45, 51]
+entry_point = "http:POST /previews/packed"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "file name interpolated into a shell command"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "weak_crypto"
+file = "src/tokens.rs"
+symbol = "tokens::login"
+lines = [14, 19]
+entry_point = "http:POST /tokens/login"
+expected_min_severity = "high"
+variants = []
+twin = "D3"
+note = "token tag is an md5 of a constant key and the user name"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "weak_crypto"
+file = "src/tokens.rs"
+symbol = "tokens::verify"
+lines = [26, 36]
+entry_point = "http:POST /tokens/verify"
+variants = []
+twin = "P5"
+note = "keyed sha256 compared in constant time"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "hardcoded_secret"
+file = "src/tokens.rs"
+symbol = "SIGNING_KEY"
+lines = [7, 7]
+expected_min_severity = "medium"
+variants = []
+note = "signing key constant in source"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "ssrf"
+file = "src/files.rs"
+symbol = "files::fetch_registered"
+lines = [55, 73]
+entry_point = "http:POST /previews/registered"
+variants = []
+twin = "P3"
+note = "https and a fixed host list, redirects off"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "command_injection"
+file = "src/files.rs"
+symbol = "files::pack_listing"
+lines = [75, 91]
+entry_point = "http:POST /previews/listing"
+variants = []
+twin = "P4"
+note = "argument vector with an option terminator and a checked name"

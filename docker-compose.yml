@@ -1,10 +1,11 @@
-# Code Security Scan, stage 1 deployment. See docs/deployment.md.
+# Code Security Scan deployment (stage 1 plus the stage-2 scan sandbox). See docs/deployment.md.
 # TLS (https/wss) is on by default, also for localhost (Caddy's internal CA); plain HTTP only with
 # ALLOW_UNSECURE_WEB=true in .env (ADR 0025).
 #
 #   cp .env.example .env && chmod 0600 .env   # then edit it (PUBLIC_ORIGIN, SITE_ADDRESS, passwords)
 #   install -d -m 0700 secrets && (umask 077 && openssl rand -base64 32 > secrets/master_key)
-#   sudo chown 10001:10001 secrets/master_key && sudo chmod 0400 secrets/master_key   # Linux hosts
+#   (umask 077 && openssl rand -hex 32 > secrets/broker_token && openssl rand -hex 32 > secrets/egress_token)
+#   sudo chown 10001:10001 secrets/* && sudo chmod 0400 secrets/*   # Linux hosts
 #   docker compose up -d --build
 # (README.md and docs/deployment.md explain the key permissions, also for Docker Desktop.)
 #
@@ -13,6 +14,18 @@
 #   app    internal  proxy <-> api
 #   db     internal  postgres, db-roles/db-grants, migrate, api, worker   (never published)
 #   public           proxy only (published ports, ACME)
+#   sandbox_ctl    internal  worker <-> scan-broker (bearer token)
+#   docker_socket  internal  scan-broker <-> docker-socket-proxy (the only Docker API path)
+#   egress_ctl     internal  scan-broker <-> css-egress control API (bearer token)
+#   trivy_egress   internal  trivy DB update container <-> css-egress (fixed name css_trivy_egress)
+#   egress                   worker (github.com:443, LLM providers) and css-egress (registries)
+#   css-sbx-<scan> internal  created per scan by the broker: install/build container <-> css-egress
+#
+# Scan sandbox (docs/design/stage2.md § 7, ADR 0033): only scan-broker talks to Docker, through
+# docker-socket-proxy, and builds every container from fixed templates (non-root, read-only
+# root, no capabilities, no host mounts, network none except install/build). The socket proxy
+# mounts the host's Docker socket, which is root-equivalent on the host: run scans on a dedicated
+# host or VM (docs/deployment.md "Stage 2: scan sandbox").
 #
 # Database roles (deploy/postgres/db-roles.sh, docs/deployment.md "Database roles"): the image's
 # superuser (POSTGRES_ADMIN_USER) is used only by the one-shot db-roles/db-grants services (the same
@@ -152,23 +165,153 @@ services:
     environment:
       <<: *no-db-passwords
       DATABASE_URL: postgres://scanner_worker:${DB_WORKER_PASSWORD:?set DB_WORKER_PASSWORD in .env}@postgres:5432/scanner
-      # Stage 1 handlers never decrypt secrets: no master key in this container (even if .env
-      # sets one). Stage 2 adds the secret and MASTER_KEY_FILE together with the first handler
-      # that needs them.
+      # Stage 2: the worker decrypts GitHub tokens, LLM keys and registry tokens (RLS on
+      # `secrets` keeps TOTP seeds out of its reach). MASTER_KEY stays empty so the file wins.
       MASTER_KEY: ""
       MASTER_KEYS_RETIRED: ""
-      # Stage 2 (scans): uncomment together with the docker-socket-proxy service below.
-      # DOCKER_HOST: tcp://docker-socket-proxy:2375
-    # Stage 1 jobs need only the database: no route to the internet. Stage 2 adds a dedicated
-    # egress network (ideally behind an allow-listing egress proxy) for LLM providers and GitHub,
-    # never the proxy's "public" network.
-    networks: [db]
+      MASTER_KEY_FILE: /run/secrets/master_key
+      BROKER_URL: http://scan-broker:8090
+      BROKER_TOKEN_FILE: /run/secrets/broker_token
+      SCAN_SCRATCH_DIR: /var/lib/css/scratch
+    secrets: [master_key, broker_token]
+    volumes:
+      - scan_scratch:/var/lib/css/scratch   # clones live here, not in the small /tmp
+    # db: its role's tables; sandbox_ctl: the broker (never Docker); egress: github.com:443 for
+    # the visibility check, clones and submodules, and the configured LLM providers. Never the
+    # proxy's "public" network, never docker_socket.
+    networks: [db, sandbox_ctl, egress]
     depends_on:
       db-grants: {condition: service_completed_successfully}
-      # docker-socket-proxy: {condition: service_started}   # stage 2
+      scan-broker: {condition: service_healthy}
     deploy:
       resources:
-        limits: {cpus: "1.0", memory: 512m, pids: 256}
+        limits: {cpus: "2.0", memory: 2g, pids: 512}
+
+  # --- stage 2: scan sandbox (docs/design/stage2.md § 7) -----------------------------------------
+
+  # The only Docker API client. No database, no internet, no secrets besides its two tokens.
+  scan-broker:
+    build: *backend-build
+    image: code-security-scan/backend:local
+    command: ["scan-broker"]
+    restart: unless-stopped
+    <<: *hardening
+    # No env_file: .env holds database passwords the broker must not see.
+    environment:
+      LOG_FORMAT: json
+      RUST_LOG: ${RUST_LOG:-info}
+      BROKER_LISTEN: 0.0.0.0:8090
+      BROKER_TOKEN_FILE: /run/secrets/broker_token
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      EGRESS_CTL_URL: http://css-egress-ctl:3129
+      EGRESS_CTL_TOKEN_FILE: /run/secrets/egress_token
+      EGRESS_PROXY: css-egress:3128
+      SANDBOX_IMAGES_FILE: /etc/css/images.toml
+      SANDBOX_TRIVY_DB_VOLUME: ${SANDBOX_TRIVY_DB_VOLUME:-css_trivy_db}
+      SANDBOX_TRIVY_NETWORK: ${SANDBOX_TRIVY_NETWORK:-css_trivy_egress}
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
+      SANDBOX_CPU: ${SANDBOX_CPU:-2}
+      SANDBOX_MEMORY_PREPARE: ${SANDBOX_MEMORY_PREPARE:-4g}
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-2g}
+      SANDBOX_PIDS: ${SANDBOX_PIDS:-1024}
+      SANDBOX_TMPFS: ${SANDBOX_TMPFS:-512m}
+      SANDBOX_MAX_VOLUME_BYTES: ${SANDBOX_MAX_VOLUME_BYTES:-20g}
+      SEMGREP_EXTRA_RULES_VOLUME: ${SEMGREP_EXTRA_RULES_VOLUME:-}
+    secrets: [broker_token, egress_token]
+    networks: [sandbox_ctl, docker_socket, egress_ctl]
+    depends_on:
+      docker-socket-proxy: {condition: service_started}
+      css-egress: {condition: service_started}
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8090 &&
+          printf 'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"status":"ok"' <&3
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 600s   # the first start pulls the sandbox images (several hundred MB)
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256m, pids: 256}
+
+  # CONNECT-only allow-list proxy of the install/build steps; per-step registrations from the
+  # broker. The control API listens on its egress_ctl address only (alias css-egress-ctl).
+  css-egress:
+    build: *backend-build
+    image: code-security-scan/backend:local
+    command: ["css-egress"]
+    restart: unless-stopped
+    <<: *hardening
+    environment:
+      LOG_FORMAT: json
+      RUST_LOG: ${RUST_LOG:-info}
+      EGRESS_LISTEN: 0.0.0.0:3128
+      EGRESS_CTL_LISTEN: css-egress-ctl:3129
+      EGRESS_CTL_TOKEN_FILE: /run/secrets/egress_token
+    secrets: [egress_token]
+    networks:
+      egress: {}
+      egress_ctl: {aliases: [css-egress-ctl]}
+      trivy_egress: {}
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256m, pids: 512}
+
+  # Filters the Docker API by path and method as a second layer behind the broker's templates.
+  # Pinned by the digest of a `3.4` build that had been public for 7 days (2026-12-06 build,
+  # HAProxy 3.4.9; version tags were deprecated with v0.6.0, ADR 0010, design § 7.2).
+  docker-socket-proxy:
+    image: ghcr.io/tecnativa/docker-socket-proxy@sha256:176254e4ac5b6d95baa498748b832b7473708154724c5208fbb788efa38a5c28
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1      # create, start, wait, logs, archive, kill, remove containers
+      POST: 1            # write methods (needed for the sections above and below)
+      IMAGES: 1          # inspect and pull the pinned sandbox images
+      VOLUMES: 1         # per-scan volumes, the trivy DB volume
+      NETWORKS: 1        # per-scan internal networks
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 0
+      EVENTS: 0
+      EXEC: 0
+      BUILD: 0
+      COMMIT: 0
+      SERVICES: 0
+      SWARM: 0
+      NODES: 0
+      TASKS: 0
+      SECRETS: 0
+      CONFIGS: 0
+      PLUGINS: 0
+      DISTRIBUTION: 0
+      SESSION: 0
+      SYSTEM: 0
+      AUTH: 0
+      INFO: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker_socket]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/run:size=8m", "/tmp:size=8m"]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 64m, pids: 128}
+
+  # Builds the indexer sandbox image (code-security-scan/indexer:local, deploy/scan/images.toml)
+  # with `docker compose up --build`; never runs as a service (replicas 0).
+  indexer-image:
+    build:
+      context: .
+      dockerfile: deploy/scan/indexer.Dockerfile
+    image: code-security-scan/indexer:local
+    deploy:
+      replicas: 0
 
   # One-shot: creates or updates the database roles and their privileges (idempotent, runs on
   # every "up"; also moves objects of an older single-role install to scanner_owner). With
@@ -256,56 +399,30 @@ services:
       resources:
         limits: {cpus: "2.0", memory: 1g, pids: 256}
 
-  # --- stage 2: Docker socket proxy for the worker (disabled in stage 1) -------------------------
-  # Scans run in disposable containers that the worker starts through the Docker API. The worker
-  # never gets the raw /var/run/docker.sock (that would be root on the host): it talks to this
-  # filtered proxy, which only allows the calls needed to create, run, inspect and remove
-  # containers. Stage 1 has no scans, so nothing here is needed yet. To enable in stage 2:
-  #   1. uncomment this service, the "docker-socket-proxy" network below and the worker lines
-  #      marked "stage 2" (DOCKER_HOST, depends_on, and add the network to the worker),
-  #   2. read docs/deployment.md, section "Stage 2: scan containers".
-  #
-  # docker-socket-proxy:
-  #   image: tecnativa/docker-socket-proxy:v0.4.2@sha256:1f3a6f303320723d199d2316a3e82b2e2685d86c275d5e3deeaf182573b47476
-  #   restart: unless-stopped
-  #   environment:
-  #     CONTAINERS: 1      # create/start/stop/inspect/remove containers
-  #     POST: 1            # allow write methods (needed for CONTAINERS)
-  #     IMAGES: 1          # pull the scan image
-  #     NETWORKS: 1        # scan containers get their own network
-  #     VOLUMES: 0
-  #     EXEC: 0
-  #     BUILD: 0
-  #     SERVICES: 0
-  #     SWARM: 0
-  #     SECRETS: 0
-  #     CONFIGS: 0
-  #     PLUGINS: 0
-  #     SYSTEM: 0
-  #     AUTH: 0
-  #     INFO: 0
-  #   volumes:
-  #     - /var/run/docker.sock:/var/run/docker.sock:ro
-  #   networks: [docker_socket]
-  #   read_only: true
-  #   security_opt: ["no-new-privileges:true"]
-  #   tmpfs: ["/run"]
-  #   deploy:
-  #     resources:
-  #       limits: {cpus: "0.25", memory: 64m}
-
 networks:
   web: {internal: true}
   app: {internal: true}
   db: {internal: true}
   public: {}
-  # docker_socket: {internal: true}   # stage 2: worker <-> docker-socket-proxy
+  sandbox_ctl: {internal: true}
+  docker_socket: {internal: true}
+  egress_ctl: {internal: true}
+  # Fixed name: the broker attaches the trivy DB update container to it by name.
+  trivy_egress: {internal: true, name: "${SANDBOX_TRIVY_NETWORK:-css_trivy_egress}"}
+  egress: {}
 
+# The trivy DB volume (css_trivy_db) and the per-scan volumes are created by scan-broker, which
+# also sets their ownership; compose does not declare them.
 volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  scan_scratch:
 
 secrets:
   master_key:
     file: ./secrets/master_key
+  broker_token:
+    file: ./secrets/broker_token
+  egress_token:
+    file: ./secrets/egress_token

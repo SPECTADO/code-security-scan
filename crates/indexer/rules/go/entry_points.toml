@@ -1,0 +1,81 @@
+# Entry-point rules for Go (docs/design/stage2.md § 8.3). Shapes are matched in `src/lang/go.rs`.
+
+# gin and echo use upper-case verbs, chi and fiber camel case.
+upper_verbs = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "Any", "CONNECT", "TRACE"]
+camel_verbs = ["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "Connect", "Trace", "All"]
+group_methods = ["Group", "Route"]
+
+[[framework]]
+name = "gin"
+packages = ["github.com/gin-gonic/gin"]
+handler = "last"
+rule = "go.gin.route"
+
+[[framework]]
+name = "echo"
+packages = ["github.com/labstack/echo/v4", "github.com/labstack/echo"]
+handler = "second"
+rule = "go.echo.route"
+
+[[framework]]
+name = "fiber"
+packages = ["github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3", "github.com/gofiber/fiber"]
+handler = "last"
+rule = "go.fiber.route"
+
+[[framework]]
+name = "chi"
+packages = ["github.com/go-chi/chi/v5", "github.com/go-chi/chi"]
+handler = "last"
+rule = "go.chi.route"
+
+[[framework]]
+name = "gorilla"
+packages = ["github.com/gorilla/mux"]
+handler = "last"
+rule = "go.gorilla.route"
+
+[misc]
+lambda_packages = ["github.com/aws/aws-lambda-go/lambda"]
+cobra_packages = ["github.com/spf13/cobra"]
+cobra_fields = ["Run", "RunE", "PreRun", "PreRunE", "PersistentPreRun", "PersistentPreRunE"]
+
+[[rule]]
+id = "go.nethttp.handle"
+kind = "http_route"
+[[rule]]
+id = "go.nethttp.handler_type"
+kind = "http_route"
+[[rule]]
+id = "go.gin.route"
+kind = "http_route"
+[[rule]]
+id = "go.echo.route"
+kind = "http_route"
+[[rule]]
+id = "go.fiber.route"
+kind = "http_route"
+[[rule]]
+id = "go.chi.route"
+kind = "http_route"
+[[rule]]
+id = "go.gorilla.route"
+kind = "http_route"
+[[rule]]
+id = "go.grpc.register"
+kind = "rpc"
+[[rule]]
+id = "go.cobra.command"
+kind = "cli"
+[[rule]]
+id = "go.main"
+kind = "main"
+[[rule]]
+id = "go.init"
+kind = "main"
+[[rule]]
+id = "go.lambda.start"
+kind = "serverless"
+[[rule]]
+id = "go.library_mode.exported_api"
+kind = "exported_api"

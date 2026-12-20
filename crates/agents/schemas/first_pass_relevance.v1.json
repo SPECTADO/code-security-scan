@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "classes": {
+            "type": "object",
+            "properties": {
+              "injection": {
+                "type": "boolean"
+              },
+              "authz": {
+                "type": "boolean"
+              },
+              "secrets_crypto": {
+                "type": "boolean"
+              },
+              "dependencies": {
+                "type": "boolean"
+              },
+              "configuration": {
+                "type": "boolean"
+              },
+              "business_logic": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "injection",
+              "authz",
+              "secrets_crypto",
+              "dependencies",
+              "configuration",
+              "business_logic"
+            ],
+            "additionalProperties": false
+          },
+          "attacker_input_reaches": {
+            "type": "boolean"
+          },
+          "suspicion": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "classes",
+          "attacker_input_reaches",
+          "suspicion"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "units"
+  ],
+  "additionalProperties": false
+}

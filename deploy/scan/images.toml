@@ -1,0 +1,42 @@
+# Sandbox image allow-list of scan-broker (docs/design/stage2.md § 7.3, ADR 0033).
+#
+# The broker creates containers from these images only. Every registry image is pinned by the
+# digest of its multi-platform index (amd64 and arm64), and each digest had been public for at
+# least 7 days when it was pinned (ADR 0010); `published` records the push date. Update tag and
+# digest together. The image is baked into the backend image at /etc/css/images.toml
+# (SANDBOX_IMAGES_FILE); `scanctl doctor` shows what the running broker uses.
+#
+# Resolve a digest:  docker buildx imagetools inspect <name>:<tag>   (the "Digest:" line)
+
+# Own image, built with the backend (deploy/scan/indexer.Dockerfile, the `indexer-image` compose
+# service). It has no registry digest: the broker resolves this tag to its image id at start and
+# uses the id for every container until it restarts.
+[images.indexer]
+ref = "code-security-scan/indexer:local"
+local = true
+
+# Node LTS on Debian trixie, slim. Install, build and Node test runs; also the broker's helper
+# steps (volume size, test file placement, trivy DB metadata). 24.24.0 was younger than 7 days
+# on 2026-12-20; this is the last build of 24.23.0.
+[images.node]
+ref = "docker.io/library/node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143"
+published = "2026-12-01"
+
+# Go on Debian trixie (full image: git, gcc and make for cgo builds). 1.26.12 was younger than
+# 7 days on 2026-12-20; this is the last build of 1.26.11.
+[images.go]
+ref = "docker.io/library/golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d"
+published = "2026-12-01"
+
+# Semgrep CE engine (LGPL-2.1), run unmodified; rules come from the scan volume (/work/rules).
+[images.semgrep]
+ref = "docker.io/semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
+published = "2026-12-02"
+
+[images.gitleaks]
+ref = "ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+published = "2026-03-21"
+
+[images.trivy]
+ref = "ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+published = "2026-12-01"

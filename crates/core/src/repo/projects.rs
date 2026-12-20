@@ -4,6 +4,7 @@ use sqlx::{Connection, FromRow, PgConnection, PgPool, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::domain::RepoVisibility;
 use crate::error::{self, AppError, AppResult};
 
 #[derive(Debug, Clone, FromRow)]
@@ -21,6 +22,26 @@ pub struct ProjectRow {
     pub archived_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+    /// `github` or `bench_local` (stage 2, § 20.3).
+    pub source_kind: String,
+    /// `unknown`, `public` or `private_or_missing` (ADR 0039).
+    pub repo_visibility: String,
+    pub repo_visibility_checked_at: Option<OffsetDateTime>,
+}
+
+impl ProjectRow {
+    /// The stored visibility (`unknown` for a value this build does not know).
+    pub fn visibility(&self) -> RepoVisibility {
+        RepoVisibility::parse(&self.repo_visibility).unwrap_or(RepoVisibility::Unknown)
+    }
+
+    /// ADR 0039: a scan can start when a GitHub credential is assigned or the repository was
+    /// verified public; benchmark projects read a local directory and are always ready.
+    pub fn scan_ready(&self) -> bool {
+        self.source_kind == "bench_local"
+            || self.github_credential_id.is_some()
+            || self.visibility() == RepoVisibility::Public
+    }
 }
 
 /// A project joined with display data for list/detail responses.
@@ -68,7 +89,8 @@ pub enum ProjectScope {
 pub async fn find_active(pool: &PgPool, id: Uuid) -> AppResult<Option<ProjectRow>> {
     Ok(sqlx::query_as::<_, ProjectRow>(
         "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
-                github_credential_id, created_by, archived_at, created_at, updated_at
+                github_credential_id, created_by, archived_at, created_at, updated_at,
+                source_kind, repo_visibility, repo_visibility_checked_at
          FROM projects WHERE id = $1 AND archived_at IS NULL",
     )
     .bind(id)
@@ -79,7 +101,8 @@ pub async fn find_active(pool: &PgPool, id: Uuid) -> AppResult<Option<ProjectRow
 /// Column list matching [`ProjectRow`], qualified with the alias `p`.
 const PROJECT_COLUMNS_P: &str = "p.id, p.slug, p.name, p.description, p.repo_url, \
     p.default_branch, p.stage_url, p.output_language, p.github_credential_id, p.created_by, \
-    p.archived_at, p.created_at, p.updated_at";
+    p.archived_at, p.created_at, p.updated_at, p.source_kind, p.repo_visibility, \
+    p.repo_visibility_checked_at";
 
 #[derive(FromRow)]
 struct ProjectViewRow {
@@ -203,7 +226,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewProject) -> AppResult<Proj
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
                    output_language, github_credential_id, created_by, archived_at, created_at,
-                   updated_at",
+                   updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
     )
     .bind(&new.slug)
     .bind(&new.name)
@@ -222,7 +245,8 @@ pub async fn insert(conn: &mut PgConnection, new: &NewProject) -> AppResult<Proj
 async fn lock_active(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ProjectRow>> {
     Ok(sqlx::query_as::<_, ProjectRow>(
         "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
-                github_credential_id, created_by, archived_at, created_at, updated_at
+                github_credential_id, created_by, archived_at, created_at, updated_at,
+                source_kind, repo_visibility, repo_visibility_checked_at
          FROM projects WHERE id = $1 AND archived_at IS NULL FOR UPDATE",
     )
     .bind(id)
@@ -255,6 +279,11 @@ pub async fn update(
     }
     if let Some(v) = &patch.repo_url {
         set.push("repo_url = ").push_bind_unseparated(v.clone());
+        if *v != before.repo_url {
+            // ADR 0039: the old answer was about another repository.
+            set.push("repo_visibility = 'unknown'");
+            set.push("repo_visibility_checked_at = NULL");
+        }
         any = true;
     }
     if let Some(v) = &patch.default_branch {
@@ -279,7 +308,7 @@ pub async fn update(
         qb.push(" WHERE id = ").push_bind(id).push(
             " RETURNING id, slug, name, description, repo_url, default_branch, stage_url, \
              output_language, github_credential_id, created_by, archived_at, created_at, \
-             updated_at",
+             updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
         );
         qb.build_query_as::<ProjectRow>()
             .fetch_one(&mut *tx)
@@ -299,10 +328,61 @@ pub async fn archive(conn: &mut PgConnection, id: Uuid) -> AppResult<ProjectRow>
         "UPDATE projects SET archived_at = now() WHERE id = $1 AND archived_at IS NULL
          RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
                    output_language, github_credential_id, created_by, archived_at, created_at,
-                   updated_at",
+                   updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
     )
     .bind(id)
     .fetch_optional(conn)
     .await?
     .ok_or_else(AppError::not_found)
+}
+
+/// What the visibility check needs: the project's current `repo_url`, or `None` when the project
+/// is gone, archived or not a GitHub project (nothing to check).
+pub async fn visibility_target(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT repo_url FROM projects
+          WHERE id = $1 AND archived_at IS NULL AND source_kind = 'github'",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Result of [`record_visibility`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityRecorded {
+    /// Stored; carries the value before (equal to the new one when nothing changed).
+    Stored { before: RepoVisibility },
+    /// `repo_url` changed (or the project went away) since it was read: nothing stored, check
+    /// the new URL.
+    Stale,
+}
+
+/// Stores the result of a visibility check of `checked_url`, only if that is still the project's
+/// `repo_url` (the API resets the visibility when the URL changes, and a slow check of the old
+/// URL must not overwrite that). Runs as the worker (column grant on the two columns).
+pub async fn record_visibility(
+    conn: &mut PgConnection,
+    id: Uuid,
+    checked_url: &str,
+    visibility: RepoVisibility,
+) -> AppResult<VisibilityRecorded> {
+    let before: Option<String> = sqlx::query_scalar(
+        "UPDATE projects p SET repo_visibility = $3, repo_visibility_checked_at = now()
+           FROM (SELECT id, repo_visibility FROM projects
+                  WHERE id = $1 AND repo_url = $2 AND archived_at IS NULL FOR UPDATE) old
+          WHERE p.id = old.id
+          RETURNING old.repo_visibility",
+    )
+    .bind(id)
+    .bind(checked_url)
+    .bind(visibility.as_str())
+    .fetch_optional(conn)
+    .await?;
+    Ok(match before {
+        Some(b) => VisibilityRecorded::Stored {
+            before: RepoVisibility::parse(&b).unwrap_or(RepoVisibility::Unknown),
+        },
+        None => VisibilityRecorded::Stale,
+    })
 }

@@ -42,3 +42,21 @@ probability fit this step better than a general chat model.
 - Hosted Jev API: sends source code to a third party; rejected.
 - Always run all Hunters on all code: simplest, but cost grows with repository size.
 - Fine-tune our own decision model: out of scope for now (details remain open in `BRIEF.md`).
+
+## Update 2026-12-19 (stage-2 design, Claude, open to revision)
+Recorded in `docs/design/stage2.md` § 18 after the research of 2026-12-19; the decision above is
+unchanged.
+- `noul` is a yes/no question returning `P(true)`; there is no "unknown" answer. Unknown is modelled
+  as a probability band (0.35-0.65 counts as relevant).
+- The `systemone` connector has a configurable path (`/v1/systemone` for Ollama, `/api/v1/systemone`
+  for OpenRouter; corrected 2026-12-20 from `/api/v1/decisions` after checking OpenRouter's
+  reference, `docs/design/stage2.md` § 29.1 items 16 and 20) and a tolerant parser; refusals, missing answers, errors and over-long input fail
+  closed (the unit keeps its deterministic priority).
+- Per-project modes `off` (default), `shadow` (answers recorded, no effect) and `active`; `active`
+  requires a recorded benchmark run (ADR 0031) for the same model and weights digest with at least
+  95 % first-pass retention of planted flaws.
+- No default model is named. Weight licences differ between releases of the same family (for example
+  the original Bespoke-Nimble-9B is Apache-2.0, its v3 is CC BY-NC 4.0; tev1 states no weight
+  licence); the admin checks the exact weights, and the weights digest is recorded. Candidate open
+  models found by the research: Clef-flash 9B and pplx-decider-v1-27b (both Apache-2.0). Kev, Karpo
+  Decision, Mammoth-1, Elephant-1 and Laya could not be found and remain unverified.

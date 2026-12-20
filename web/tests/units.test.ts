@@ -7,6 +7,7 @@ import { defaultWsUrl } from "@/api/ws/client";
 import { arcPath } from "@/components/viz/Donut";
 import { sparklinePoints } from "@/components/viz/Sparkline";
 import { secondFactorMethodsFor } from "@/features/auth/SecondFactorPage";
+import { readinessSteps } from "@/features/projects/readiness";
 import { buildPatch } from "@/features/projects/SettingsTab";
 import { translate } from "@/i18n";
 import { cs } from "@/i18n/cs";
@@ -78,10 +79,45 @@ const project: Project = {
     token_hint: "x9Qz",
     expiry_warning: false,
   } as Project["github_credential"],
+  repo_visibility: "private_or_missing",
+  repo_visibility_checked_at: "2026-12-01T00:00:00Z",
+  scan_ready: true,
   my_access: "admin",
   created_at: "2026-12-01T00:00:00Z",
   updated_at: "2026-12-01T00:00:00Z",
 };
+
+describe("project readiness (ADR 0039)", () => {
+  const keys = (steps: ReturnType<typeof readinessSteps>) =>
+    steps.map((s) => `${s.key}:${s.done ? "done" : "todo"}`);
+
+  it("a verified public repository needs no token, for everyone", () => {
+    const pub = { ...project, repo_visibility: "public" as const, github_credential: null };
+    for (const isAdmin of [true, false]) {
+      expect(keys(readinessSteps(pub, isAdmin, 1))).toEqual([
+        "project.ready.repo:done",
+        "project.ready.public:done",
+        "project.ready.stage:done",
+        "project.ready.members:done",
+      ]);
+    }
+    expect(en["project.ready.public"]).toBe("Public repository, no token needed");
+    expect(cs["project.ready.public"]).toBe("Veřejný repozitář, token není potřeba");
+  });
+
+  it("otherwise admins see the credential step and others see no access step", () => {
+    for (const repo_visibility of ["unknown", "private_or_missing"] as const) {
+      const p = { ...project, repo_visibility, github_credential: null };
+      expect(keys(readinessSteps(p, true, 0))).toContain("project.ready.credential:todo");
+      expect(keys(readinessSteps(p, false, 0))).toEqual([
+        "project.ready.repo:done",
+        "project.ready.stage:done",
+        "project.ready.members:todo",
+      ]);
+    }
+    expect(keys(readinessSteps(project, true, 0))).toContain("project.ready.credential:done");
+  });
+});
 
 const form = {
   name: "Payments API",

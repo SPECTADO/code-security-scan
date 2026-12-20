@@ -406,8 +406,9 @@ async fn authorisation_matrix() {
         ),
     ];
 
-    // Every catalogue method appears in the matrix.
-    for m in api::ws::methods::all() {
+    // Every stage-1 catalogue method appears in the matrix (stage-2 methods: stage2_skeleton.rs
+    // until WP8 adds them here).
+    for m in api::ws::methods::all().filter(|m| m.stage == 1) {
         assert!(
             rows.iter()
                 .any(|r| matches!(&r.req, Req::Ws { method, .. } if *method == m.name)),

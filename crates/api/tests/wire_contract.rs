@@ -24,12 +24,17 @@ use api::state::AppState;
 use api_types::audit::*;
 use api_types::auth::*;
 use api_types::config::PublicConfig;
+use api_types::findings::*;
 use api_types::github::*;
+use api_types::llm::*;
 use api_types::me::*;
 use api_types::members::*;
 use api_types::passkeys::*;
 use api_types::projects::*;
+use api_types::scans::*;
+use api_types::settings::*;
 use api_types::setup::*;
+use api_types::threat_models::*;
 use api_types::users::*;
 use api_types::ws::{
     ClientMessage, Event, Hello, Limits, PingParams, PongResult, Request, ServerMessage,
@@ -133,6 +138,9 @@ fn project() -> Project {
             id: id(4),
             name: "ci".into(),
         }),
+        repo_visibility: RepoVisibility::Public,
+        repo_visibility_checked_at: Some(ts()),
+        scan_ready: true,
         my_access: ProjectAccess::Admin,
         created_at: ts(),
         updated_at: ts(),
@@ -324,8 +332,12 @@ macro_rules! enum_values {
     }};
 }
 
+/// Stage-2 DTO examples and enums (`docs/design/stage2.md` § 21).
+#[path = "wire_contract/stage2.rs"]
+mod stage2;
+
 fn enums() -> BTreeMap<String, Vec<Value>> {
-    let mut all = BTreeMap::new();
+    let mut all = stage2::enums();
     // One block per enum so each `_exhaustive` helper lives in its own scope.
     macro_rules! one {
         ($($t:tt)*) => {{ all.extend(enum_values!($($t)*)); }};
@@ -338,6 +350,11 @@ fn enums() -> BTreeMap<String, Vec<Value>> {
         Admin
     });
     one!(Locale { En, Cs });
+    one!(RepoVisibility {
+        Unknown,
+        Public,
+        PrivateOrMissing
+    });
     one!(SessionState {
         PendingSecondFactor,
         PendingTotpEnrolment,
@@ -497,6 +514,64 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "github_credentials.update" => ops::github::update: UpdateGithubCredentialParams => GithubCredential;
             "github_credentials.delete" => ops::github::delete: IdParams => OkResponse;
             "audit_log.list" => ops::audit::list: AuditListQuery => AuditListResponse;
+            // stage 2
+            "llm_connectors.list" => ops::llm::connectors_list: NoParams => Vec<LlmConnector>;
+            "llm_connectors.get" => ops::llm::connectors_get: IdParams => LlmConnector;
+            "llm_connectors.create" => ops::llm::connectors_create: CreateLlmConnectorRequest => LlmConnector;
+            "llm_connectors.update" => ops::llm::connectors_update: UpdateLlmConnectorParams => LlmConnector;
+            "llm_connectors.delete" => ops::llm::connectors_delete: IdParams => OkResponse;
+            "llm_connectors.test" => ops::llm::connectors_test: IdParams => JobAccepted;
+            "llm_models.list" => ops::llm::models_list: LlmModelListQuery => Vec<LlmModel>;
+            "llm_models.create" => ops::llm::models_create: CreateLlmModelRequest => LlmModel;
+            "llm_models.update" => ops::llm::models_update: UpdateLlmModelParams => LlmModel;
+            "llm_models.delete" => ops::llm::models_delete: IdParams => OkResponse;
+            "llm_models.import_prices" => ops::llm::models_import_prices: ConnectorIdParams => JobAccepted;
+            "agent_configs.get" => ops::agent_configs::get: AgentConfigsQuery => AgentConfigsResponse;
+            "agent_configs.put" => ops::agent_configs::put: PutAgentConfigParams => AgentGroupConfig;
+            "agent_configs.delete_override" => ops::agent_configs::delete_override: DeleteAgentOverrideParams => OkResponse;
+            "scan_settings.get" => ops::scan_settings::get: NoParams => ScanSettings;
+            "scan_settings.put" => ops::scan_settings::put: UpdateScanSettingsRequest => ScanSettings;
+            "projects.scan_config.get" => ops::scan_settings::project_get: ProjectIdParams => ProjectScanConfig;
+            "projects.scan_config.put" => ops::scan_settings::project_put: UpdateProjectScanConfigParams => ProjectScanConfig;
+            "projects.registries.list" => ops::registries::list: ProjectIdParams => Vec<ProjectRegistry>;
+            "projects.registries.put" => ops::registries::put: PutRegistryParams => ProjectRegistry;
+            "projects.registries.delete" => ops::registries::delete: IdParams => OkResponse;
+            "projects.schedules.list" => ops::schedules::list: ProjectIdParams => Vec<ScanSchedule>;
+            "projects.schedules.put" => ops::schedules::put: PutScheduleParams => ScanSchedule;
+            "projects.schedules.delete" => ops::schedules::delete: IdParams => OkResponse;
+            "scans.list" => ops::scans::list: ScanListQuery => ScanListResponse;
+            "scans.get" => ops::scans::get: IdParams => Scan;
+            "scans.start" => ops::scans::start: StartScanParams => Scan;
+            "scans.cancel" => ops::scans::cancel: IdParams => Scan;
+            "scans.coverage" => ops::scans::coverage: ScanCoverageQuery => ScanCoverageResponse;
+            "scans.candidates" => ops::scans::candidates: ScanItemsQuery => Page<Candidate>;
+            "scans.analyser_hits" => ops::scans::analyser_hits: AnalyserHitsQuery => Page<AnalyserHitInfo>;
+            "scans.usage" => ops::scans::usage: IdParams => ScanUsage;
+            "scans.llm_calls" => ops::scans::llm_calls: LlmCallsQuery => LlmCallsResponse;
+            "scans.llm_payload.get" => ops::scans::llm_payload_get: LlmPayloadParams => LlmPayload;
+            "findings.list" => ops::findings::list: FindingListQuery => Page<FindingListItem>;
+            "findings.get" => ops::findings::get: FindingGetParams => Finding;
+            "findings.history" => ops::findings::history: FindingHistoryQuery => FindingHistoryResponse;
+            "findings.comments.list" => ops::findings::comments_list: IdParams => Vec<FindingComment>;
+            "findings.comments.create" => ops::findings::comments_create: CreateFindingCommentParams => FindingComment;
+            "findings.set_state" => ops::findings::set_state: SetFindingStateParams => Finding;
+            "findings.assign" => ops::findings::assign: AssignFindingParams => Finding;
+            "findings.resolve_review" => ops::findings::resolve_review: ResolveReviewParams => Finding;
+            "findings.reverify" => ops::findings::reverify: ReverifyParams => Scan;
+            "findings.severity.propose" => ops::findings::severity_propose: ProposeSeverityParams => SeverityOverride;
+            "findings.severity.decide" => ops::findings::severity_decide: DecideSeverityParams => SeverityOverride;
+            "findings.severity.withdraw" => ops::findings::severity_withdraw: IdParams => SeverityOverride;
+            "findings.test.get" => ops::findings::test_get: IdParams => FindingTestResponse;
+            "threat_models.get" => ops::threat_models::get: ThreatModelGetParams => ThreatModelVersion;
+            "threat_models.versions" => ops::threat_models::versions: ProjectIdParams => Vec<ThreatModelVersionSummary>;
+            "threat_models.diff" => ops::threat_models::diff: ThreatModelDiffParams => ThreatModelDiff;
+            "threat_models.approve" => ops::threat_models::approve: ApproveThreatModelParams => ThreatModelVersion;
+            "threat_models.reject" => ops::threat_models::reject: RejectThreatModelParams => ThreatModelVersion;
+            "threat_models.edit" => ops::threat_models::edit: EditThreatModelParams => ThreatModelVersion;
+            "threat_models.change_requests.list" => ops::threat_models::change_requests_list: ChangeRequestListQuery => Vec<ThreatModelChangeRequest>;
+            "threat_models.change_requests.create" => ops::threat_models::change_requests_create: CreateChangeRequestParams => ThreatModelChangeRequest;
+            "threat_models.change_requests.decide" => ops::threat_models::change_requests_decide: DecideChangeRequestParams => ThreatModelChangeRequest;
+            "verdict_cache.invalidate" => ops::threat_models::verdict_cache_invalidate: ProjectIdParams => VerdictCacheInvalidated;
         }
     }
 }
@@ -993,6 +1068,7 @@ fn types() -> BTreeMap<String, Value> {
             params: Some(json!({"id": id(3)})),
         }),
     );
+    stage2::add_types(&mut c);
     c.types
 }
 
@@ -1012,6 +1088,7 @@ fn contract() -> Value {
         "_comment": "Generated by crates/api/tests/wire_contract.rs; do not edit. Regenerate with UPDATE_WIRE_CONTRACT=1 cargo test -p api --test wire_contract",
         "enums": enums(),
         "audit_actions": audit_actions(),
+        "stage2_events": api_types::ws::stage2_events::ALL,
         "types": types,
         "methods": table,
     })

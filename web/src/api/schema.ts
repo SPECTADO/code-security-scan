@@ -12,6 +12,26 @@
 // type: regenerate the fixture, update `types.ts` and the description here until both pass.
 
 import type { MethodName, ParamsOf, ResultOf } from "./methods";
+import { type Stage2Mirror, stage2Schemas } from "./schema.stage2";
+import {
+  type AnySchema,
+  arrayOf,
+  bool,
+  enumOf,
+  json,
+  lit,
+  noParams,
+  nul,
+  num,
+  obj,
+  opt,
+  optNul,
+  page,
+  req,
+  type Schema,
+  str,
+  union,
+} from "./schema-dsl";
 import type * as T from "./types";
 import type {
   EventMessage,
@@ -20,105 +40,17 @@ import type {
   RequestMessage,
 } from "./ws/protocol";
 
-// --- the description language -----------------------------------------------------------------
+export type {
+  AnyField,
+  AnySchema,
+  Field,
+  Infer,
+  Schema,
+  SchemaKind,
+} from "./schema-dsl";
+export { schemaName } from "./schema-dsl";
 
-export type SchemaKind =
-  | "string"
-  | "number"
-  | "boolean"
-  | "unknown"
-  | "literal"
-  | "enum"
-  | "array"
-  | "object"
-  | "union"
-  | "none";
-
-export interface Schema<TValue> {
-  readonly kind: SchemaKind;
-  /** Rust type name (objects, enums, unions); the fixture is keyed by it. */
-  readonly name?: string;
-  /** Enum values, or the single value of a literal. */
-  readonly values?: readonly string[];
-  readonly of?: AnySchema;
-  readonly fields?: Readonly<Record<string, AnyField>>;
-  /** Unions: the tag key and one object schema per tag value. */
-  readonly tag?: string;
-  readonly variants?: Readonly<Record<string, AnySchema>>;
-  /** Phantom, never set: ties the description to its TypeScript type (invariant). */
-  readonly _type?: (v: TValue) => TValue;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: the erased form of every schema
-export type AnySchema = Schema<any>;
-
-export interface Field<TValue, O extends boolean, N extends boolean> {
-  readonly schema: Schema<TValue>;
-  readonly optional: O;
-  readonly nullable: N;
-}
-// biome-ignore lint/suspicious/noExplicitAny: the erased form of every field
-export type AnyField = Field<any, boolean, boolean>;
-
-export type Infer<S> = S extends Schema<infer V> ? V : never;
-
-type Simplify<O> = { [K in keyof O]: O[K] };
-type FieldType<F> =
-  F extends Field<infer V, boolean, infer N> ? (N extends true ? V | null : V) : never;
-type RequiredKeys<F> = { [K in keyof F]: F[K] extends { optional: false } ? K : never }[keyof F];
-type OptionalKeys<F> = { [K in keyof F]: F[K] extends { optional: true } ? K : never }[keyof F];
-type ObjectOf<F> = Simplify<
-  { [K in RequiredKeys<F>]: FieldType<F[K]> } & { [K in OptionalKeys<F>]?: FieldType<F[K]> }
->;
-
-const str: Schema<string> = { kind: "string" };
-const num: Schema<number> = { kind: "number" };
-const bool: Schema<boolean> = { kind: "boolean" };
-const json: Schema<unknown> = { kind: "unknown" };
-
-function lit<const V extends string>(value: V): Schema<V> {
-  return { kind: "literal", values: [value] };
-}
-function enumOf<const V extends readonly string[]>(name: string, values: V): Schema<V[number]> {
-  return { kind: "enum", name, values };
-}
-function arrayOf<V>(of: Schema<V>): Schema<V[]> {
-  return { kind: "array", of };
-}
-function obj<F extends Record<string, AnyField>>(name: string, fields: F): Schema<ObjectOf<F>> {
-  return { kind: "object", name, fields };
-}
-function union<V extends Record<string, AnySchema>>(
-  name: string,
-  tag: string,
-  variants: V,
-): Schema<Infer<V[keyof V]>> {
-  return { kind: "union", name, tag, variants };
-}
-const noParams: Schema<Record<string, never> | undefined> = { kind: "none", name: "NoParams" };
-
-/** Required, never `null`. */
-function req<V>(schema: Schema<V>): Field<V, false, false> {
-  return { schema, optional: false, nullable: false };
-}
-/** Required, may be `null` (a Rust `Option` that is always serialised). */
-function nul<V>(schema: Schema<V>): Field<V, false, true> {
-  return { schema, optional: false, nullable: true };
-}
-/** May be absent (skipped when empty, or defaulted on input). */
-function opt<V>(schema: Schema<V>): Field<V, true, false> {
-  return { schema, optional: true, nullable: false };
-}
-/** May be absent or `null` (input `Option` with a default; PATCH fields that can be cleared). */
-function optNul<V>(schema: Schema<V>): Field<V, true, true> {
-  return { schema, optional: true, nullable: true };
-}
-
-/** The fixture name of a schema: Rust type name, `X[]` for arrays. */
-export function schemaName(s: AnySchema): string {
-  if (s.kind === "array" && s.of) return `${schemaName(s.of)}[]`;
-  return s.name ?? s.kind;
-}
+import type { Infer } from "./schema-dsl";
 
 // --- enums ------------------------------------------------------------------------------------
 
@@ -126,6 +58,7 @@ const GlobalRole = enumOf("GlobalRole", ["admin", "user"]);
 const MemberLevel = enumOf("MemberLevel", ["reader", "resolver"]);
 const ProjectAccess = enumOf("ProjectAccess", ["reader", "resolver", "admin"]);
 const Locale = enumOf("Locale", ["en", "cs"]);
+const RepoVisibility = enumOf("RepoVisibility", ["unknown", "public", "private_or_missing"]);
 const ErrorCode = enumOf("ErrorCode", [
   "bad_request",
   "validation_failed",
@@ -183,11 +116,12 @@ const CredentialCheckStatus = enumOf("CredentialCheckStatus", [
 const ActorKind = enumOf("ActorKind", ["user", "system", "cli", "anonymous"]);
 const AuditOutcome = enumOf("AuditOutcome", ["success", "failure", "denied"]);
 
-export const ENUMS: readonly AnySchema[] = [
+const STAGE1_ENUMS: readonly AnySchema[] = [
   GlobalRole,
   MemberLevel,
   ProjectAccess,
   Locale,
+  RepoVisibility,
   ErrorCode,
   SessionState,
   AuthMethod,
@@ -199,15 +133,6 @@ export const ENUMS: readonly AnySchema[] = [
 ];
 
 // --- objects ----------------------------------------------------------------------------------
-
-function page<V>(item: Schema<V>) {
-  return obj(`Page<${schemaName(item)}>`, {
-    items: req(arrayOf(item)),
-    page: req(num),
-    per_page: req(num),
-    total: req(num),
-  });
-}
 
 const UserRef = obj("UserRef", { id: req(str), username: req(str), display_name: req(str) });
 const OkResponse = obj("OkResponse", { ok: req(bool) });
@@ -399,6 +324,9 @@ const Project = obj("Project", {
   stage_url: nul(str),
   output_language: req(str),
   github_credential: nul(GithubCredentialRef),
+  repo_visibility: req(RepoVisibility),
+  repo_visibility_checked_at: nul(str),
+  scan_ready: req(bool),
   my_access: req(ProjectAccess),
   created_at: req(str),
   updated_at: req(str),
@@ -551,8 +479,19 @@ const RequestMessageSchema = obj("RequestMessage", {
   params: opt(json),
 });
 
+const STAGE2 = stage2Schemas({
+  UserRef,
+  OkResponse,
+  IdParams,
+  NoParams: noParams,
+  ProjectIdParams,
+});
+
+export const ENUMS: readonly AnySchema[] = [...STAGE1_ENUMS, ...STAGE2.enums];
+
 /** Every described type, by Rust name (the keys of the fixture's `types`). */
 export const TYPES = {
+  ...STAGE2.types,
   UserRef,
   OkResponse,
   HealthResponse,
@@ -629,6 +568,7 @@ export const TYPES = {
 const m = <P, R>(params: Schema<P>, result: Schema<R>) => ({ params, result });
 
 export const METHOD_SCHEMAS = {
+  ...STAGE2.methods,
   "system.ping": m(PingParams, PongResult),
   "events.subscribe": m(SubscribeParams, SubscribeResult),
   "events.unsubscribe": m(UnsubscribeParams, OkResponse),
@@ -679,7 +619,7 @@ type Ts = typeof TYPES;
 export type _TypeChecks = {
   [K in keyof Ts]: K extends keyof Mirror ? Same<Ts[K], Mirror[K]> : "not mirrored";
 };
-type Mirror = {
+type Mirror = Stage2Mirror & {
   UserRef: T.UserRef;
   OkResponse: T.OkResponse;
   HealthResponse: T.HealthResponse;

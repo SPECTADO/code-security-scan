@@ -1,0 +1,334 @@
+//! LLM connector layer (`docs/design/stage2.md` § 4; ADR 0034).
+//!
+//! - The traits and types every consumer builds against ([`ChatModel`], [`DecisionModel`],
+//!   [`Budget`], [`CallRecorder`], [`ChatRequest`], [`ChatResponse`], ...), fixed by WP1.
+//! - Adapters `openai_compat`, `anthropic`, `ollama` and `systemone` behind a
+//!   [`ConnectorHandle`] (one per configured connector: SSRF-checked transport, key, concurrency
+//!   limit), see [`connector`] and the `adapters` module.
+//! - [`LlmClient`]: reservation before every call, settlement, recording, retries, local schema
+//!   validation with one repair turn, fallback and ensembles.
+//! - The worker job bodies [`test_connector`] and [`import_openrouter_prices`].
+
+pub mod budget;
+pub mod client;
+pub mod connector;
+pub mod cost;
+pub mod http;
+pub mod jobs;
+pub mod secret;
+pub mod validate;
+
+mod adapters;
+
+pub use adapters::systemone::{MAX_QUESTIONS as MAX_DECISION_QUESTIONS, SCORE_LEVELS};
+pub use client::{LlmClient, RetryPolicy, structured_decision_request};
+pub use connector::{ConnectorConfig, ConnectorHandle, capabilities_of};
+pub use http::{Lookup, StackAddresses, SystemLookup};
+pub use jobs::{import_openrouter_prices, test_connector};
+pub use secret::ApiKey;
+pub use validate::validate_output;
+
+use std::sync::Arc;
+
+use api_types::llm::AgentGroup;
+use app_core::NotImplemented;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// What a model supports (from `llm_models`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub tools: bool,
+    pub json_schema: bool,
+    pub sampling: bool,
+    pub seed: bool,
+    pub context_tokens: u32,
+    pub max_output_tokens: u32,
+}
+
+/// Role of a conversation message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// A content block of a message or response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        call_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<ContentBlock>,
+}
+
+/// A read-only tool offered to an agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the input.
+    pub input_schema: Value,
+}
+
+/// Identity of the prompt (recorded in `llm_calls`, § 5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptRef {
+    pub id: String,
+    /// `major.minor`.
+    pub version: String,
+    /// sha256 of the rendered template, 64 hex characters.
+    pub hash: String,
+}
+
+/// A provider-neutral request (§ 4.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatRequest {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolDefinition>,
+    /// JSON Schema of the expected output (`crates/agents/schemas`); validated locally always.
+    pub output_schema: Option<Value>,
+    pub max_output_tokens: u32,
+    pub prompt: PromptRef,
+}
+
+/// Why the model stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    End,
+    ToolUse,
+    MaxTokens,
+    Refusal,
+    Other,
+}
+
+/// Token usage of one call; `provider_cost_micros` when the provider reports a cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub provider_cost_micros: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatResponse {
+    pub content: Vec<ContentBlock>,
+    pub stop_reason: StopReason,
+    /// `None` when the provider returned no usage (scan marked `cost_incomplete`).
+    pub usage: Option<Usage>,
+    /// Whether temperature 0 / a fixed seed were actually sent (D6, recorded per call).
+    pub temperature_applied: bool,
+    pub seed_applied: bool,
+}
+
+/// Per-call context: scan, task, cancellation.
+#[derive(Debug, Clone)]
+pub struct CallContext {
+    pub scan_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub group: AgentGroup,
+    pub cancel: CancellationToken,
+}
+
+/// A decision-layer request (§ 18): named questions about one fenced state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionRequest {
+    pub state: String,
+    pub questions: Vec<DecisionQuestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionQuestion {
+    pub name: String,
+    /// `noul` (yes/no with P(true)) or `score` (0-4).
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionResponse {
+    /// Answers by question name; a missing answer fails closed.
+    pub answers: Vec<(String, f64)>,
+    pub usage: Option<Usage>,
+}
+
+/// Cost of a call in micro-USD and how it was determined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    pub micros: i64,
+    pub source: api_types::scans::CostSource,
+}
+
+/// An open reservation (§ 4.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reservation {
+    pub scan_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub micros: i64,
+    pub tokens: i64,
+}
+
+/// A refused reservation; `final_denial` is false while other reservations of the scan are open
+/// (the caller waits for a settlement instead of declaring the budget exhausted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("budget reservation denied (final: {final_denial})")]
+pub struct BudgetDenied {
+    pub final_denial: bool,
+}
+
+/// Errors of the LLM layer.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum LlmError {
+    #[error(transparent)]
+    NotImplemented(#[from] NotImplemented),
+    #[error(transparent)]
+    Budget(#[from] BudgetDenied),
+    #[error("cancelled")]
+    Cancelled,
+    /// The output failed schema validation twice (one repair turn, § 4.3).
+    #[error("schema invalid: {0}")]
+    SchemaInvalid(String),
+    #[error("refused by the model")]
+    Refused,
+    #[error("context overflow")]
+    ContextOverflow,
+    /// Retryable on the same model (408, 5xx, timeout, connection).
+    #[error("transient: {0}")]
+    Transient(String),
+    /// HTTP 429, retryable on the same model after `retry_after_ms` (the provider's
+    /// `Retry-After`, capped by the retry policy) or the usual backoff.
+    #[error("rate limited: {message}")]
+    RateLimited {
+        retry_after_ms: Option<u64>,
+        message: String,
+    },
+    /// The outbound network policy (§ 4.8) refused the target; no connection was made.
+    #[error("blocked: {0}")]
+    Blocked(String),
+    /// Not retried on the same model (400, 401, 403, 404, 413).
+    #[error("request rejected ({status}): {message}")]
+    Rejected { status: u16, message: String },
+    /// Every model of the group failed; `(model name, reason)` per model.
+    #[error("all models failed")]
+    Exhausted(Vec<(String, String)>),
+    #[error("no usable model configured for group {0}")]
+    NoModel(AgentGroup),
+}
+
+/// A chat model behind one connector (§ 4.1).
+#[async_trait::async_trait]
+pub trait ChatModel: Send + Sync {
+    fn capabilities(&self) -> &Capabilities;
+    async fn complete(&self, req: &ChatRequest, cx: &CallContext)
+    -> Result<ChatResponse, LlmError>;
+}
+
+/// A decision-layer engine (§ 18).
+#[async_trait::async_trait]
+pub trait DecisionModel: Send + Sync {
+    async fn decide(
+        &self,
+        req: &DecisionRequest,
+        cx: &CallContext,
+    ) -> Result<DecisionResponse, LlmError>;
+}
+
+/// Budget accounting, implemented by the worker over `scans` (§ 4.7).
+#[async_trait::async_trait]
+pub trait Budget: Send + Sync {
+    async fn reserve(&self, micros: i64, tokens: i64) -> Result<Reservation, BudgetDenied>;
+    async fn settle(
+        &self,
+        r: Reservation,
+        usage: Option<&Usage>,
+        cost: Cost,
+    ) -> Result<(), LlmError>;
+}
+
+/// Records one call in `llm_calls` (and the debug payload when enabled), implemented by the
+/// worker.
+#[async_trait::async_trait]
+pub trait CallRecorder: Send + Sync {
+    async fn record(
+        &self,
+        call: app_core::repo::scans::NewLlmCall,
+        payload: Option<(Value, Option<Value>)>,
+    ) -> Result<i64, LlmError>;
+}
+
+/// The result of running a group: the merged output and the models that produced it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupResult {
+    /// Validated outputs, one per ensemble member (one without an ensemble).
+    pub outputs: Vec<ChatResponse>,
+    /// `llm_models.id` of the model behind each output.
+    pub model_ids: Vec<Uuid>,
+}
+
+/// The engine behind one configured model: a chat model, or a decision engine (`systemone`
+/// connectors, § 18; the `structured_llm` engine is a chat model answering a JSON Schema).
+#[derive(Clone)]
+pub enum ModelHandle {
+    Chat(Arc<dyn ChatModel>),
+    Decision(Arc<dyn DecisionModel>),
+}
+
+/// One model of a group as resolved at scan start: what the client needs to price, reserve and
+/// record a call (`llm_calls.connector_id`, `model_id`, `model_name`) besides the engine itself.
+#[derive(Clone)]
+pub struct ResolvedModel {
+    /// `llm_models.id`.
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    /// `llm_models.model_name` as sent to the provider.
+    pub model_name: String,
+    /// Micro-USD per million tokens; a `None` price makes the model unusable while a cost
+    /// ceiling applies (§ 4.6), which the resolver checks before the scan starts.
+    pub prices: app_core::repo::llm_models::Prices,
+    pub capabilities: Capabilities,
+    pub handle: ModelHandle,
+}
+
+/// A group's resolved models (from `scans.config_snapshot`).
+pub struct ResolvedGroup {
+    pub group: AgentGroup,
+    /// Ordered fallback list.
+    pub models: Vec<ResolvedModel>,
+    /// Ensemble members (`hunters`, `critic` only).
+    pub ensemble: Vec<ResolvedModel>,
+    pub max_iterations: u32,
+    /// Per-call output cap of the group (`agent_group_configs.max_output_tokens`).
+    pub max_output_tokens: Option<u32>,
+}
+
+/// Result of a connector test (`llm_connectors.last_test_*`, § 21.1 `llm_connectors.test`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectorTestOutcome {
+    pub status: api_types::llm::ConnectorTestStatus,
+    /// Stored in `last_test_details`: latency, models the endpoint lists, the error class.
+    /// Never contains the key or a response body.
+    pub details: Value,
+}

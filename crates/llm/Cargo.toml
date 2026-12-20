@@ -1,0 +1,34 @@
+[package]
+name = "llm"
+description = "LLM connector layer: provider-neutral chat and decision traits, per-scan client with fallback, ensembles, budget and validation (stage 2, WP2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+api-types = { workspace = true }
+app-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }
+reqwest = { workspace = true }
+jsonschema = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+getrandom = { workspace = true }
+# TLS for the connector client (reqwest's `rustls-no-provider`): the ring provider and the
+# webpki roots, same versions and features as crates/worker and crates/api (already in
+# Cargo.lock; no new packages, ADR 0010).
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+
+[dev-dependencies]
+tokio = { workspace = true }
+sqlx = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }

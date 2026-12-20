@@ -1,0 +1,1 @@
+{ "name": "ts-express-fixture", "dependencies": { "express": "4.21.2", "helmet": "8.0.0" } }

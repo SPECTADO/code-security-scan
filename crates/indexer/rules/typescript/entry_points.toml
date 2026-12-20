@@ -1,0 +1,123 @@
+# Entry-point rules for TypeScript and JavaScript (docs/design/stage2.md § 8.3). The syntactic
+# shapes are matched in `src/lang/ts.rs`; this table holds the parameters and the rule registry.
+# Every rule id the code emits must be listed under [[rule]] (checked by a unit test).
+
+http_verbs = ["get", "post", "put", "patch", "delete", "del", "all", "head", "options"]
+
+# Framework attribution of `x.<verb>(path, ...handlers)`: the first framework whose package is
+# imported by the file wins, then the nearest package.json dependencies.
+[[route_framework]]
+name = "hono"
+packages = ["hono"]
+rule = "ts.hono.route"
+
+[[route_framework]]
+name = "fastify"
+packages = ["fastify"]
+rule = "ts.fastify.route"
+
+[[route_framework]]
+name = "koa"
+packages = ["@koa/router", "koa-router", "koa"]
+rule = "ts.koa.route"
+
+[[route_framework]]
+name = "express"
+packages = ["express"]
+rule = "ts.express.route"
+
+[nest]
+http = { Get = "GET", Post = "POST", Put = "PUT", Patch = "PATCH", Delete = "DELETE", All = "ALL", Head = "HEAD", Options = "OPTIONS", Sse = "GET" }
+message = ["MessagePattern", "EventPattern"]
+graphql = ["Query", "Mutation", "Subscription", "ResolveField"]
+schedule = ["Cron", "Interval", "Timeout"]
+guards = ["UseGuards", "UseInterceptors", "Roles", "Throttle", "SkipThrottle", "Public"]
+
+[next]
+route_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+route_files = ["route.ts", "route.js", "route.tsx", "route.jsx", "route.mjs"]
+middleware_files = ["middleware.ts", "middleware.js", "src/middleware.ts", "src/middleware.js"]
+
+[misc]
+graphql_servers = ["ApolloServer", "createYoga", "createSchema", "makeExecutableSchema",
+  "buildSubgraphSchema", "graphqlHTTP", "createHandler", "mergeSchemas"]
+trpc_methods = ["query", "mutation", "subscription"]
+lambda_handler_names = ["handler"]
+http_server_modules = ["http", "https", "node:http", "node:https", "http2", "node:http2"]
+queue_modules = ["bull", "bullmq", "bee-queue", "kue", "amqplib", "kafkajs", "sqs-consumer",
+  "@google-cloud/pubsub", "nats", "agenda", "@aws-sdk/client-sqs", "rhea", "mqtt"]
+cron_modules = ["node-cron", "cron", "node-schedule", "toad-scheduler"]
+cli_modules = ["commander", "yargs", "cac", "sade", "clipanion"]
+
+[[rule]]
+id = "ts.express.route"
+kind = "http_route"
+[[rule]]
+id = "ts.koa.route"
+kind = "http_route"
+[[rule]]
+id = "ts.hono.route"
+kind = "http_route"
+[[rule]]
+id = "ts.fastify.route"
+kind = "http_route"
+[[rule]]
+id = "ts.http.route"
+kind = "http_route"
+[[rule]]
+id = "ts.fastify.route_object"
+kind = "http_route"
+[[rule]]
+id = "ts.nestjs.route"
+kind = "http_route"
+[[rule]]
+id = "ts.nestjs.message"
+kind = "message_handler"
+[[rule]]
+id = "ts.nestjs.graphql"
+kind = "rpc"
+[[rule]]
+id = "ts.nestjs.schedule"
+kind = "scheduled"
+[[rule]]
+id = "ts.nextjs.route_handler"
+kind = "http_route"
+[[rule]]
+id = "ts.nextjs.pages_api"
+kind = "http_route"
+[[rule]]
+id = "ts.nextjs.server_action"
+kind = "server_action"
+[[rule]]
+id = "ts.nextjs.middleware"
+kind = "http_route"
+[[rule]]
+id = "ts.trpc.procedure"
+kind = "rpc"
+[[rule]]
+id = "ts.graphql.resolver"
+kind = "rpc"
+[[rule]]
+id = "ts.lambda.handler"
+kind = "serverless"
+[[rule]]
+id = "ts.node.create_server"
+kind = "http_route"
+[[rule]]
+id = "ts.package.bin"
+kind = "cli"
+[[rule]]
+id = "ts.commander.action"
+kind = "cli"
+[[rule]]
+id = "ts.yargs.command"
+kind = "cli"
+[[rule]]
+id = "ts.queue.consumer"
+kind = "message_handler"
+[[rule]]
+id = "ts.cron.schedule"
+kind = "scheduled"
+[[rule]]
+id = "ts.library_mode.exported_api"
+kind = "exported_api"

@@ -1,0 +1,22 @@
+# echo: Group prefix, method value handler with route middleware, CSRF control, redirect sink.
+units = [
+  "go.mod#go.mod file",
+  "main.go#main.handler.show method",
+  "main.go#main.main function",
+]
+edges = [
+  "main.go#main.main -> main.go#main.handler.show call",
+]
+imports = [
+]
+entry_points = [
+  "main.go#main.handler.show http_route echo GET /admin/items/:id go.echo.route",
+  "main.go#main.main main - - - go.main",
+]
+sinks = [
+  "main.go#main.handler.show L11 redirect c.Redirect go.redirect.framework",
+]
+markers = [
+  "main.go#main.main L17 control go.control.csrf csrf: middleware.CSRF()",
+  "main.go#main.main L19 control go.control.auth auth: middleware.KeyAuth(nil)",
+]

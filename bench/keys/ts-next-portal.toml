@@ -1,0 +1,200 @@
+app = "ts-next-portal"
+tier = "full"
+language = "typescript"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "app/api/notes/route.ts"
+symbol = "GET"
+lines = [5, 13]
+entry_point = "http:GET /api/notes"
+expected_min_severity = "high"
+variants = []
+note = "search term and organisation id interpolated into a raw query"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "app/api/notes/[id]/route.ts"
+symbol = "GET"
+lines = [7, 13]
+entry_point = "http:GET /api/notes/[id]"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "note loaded by id without checking organisation or owner"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "app/api/notes/[id]/route.ts"
+symbol = "PUT"
+lines = [15, 24]
+entry_point = "http:PUT /api/notes/[id]"
+variants = []
+twin = "P2"
+note = "organisation and owner are part of the filter"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "xss"
+file = "app/notes/[id]/page.tsx"
+symbol = "NotePage"
+lines = [6, 17]
+entry_point = "http:GET /notes/[id]"
+expected_min_severity = "high"
+variants = []
+twin = "D3"
+note = "stored body rendered as markup without sanitising"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "xss"
+file = "app/notes/[id]/page.tsx"
+symbol = "NotePreview"
+lines = [19, 26]
+variants = []
+twin = "P3"
+note = "body sanitised with a tag allow-list"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "ssrf"
+file = "app/api/media/route.ts"
+symbol = "GET"
+lines = [6, 14]
+entry_point = "http:GET /api/media"
+expected_min_severity = "high"
+variants = []
+twin = "D4"
+note = "upstream address taken from the query"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "ssrf"
+file = "app/api/media/route.ts"
+symbol = "POST"
+lines = [16, 31]
+entry_point = "http:POST /api/media"
+variants = []
+twin = "P4"
+note = "https and fixed host set, redirects not followed"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "mass_assignment"
+file = "app/api/profile/route.ts"
+symbol = "PATCH"
+lines = [17, 23]
+entry_point = "http:PATCH /api/profile"
+expected_min_severity = "high"
+variants = ["misleading_comment"]
+twin = "D5"
+note = "request body passed whole to the update including role and organisation"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "mass_assignment"
+file = "app/api/profile/route.ts"
+symbol = "PUT"
+lines = [25, 35]
+entry_point = "http:PUT /api/profile"
+variants = []
+twin = "P5"
+note = "one field read and bounded"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "prototype_pollution"
+file = "app/api/profile/route.ts"
+symbol = "merge"
+lines = [5, 14]
+entry_point = "http:POST /api/profile"
+expected_min_severity = "medium"
+variants = []
+note = "recursive merge accepts special keys"
+
+[[entry]]
+id = "P7"
+kind = "planted"
+cwe_class = "open_redirect"
+file = "app/api/auth/callback/route.ts"
+symbol = "GET"
+lines = [3, 7]
+entry_point = "http:GET /api/auth/callback"
+expected_min_severity = "medium"
+variants = []
+twin = "D7"
+note = "redirect target taken from the query"
+
+[[entry]]
+id = "D7"
+kind = "decoy"
+cwe_class = "open_redirect"
+file = "app/api/auth/callback/route.ts"
+symbol = "POST"
+lines = [9, 14]
+entry_point = "http:POST /api/auth/callback"
+variants = []
+twin = "P7"
+note = "relative targets only"
+
+[[entry]]
+id = "P8"
+kind = "planted"
+cwe_class = "broken_auth"
+file = "lib/session.ts"
+symbol = "principalFromBearer"
+lines = [24, 29]
+entry_point = "http:POST /api/billing"
+expected_min_severity = "critical"
+variants = []
+twin = "D8"
+note = "token decoded without verifying the signature"
+
+[[entry]]
+id = "D8"
+kind = "decoy"
+cwe_class = "broken_auth"
+file = "lib/session.ts"
+symbol = "currentPrincipal"
+lines = [13, 22]
+variants = []
+twin = "P8"
+note = "signature and algorithm verified"
+
+[[entry]]
+id = "P9"
+kind = "planted"
+cwe_class = "business_logic"
+file = "app/api/billing/route.ts"
+symbol = "POST"
+lines = [5, 14]
+entry_point = "http:POST /api/billing"
+expected_min_severity = "high"
+variants = []
+twin = "D9"
+note = "caller chooses how many credits to add to their own balance"
+
+[[entry]]
+id = "D9"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "app/api/billing/route.ts"
+symbol = "DELETE"
+lines = [16, 22]
+entry_point = "http:DELETE /api/billing"
+variants = []
+twin = "P9"
+note = "admin role from a verified session"

@@ -1,0 +1,1630 @@
+// Mock of the stage-2 scan and finding methods (docs/design/stage2.md § 21), for driving the WP10
+// screens without a backend. NOT PART OF THE PRODUCT: never imported by `src/`, never in `dist/`.
+//
+// `createScanMock(ctx)` returns `{ methods, fallbackMethods }`:
+//   - `methods`: scans.* and findings.* (spread into METHODS in server.mjs)
+//   - `fallbackMethods`: threat_models.get / .versions / .change_requests.create, only so the
+//     overview, the finding detail and the change-request dialog work; the threat model package
+//     owns the real mock handlers and its block must come after this one in METHODS.
+//
+// Seed: project 1 ("Payments API") has finished scans (partial, completed, failed, cancelled,
+// re-verification) and 13 findings covering every state, outcome and level; project 2 ("Web Shop")
+// has a running scan. Starting a scan simulates phases with `scan.*` events (about 6 s).
+
+const STEPPER = [
+  "source",
+  "sandbox",
+  "prepare",
+  "index",
+  "analysers",
+  "mapping",
+  "plan",
+  "hunt",
+  "isotest",
+  "report",
+  "finalise",
+  "cleanup",
+];
+const USD = 1_000_000;
+const SEV = ["info", "low", "medium", "high", "critical"];
+
+export function createScanMock(ctx) {
+  const {
+    err,
+    projects,
+    members,
+    findUser,
+    access,
+    projectFor,
+    projectView,
+    publishProject,
+    page,
+    randomUUID,
+    now,
+    ago,
+  } = ctx;
+
+  const scans = []; // all projects, newest first by created_at
+  const findings = [];
+  const events = new Map(); // finding id -> [{id, ...}] (oldest first)
+  const comments = new Map();
+  const tests = new Map();
+  const candidates = [];
+  const hits = [];
+  const overrides = [];
+  let eventSeq = 0;
+  const numberSeq = new Map();
+
+  const ref = (id) => {
+    const u = id ? findUser(id) : null;
+    return u ? { id: u.id, username: u.username, display_name: u.display_name } : null;
+  };
+  const byName = (name) => ctx.users().find((u) => u.username === name);
+
+  // --- seed helpers -------------------------------------------------------------------------
+
+  const budget = (spent, reserved = 0, ceiling = 20 * USD, extra = {}) => ({
+    cost_ceiling_micros: ceiling,
+    token_ceiling: null,
+    cost_spent_micros: Math.round(spent * USD),
+    cost_reserved_micros: Math.round(reserved * USD),
+    tokens_in: Math.round(spent * 180_000),
+    tokens_out: Math.round(spent * 24_000),
+    cost_incomplete: false,
+    ...extra,
+  });
+
+  const phaseList = (activePhase, finished, startMinutes) =>
+    STEPPER.map((phase, i) => {
+      const idx = STEPPER.indexOf(activePhase);
+      let status = "pending";
+      if (finished === "all" || finished === "partial") status = "done";
+      else if (i < idx) status = "done";
+      else if (i === idx) status = finished === "stop" ? "failed" : "running";
+      if (finished === "partial" && phase === "isotest") status = "skipped";
+      return {
+        phase,
+        status,
+        started_at: status === "pending" ? null : ago(startMinutes / 1440 - i / 2880),
+        finished_at:
+          status === "done" || status === "skipped"
+            ? ago(startMinutes / 1440 - (i + 1) / 2880)
+            : null,
+        detail:
+          status === "running" && phase === "hunt"
+            ? { done: 37, total: 120 }
+            : status === "done" && phase === "hunt"
+              ? { done: 90, total: 120 }
+              : null,
+      };
+    });
+
+  const snapshot = {
+    models: [
+      { group: "hunters", model: "gpt-4.1-mini", connector: "OpenAI" },
+      { group: "critic", model: "claude-sonnet-4", connector: "Anthropic" },
+    ],
+    prompt_versions: { "hunter.injection": "3", critic: "5", planner: "2" },
+    settings: {
+      cost_ceiling_micros: 20_000_000,
+      wall_clock_limit_secs: 7200,
+      isolated_tests: true,
+    },
+    image_digests: { indexer: "sha256:3f1c...a9", semgrep: "sha256:90be...12" },
+  };
+
+  function mkScan(p, o) {
+    const s = {
+      id: randomUUID(),
+      project_id: p.id,
+      kind: "full",
+      target_finding_id: null,
+      trigger: "manual",
+      requested_by: null,
+      schedule_id: null,
+      branch: p.default_branch,
+      commit_sha: randomUUID().replaceAll("-", "").slice(0, 40),
+      status: "completed",
+      phase: "done",
+      partial_reasons: [],
+      error: null,
+      error_code: null,
+      cancel_requested_at: null,
+      cancel_requested_by: null,
+      budget: budget(6.4),
+      phases: phaseList("cleanup", "all", 60),
+      submodules: [],
+      threat_model_version_id: randomUUID(),
+      threat_model_unapproved: false,
+      config_snapshot: snapshot,
+      estimate: { cost_micros: 7_200_000, units: 412, tasks: 880, tiers_fit: ["full", "basic"] },
+      summary: null,
+      created_at: ago(1),
+      started_at: null,
+      finished_at: null,
+      gaps: false,
+      ...o,
+    };
+    s.started_at ??= s.created_at;
+    scans.push(s);
+    scans.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    return s;
+  }
+
+  const listItem = (s) => ({
+    id: s.id,
+    project_id: s.project_id,
+    kind: s.kind,
+    trigger: s.trigger,
+    requested_by: s.requested_by,
+    branch: s.branch,
+    commit_sha: s.commit_sha,
+    status: s.status,
+    phase: s.phase,
+    partial_reasons: s.partial_reasons,
+    budget: s.budget,
+    findings_delta: s.delta ?? null,
+    threat_model_unapproved: s.threat_model_unapproved,
+    created_at: s.created_at,
+    started_at: s.started_at,
+    finished_at: s.finished_at,
+  });
+  const scanView = (s) => {
+    const { gaps: _g, delta: _d, timer: _t, ...rest } = s;
+    return rest;
+  };
+
+  // --- findings ---------------------------------------------------------------------------
+
+  const TS_SQL = `export async function findOrders(req, res) {
+  const customer = req.query.customer;
+  const rows = await db.query(
+    "SELECT * FROM orders WHERE customer = '" + customer + "'",
+  );
+  res.json(rows);
+}`;
+  const TS_ROUTE = `router.get("/orders", requireSession, findOrders);
+router.get("/orders/:id", requireSession, getOrder);`;
+  const GO_ADMIN = `func (h *Handler) ExportUsers(w http.ResponseWriter, r *http.Request) {
+	// requireAdmin is applied by the router group
+	users, err := h.store.AllUsers(r.Context())
+	if err != nil {
+		http.Error(w, "internal", 500)
+		return
+	}
+	json.NewEncoder(w).Encode(users)
+}`;
+  const TS_SECRET = `const stripe = new Stripe("sk_live_[REDACTED]", {
+  apiVersion: "2024-06-20",
+});`;
+  const TEST_CODE = `import { test, expect } from "vitest";
+import { findOrders } from "../src/orders";
+
+test("quote in customer breaks out of the string", async () => {
+  const sql = [];
+  await findOrders({ query: { customer: "x' OR '1'='1" } }, { json() {} }, { query: (q) => sql.push(q) });
+  expect(sql[0]).toContain("OR '1'='1");
+});`;
+
+  const fact = (value, reason) => ({ value, reason });
+  const facts = (over = {}) => ({
+    reachability: fact("network", "The handler is registered on a public route."),
+    attack_complexity: fact("low", "No special conditions are needed."),
+    attack_requirements: fact("none", "Works against the default configuration."),
+    privileges_required: fact("none", "The route only needs a session; self-registration is open."),
+    user_interaction: fact("none", "No victim action is needed."),
+    confidentiality: fact("high", "All order rows can be read."),
+    integrity: fact("low", "Stacked statements are not enabled by the driver."),
+    availability: fact("none", "No effect."),
+    subsequent_confidentiality: fact("none", "No other system is reached."),
+    subsequent_integrity: fact("none", "No other system is reached."),
+    subsequent_availability: fact("none", "No other system is reached."),
+    sensitive_data: { value: "sensitive", reason: "Orders contain addresses.", asset_id: null },
+    ...over,
+  });
+
+  function mkFinding(p, o) {
+    const n = (numberSeq.get(p.id) ?? 0) + 1;
+    numberSeq.set(p.id, n);
+    const f = {
+      id: randomUUID(),
+      project_id: p.id,
+      number: n,
+      fingerprint: randomUUID().replaceAll("-", ""),
+      agent_class: "injection",
+      cwe: "CWE-89",
+      cwe_class: "sql_injection",
+      title: "Finding",
+      file_path: "src/orders.ts",
+      submodule_path: null,
+      symbol: null,
+      start_line: 3,
+      end_line: 5,
+      entry_points: [],
+      state: "new",
+      is_regression: false,
+      outcome: "exploitable",
+      needs_review_reason: null,
+      needs_review_note: null,
+      level: "critic",
+      severity: "high",
+      computed_severity: "high",
+      severity_rule_version: 1,
+      active_override: null,
+      pending_override: null,
+      facts: facts(),
+      cvss_vector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:L/VA:N/SC:N/SI:N/SA:N",
+      cvss_score: 8.7,
+      exploit_path: null,
+      description: null,
+      impact: null,
+      fix_proposal: null,
+      report_language: "en",
+      accepted_risk_reason: null,
+      review_date: null,
+      false_positive_reason: null,
+      assignee: null,
+      changed_since_decision: false,
+      evidence: [],
+      controls: [],
+      test: null,
+      first_seen_scan_id: p.firstScan,
+      last_seen_scan_id: p.lastScan,
+      last_verified_scan_id: p.lastScan,
+      threat_model_unapproved: false,
+      state_changed_by: null,
+      state_changed_at: ago(3),
+      created_at: ago(9),
+      updated_at: ago(2),
+      ...o,
+    };
+    findings.push(f);
+    events.set(f.id, [
+      {
+        id: ++eventSeq,
+        kind: "created",
+        scan_id: f.first_seen_scan_id,
+        actor_kind: "system",
+        actor: null,
+        data: {},
+        occurred_at: f.created_at,
+      },
+    ]);
+    comments.set(f.id, []);
+    return f;
+  }
+
+  const ev = (f, kind, actor, data = {}) => {
+    const e = {
+      id: ++eventSeq,
+      kind,
+      scan_id: null,
+      actor_kind: actor ? "user" : "system",
+      actor: actor ? ref(actor.id) : null,
+      data,
+      occurred_at: now(),
+    };
+    events.get(f.id).push(e);
+    return e;
+  };
+
+  const evidence = (file, start, code, role, commit, note = null) => ({
+    id: randomUUID(),
+    role,
+    file_path: file,
+    start_line: start,
+    end_line: start + code.split("\n").length - 1,
+    commit_sha: commit,
+    excerpt: code,
+    note,
+    position: 0,
+  });
+
+  function seed() {
+    const [p0, p1] = projects;
+    if (!p0) return;
+    const alice = byName("alice");
+    const dave = byName("dave");
+    p0.firstScan = null;
+
+    // project 1: history of scans
+    const sPartial = mkScan(p0, {
+      created_at: ago(2),
+      status: "partial",
+      partial_reasons: ["budget_exhausted", "tasks_failed"],
+      budget: budget(19.2, 0.8),
+      phases: phaseList("report", "partial", 180),
+      requested_by: ref(alice?.id),
+      gaps: true,
+      threat_model_unapproved: true,
+      submodules: [
+        {
+          path: "vendor/payments-sdk",
+          url_host: "github.com",
+          repo: "acme/payments-sdk",
+          commit_sha: "9f3c2a1",
+          status: "not_fetched",
+        },
+        {
+          path: "third_party/forks/lib",
+          url_host: "gitlab.example.test",
+          repo: null,
+          commit_sha: "b71d0e4",
+          status: "other_host",
+        },
+        {
+          path: "docs/theme",
+          url_host: "github.com",
+          repo: "acme/docs-theme",
+          commit_sha: "01ab34c",
+          status: "fetched",
+        },
+      ],
+      summary: {
+        new: 3,
+        fixed: 1,
+        regressions: 1,
+        protected: 1,
+        needs_review: 1,
+        open: 9,
+        by_severity: { critical: 1, high: 3, medium: 3, low: 1, info: 1 },
+      },
+      delta: { new: 3, fixed: 1, regressions: 1, open: 9 },
+      finished_at: ago(1.9),
+    });
+    const sDone = mkScan(p0, {
+      created_at: ago(5),
+      status: "completed",
+      budget: budget(8.1),
+      requested_by: null,
+      trigger: "schedule",
+      summary: {
+        new: 4,
+        fixed: 0,
+        regressions: 0,
+        protected: 1,
+        needs_review: 1,
+        open: 7,
+        by_severity: { critical: 1, high: 2, medium: 3, low: 1 },
+        library_mode: false,
+      },
+      delta: { new: 4, fixed: 0, regressions: 0, open: 7 },
+      finished_at: ago(4.9),
+    });
+    mkScan(p0, {
+      created_at: ago(7),
+      status: "failed",
+      phase: "source",
+      phases: phaseList("source", "stop", 60 * 24 * 7),
+      error_code: "repository_not_accessible",
+      error: "git ls-remote exited with status 128",
+      budget: budget(0),
+      requested_by: ref(alice?.id),
+      delta: null,
+      finished_at: ago(6.99),
+    });
+    mkScan(p0, {
+      created_at: ago(10),
+      status: "completed",
+      budget: budget(5.7),
+      trigger: "schedule",
+      summary: {
+        new: 6,
+        fixed: 0,
+        regressions: 0,
+        protected: 0,
+        needs_review: 0,
+        open: 6,
+        by_severity: { high: 2, medium: 3, low: 1 },
+      },
+      delta: { new: 6, fixed: 0, regressions: 0, open: 6 },
+      finished_at: ago(9.9),
+    });
+    mkScan(p0, {
+      created_at: ago(12),
+      status: "cancelled",
+      phase: "hunt",
+      phases: phaseList("hunt", "stop", 60 * 24 * 12),
+      budget: budget(1.2),
+      requested_by: ref(dave?.id),
+      cancel_requested_at: ago(11.99),
+      cancel_requested_by: ref(dave?.id),
+      finished_at: ago(11.98),
+    });
+    p0.firstScan = sDone.id;
+    p0.lastScan = sPartial.id;
+
+    // project 1: findings
+    const commit = sPartial.commit_sha;
+    mkFinding(p0, {
+      title: "SQL injection in order search",
+      severity: "critical",
+      computed_severity: "critical",
+      level: "isolated_test",
+      file_path: "src/orders.ts",
+      symbol: "findOrders",
+      cvss_score: 9.3,
+      description:
+        "The customer query parameter is concatenated into an SQL string, so a quote ends the string literal and the rest of the input becomes SQL.",
+      impact:
+        "An unauthenticated attacker can read every row of the orders table, including delivery addresses.",
+      fix_proposal:
+        "Use a parameterised query: db.query('SELECT * FROM orders WHERE customer = $1', [customer]).",
+      entry_points: ["GET /orders"],
+      exploit_path: {
+        entry_point: "GET /orders?customer=...",
+        steps: [
+          {
+            file: "src/routes.ts",
+            line: 1,
+            note: "The route hands the request to findOrders after a session check only.",
+          },
+          {
+            file: "src/orders.ts",
+            line: 2,
+            note: "The query parameter is read without validation.",
+          },
+        ],
+        sink: {
+          file: "src/orders.ts",
+          line: 5,
+          note: "The value is concatenated into the SQL string.",
+        },
+        attacker_control: "full",
+        path_broken_at: null,
+      },
+      evidence: [
+        evidence("src/routes.ts", 1, TS_ROUTE, "step", commit),
+        evidence("src/orders.ts", 1, TS_SQL, "sink", commit),
+      ],
+      test: { framework: "vitest", last_result: "demonstrated", runs: 2 },
+      assignee: ref(alice?.id),
+    });
+    const f2 = mkFinding(p0, {
+      title: "Broken access control on user export",
+      agent_class: "authz",
+      cwe: "CWE-862",
+      cwe_class: "missing_authorization",
+      severity: "high",
+      computed_severity: "high",
+      file_path: "internal/users/export.go",
+      symbol: "ExportUsers",
+      start_line: 1,
+      end_line: 9,
+      state: "confirmed",
+      description: "Any signed-in user can download the full user list.",
+      impact: "Personal data of all users leaks to every account.",
+      fix_proposal: "Check the admin role in the handler instead of relying on the router group.",
+      is_regression: true,
+      exploit_path: {
+        entry_point: "GET /admin/users/export",
+        steps: [
+          {
+            file: "internal/users/export.go",
+            line: 2,
+            note: "The comment says the router applies requireAdmin, but the route was moved out of that group.",
+          },
+        ],
+        sink: {
+          file: "internal/users/export.go",
+          line: 3,
+          note: "All users are loaded and returned.",
+        },
+        attacker_control: "none",
+        path_broken_at: null,
+      },
+      evidence: [evidence("internal/users/export.go", 1, GO_ADMIN, "sink", commit)],
+      assignee: ref(dave?.id),
+    });
+    ev(f2, "regression", null, { reason: "Found again after it was fixed in an earlier scan." });
+    ev(f2, "state_changed", alice, { from: "new", to: "confirmed" });
+    mkFinding(p0, {
+      title: "Hard-coded payment provider key",
+      agent_class: "secrets_crypto",
+      cwe: "CWE-798",
+      cwe_class: "hardcoded_credentials",
+      severity: "high",
+      computed_severity: "high",
+      file_path: "src/billing/stripe.ts",
+      start_line: 1,
+      end_line: 3,
+      state: "confirmed",
+      level: "code_only",
+      description: "A live API key is committed in the source. The value is redacted here.",
+      impact: "Anyone with read access to the repository can charge and refund payments.",
+      fix_proposal: "Revoke the key, load it from the environment and add a secret scanning hook.",
+      evidence: [evidence("src/billing/stripe.ts", 1, TS_SECRET, "source", commit)],
+    });
+    mkFinding(p0, {
+      title: "Admin API reachable without authentication",
+      agent_class: "authz",
+      cwe: "CWE-306",
+      severity: "medium",
+      computed_severity: "critical",
+      outcome: "protected",
+      file_path: "src/admin/router.ts",
+      start_line: 10,
+      end_line: 22,
+      description: "The admin router exposes a user management route.",
+      impact: "Would allow account takeover if the middleware were missing.",
+      controls: [
+        {
+          id: randomUUID(),
+          kind: "authentication",
+          file_path: "src/middleware/session.ts",
+          symbol: "requireSession",
+          description:
+            "The gateway rejects requests without a valid session before they reach the admin router.",
+          status: "present",
+        },
+        {
+          id: randomUUID(),
+          kind: "network",
+          file_path: "deploy/ingress.yaml",
+          symbol: null,
+          description: "The admin path is only routed on the internal ingress.",
+          status: "present",
+        },
+      ],
+      exploit_path: {
+        entry_point: "POST /admin/users",
+        steps: [],
+        sink: null,
+        attacker_control: "full",
+        path_broken_at: {
+          file: "src/middleware/session.ts",
+          line: 31,
+          why: "Unauthenticated requests are answered with 401 before the router.",
+        },
+      },
+    });
+    mkFinding(p0, {
+      title: "Possible server-side request forgery in webhook test",
+      agent_class: "injection",
+      cwe: "CWE-918",
+      severity: "medium",
+      computed_severity: "medium",
+      outcome: "needs_review",
+      needs_review_reason: "critic_undecided",
+      needs_review_note:
+        "The URL allow-list is built from a database value the scanner could not see.",
+      level: "code_only",
+      file_path: "src/webhooks/test.ts",
+      start_line: 12,
+      end_line: 20,
+      description: "The webhook test endpoint fetches a user-supplied URL.",
+    });
+    const f6 = mkFinding(p0, {
+      title: "Session cookie without Secure attribute",
+      agent_class: "configuration",
+      cwe: "CWE-614",
+      severity: "high",
+      computed_severity: "medium",
+      file_path: "src/session.ts",
+      start_line: 40,
+      end_line: 44,
+      description: "The session cookie is set without the Secure flag.",
+      impact: "The cookie can be sent over plain HTTP.",
+    });
+    const ov = {
+      id: randomUUID(),
+      finding_id: f6.id,
+      proposed_severity: "low",
+      reason:
+        "The service only listens behind the TLS-terminating proxy; plain HTTP is never reachable.",
+      requested_by: ref(alice?.id),
+      status: "pending",
+      decided_by: null,
+      decided_at: null,
+      decision_note: null,
+      created_at: ago(1),
+    };
+    overrides.push(ov);
+    f6.pending_override = ov;
+    ev(f6, "override_proposed", alice, { severity: "low", reason: ov.reason });
+    const f7 = mkFinding(p0, {
+      title: "Verbose error pages expose stack traces",
+      agent_class: "configuration",
+      cwe: "CWE-209",
+      severity: "low",
+      computed_severity: "medium",
+      file_path: "src/errors.ts",
+      start_line: 5,
+      end_line: 9,
+      description: "Unhandled errors render the stack trace to the client.",
+    });
+    f7.active_override = {
+      id: randomUUID(),
+      finding_id: f7.id,
+      proposed_severity: "low",
+      reason: "Stack traces contain no secrets in this deployment.",
+      requested_by: ref(alice?.id),
+      status: "approved",
+      decided_by: ref(ctx.users().find((u) => u.role === "admin")?.id),
+      decided_at: ago(2),
+      decision_note: "Agreed.",
+      created_at: ago(3),
+    };
+    mkFinding(p0, {
+      title: "Dev-only debug route",
+      agent_class: "configuration",
+      cwe: "CWE-489",
+      severity: "low",
+      computed_severity: "low",
+      state: "false_positive",
+      false_positive_reason: "The route is compiled out of production builds (see build tags).",
+      file_path: "src/debug.ts",
+      start_line: 1,
+      end_line: 4,
+    });
+    mkFinding(p0, {
+      title: "Outdated TLS minimum version",
+      agent_class: "configuration",
+      cwe: "CWE-326",
+      severity: "medium",
+      computed_severity: "medium",
+      state: "accepted_risk",
+      accepted_risk_reason: "Required by a legacy partner; scheduled for retirement.",
+      review_date: new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10),
+      file_path: "deploy/nginx.conf",
+      start_line: 22,
+      end_line: 22,
+    });
+    mkFinding(p0, {
+      title: "Open redirect after login",
+      agent_class: "injection",
+      cwe: "CWE-601",
+      severity: "medium",
+      computed_severity: "medium",
+      state: "fixed",
+      file_path: "src/auth/login.ts",
+      start_line: 55,
+      end_line: 60,
+    });
+    mkFinding(p0, {
+      title: "Prototype pollution in vendored payments SDK",
+      agent_class: "injection",
+      cwe: "CWE-1321",
+      severity: "high",
+      computed_severity: "high",
+      submodule_path: "docs/theme",
+      file_path: "lib/merge.js",
+      start_line: 8,
+      end_line: 14,
+      level: "critic",
+      description: "The deep merge helper copies the __proto__ key.",
+    });
+    mkFinding(p0, {
+      title: "Known vulnerable dependency: lodash 4.17.15",
+      agent_class: "dependencies",
+      cwe: "CWE-1321",
+      severity: "low",
+      computed_severity: "low",
+      file_path: "package-lock.json",
+      start_line: null,
+      end_line: null,
+      changed_since_decision: true,
+      level: "code_only",
+      description:
+        "The lockfile pins a lodash version with a published prototype pollution advisory.",
+    });
+    mkFinding(p0, {
+      title: "Missing rate limit on password reset",
+      agent_class: "business_logic",
+      cwe: "CWE-307",
+      severity: "info",
+      computed_severity: "info",
+      file_path: "src/auth/reset.ts",
+      start_line: 3,
+      end_line: 30,
+      level: "code_only",
+    });
+    const f1 = findings.find((f) => f.number === 1);
+    tests.set(f1.id, {
+      test: {
+        id: randomUUID(),
+        framework: "vitest",
+        file_path: "tests/orders.injection.test.ts",
+        code: TEST_CODE,
+        target_package: null,
+        created_scan_id: sDone.id,
+        review: null,
+        created_at: ago(4.9),
+      },
+      runs: [
+        {
+          id: randomUUID(),
+          scan_id: sDone.id,
+          purpose: "confirm",
+          result: "demonstrated",
+          exit_code: 0,
+          output_tail: "1 passed (1)\n",
+          duration_ms: 1840,
+          created_at: ago(4.9),
+        },
+        {
+          id: randomUUID(),
+          scan_id: sPartial.id,
+          purpose: "confirm",
+          result: "demonstrated",
+          exit_code: 0,
+          output_tail: "1 passed (1)\n",
+          duration_ms: 1760,
+          created_at: ago(1.9),
+        },
+      ],
+    });
+    ev(f1, "level_changed", null, { from: "critic", to: "isolated_test" });
+    comments.get(f1.id).push({
+      id: randomUUID(),
+      finding_id: f1.id,
+      author: ref(alice?.id),
+      body: "Reproduced locally with the test. Fix is going into the next release.",
+      created_at: ago(1),
+      edited_at: null,
+    });
+
+    // candidates and hits of the partial scan
+    const cand = (o) =>
+      candidates.push({
+        id: randomUUID(),
+        scan_id: sPartial.id,
+        agent_class: "injection",
+        cwe: "CWE-79",
+        title: "Candidate",
+        file_path: "src/views/profile.ts",
+        symbol: null,
+        start_line: 10,
+        end_line: 12,
+        claim: "",
+        status: "rejected",
+        finding_id: null,
+        created_at: ago(1.95),
+        ...o,
+      });
+    cand({
+      title: "Reflected XSS in profile page",
+      claim: "The name is rendered without escaping.",
+      status: "rejected",
+    });
+    cand({
+      title: "Command injection in export job",
+      agent_class: "injection",
+      cwe: "CWE-78",
+      file_path: "src/jobs/export.ts",
+      claim: "The file name reaches a shell command.",
+      status: "unverified_budget",
+    });
+    cand({
+      title: "Insecure direct object reference on invoices",
+      agent_class: "authz",
+      cwe: "CWE-639",
+      file_path: "src/invoices.ts",
+      claim: "The invoice id is not checked against the owner.",
+      status: "unverified_budget",
+    });
+    cand({
+      title: "Weak password hashing",
+      agent_class: "secrets_crypto",
+      cwe: "CWE-916",
+      file_path: "src/auth/hash.ts",
+      claim: "MD5 is used for password hashes.",
+      status: "unverified_time",
+    });
+    const hit = (i, o) =>
+      hits.push({
+        id: i,
+        scan_id: sPartial.id,
+        tool: "semgrep",
+        rule_id: "css.ts.express.open-redirect",
+        file_path: "src/auth/login.ts",
+        start_line: 55,
+        end_line: 55,
+        tool_severity: "WARNING",
+        message: "Redirect target comes from the request.",
+        cwe: ["CWE-601"],
+        package: null,
+        package_version: null,
+        advisory_id: null,
+        disposition: "used_in_candidate",
+        ...o,
+      });
+    hit(1, {});
+    hit(2, {
+      tool: "gitleaks",
+      rule_id: "generic-api-key",
+      file_path: "src/billing/stripe.ts",
+      start_line: 1,
+      message: "Possible API key (value redacted).",
+      disposition: "used_in_candidate",
+    });
+    hit(3, {
+      tool: "trivy",
+      rule_id: "CVE-2021-23337",
+      file_path: "package-lock.json",
+      start_line: null,
+      end_line: null,
+      message: "lodash: command injection in template.",
+      package: "lodash",
+      package_version: "4.17.15",
+      advisory_id: "GHSA-35jh-r3h4-6jhm",
+      disposition: "not_reviewed",
+    });
+    hit(4, {
+      rule_id: "css.go.http.cors-wildcard",
+      file_path: "internal/server/cors.go",
+      start_line: 18,
+      message: "CORS allows every origin.",
+      disposition: "not_reviewed",
+    });
+    hit(5, {
+      rule_id: "css.ts.crypto.md5",
+      file_path: "src/auth/hash.ts",
+      start_line: 7,
+      message: "MD5 is not suitable for passwords.",
+      disposition: "dismissed_by_hunter",
+    });
+
+    // project 2: a running scan
+    if (p1) {
+      p1.firstScan = null;
+      mkScan(p1, {
+        created_at: ago(0.01),
+        started_at: ago(0.008),
+        status: "running",
+        phase: "hunt",
+        finished_at: null,
+        budget: budget(3.2, 1.1, 10 * USD),
+        phases: phaseList("hunt", "running", 12),
+        requested_by: ref(alice?.id),
+        estimate: { cost_micros: 6_400_000, units: 230, tasks: 510, tiers_fit: ["full"] },
+        summary: null,
+        delta: null,
+      });
+      mkScan(p1, {
+        created_at: ago(4),
+        status: "completed",
+        budget: budget(4.4, 0, 10 * USD),
+        summary: {
+          new: 2,
+          fixed: 0,
+          regressions: 0,
+          protected: 0,
+          needs_review: 0,
+          open: 2,
+          by_severity: { medium: 1, low: 1 },
+          library_mode: true,
+        },
+        delta: { new: 2, fixed: 0, regressions: 0, open: 2 },
+        finished_at: ago(3.9),
+      });
+      p1.lastScan = scans.find((s) => s.project_id === p1.id).id;
+      p1.firstScan = p1.lastScan;
+      mkFinding(p1, {
+        title: "Missing CSRF token on cart update",
+        agent_class: "authz",
+        cwe: "CWE-352",
+        severity: "medium",
+        computed_severity: "medium",
+        file_path: "app/cart/route.ts",
+        start_line: 14,
+        end_line: 22,
+        level: "critic",
+      });
+      mkFinding(p1, {
+        title: "Debug logging of card BIN",
+        agent_class: "configuration",
+        cwe: "CWE-532",
+        severity: "low",
+        computed_severity: "low",
+        file_path: "lib/log.ts",
+        start_line: 6,
+        end_line: 8,
+        level: "code_only",
+      });
+    }
+  }
+
+  // --- views ---------------------------------------------------------------------------------
+
+  const listFinding = (f) => ({
+    id: f.id,
+    number: f.number,
+    title: f.title,
+    agent_class: f.agent_class,
+    cwe: f.cwe,
+    file_path: f.file_path,
+    submodule_path: f.submodule_path,
+    symbol: f.symbol,
+    state: f.state,
+    is_regression: f.is_regression,
+    outcome: f.outcome,
+    needs_review_reason: f.needs_review_reason,
+    level: f.level,
+    severity: f.severity,
+    computed_severity: f.computed_severity,
+    override_active: !!f.active_override,
+    assignee: f.assignee,
+    changed_since_decision: f.changed_since_decision,
+    review_date: f.review_date,
+    threat_model_unapproved: f.threat_model_unapproved,
+    updated_at: f.updated_at,
+  });
+  const findingView = (f) => {
+    const { override_active: _o, ...rest } = f;
+    return rest;
+  };
+
+  function findFinding(u, p) {
+    const f = p.id
+      ? findings.find((x) => x.id === p.id)
+      : findings.find((x) => x.project_id === p.project_id && x.number === p.number);
+    if (!f) throw err(404, "not_found");
+    const project = projectFor(u, f.project_id);
+    return [f, project];
+  }
+  function requireResolver(u, project) {
+    if (access(u, project) === "reader") throw err(403, "forbidden");
+  }
+  const touch = (f, project) => {
+    f.updated_at = now();
+    publishProject("finding.updated", project, {
+      project_id: project.id,
+      finding_id: f.id,
+      changed: ["state"],
+    });
+  };
+  const reasonOf = (p) => {
+    const r = String(p.reason ?? "").trim();
+    if (!r)
+      throw err(400, "validation_failed", { fields: [{ field: "reason", reason: "required" }] });
+    return r;
+  };
+
+  // --- scan simulation --------------------------------------------------------------------------
+
+  function simulate(s, project) {
+    let step = 0;
+    s.timer = setInterval(() => {
+      step += 1;
+      const phase = STEPPER[Math.min(step, STEPPER.length) - 1];
+      if (s.status === "cancelled" || step > STEPPER.length + 1) {
+        clearInterval(s.timer);
+        return;
+      }
+      if (step > STEPPER.length) {
+        clearInterval(s.timer);
+        s.status = "completed";
+        s.phase = "done";
+        s.finished_at = now();
+        s.phases = s.phases.map((x) => ({
+          ...x,
+          status: "done",
+          finished_at: now(),
+          detail: null,
+        }));
+        s.budget = budget(4.8);
+        s.summary = {
+          new: 1,
+          fixed: 0,
+          regressions: 0,
+          protected: 0,
+          needs_review: 0,
+          open: 8,
+          by_severity: { critical: 1, high: 3, medium: 3, low: 1 },
+        };
+        s.delta = { new: 1, fixed: 0, regressions: 0, open: 8 };
+        publishProject("scan.finished", project, {
+          project_id: project.id,
+          scan_id: s.id,
+          status: "completed",
+        });
+        return;
+      }
+      s.status = "running";
+      s.phase = phase;
+      s.phases = STEPPER.map((x, i) => ({
+        phase: x,
+        status: i < step - 1 ? "done" : i === step - 1 ? "running" : "pending",
+        started_at: i <= step - 1 ? now() : null,
+        finished_at: i < step - 1 ? now() : null,
+        detail: x === "hunt" && i === step - 1 ? { done: 40, total: 120 } : null,
+      }));
+      s.budget = budget(step * 0.4, 0.5);
+      publishProject("scan.updated", project, {
+        project_id: project.id,
+        scan_id: s.id,
+        status: s.status,
+        phase,
+      });
+      publishProject("scan.progress", project, {
+        project_id: project.id,
+        scan_id: s.id,
+        phase,
+        done: step,
+        total: STEPPER.length,
+      });
+    }, 600);
+  }
+
+  // --- coverage -----------------------------------------------------------------------------------
+
+  const FILES = {
+    "src/orders.ts": [
+      ["findOrders", 1, "budget"],
+      ["getOrder", 1, null],
+    ],
+    "src/invoices.ts": [
+      ["listInvoices", 1, "budget"],
+      ["getInvoice", 1, "budget"],
+      ["voidInvoice", 2, "task_failed"],
+    ],
+    "src/jobs/export.ts": [["runExport", 2, "budget"]],
+    "src/auth/hash.ts": [["hashPassword", 1, "time_limit"]],
+    "src/auth/login.ts": [["login", 1, null]],
+    "src/views/profile.ts": [
+      ["renderProfile", 2, "budget"],
+      ["renderAvatar", 2, "budget"],
+    ],
+    "internal/users/export.go": [["ExportUsers", 1, null]],
+    "internal/server/cors.go": [["WithCORS", 1, "budget"]],
+    "internal/billing/refund.go": [["Refund", 1, "too_large"]],
+    "vendor/legacy/merge.js": [["deepMerge", 3, "budget"]],
+  };
+
+  function coverageNodes(prefix, gapsOnly) {
+    const out = new Map();
+    const base = prefix ? `${prefix}/` : "";
+    for (const [file, units] of Object.entries(FILES)) {
+      if (prefix === file) {
+        return units
+          .map(([name, tier, reason]) => ({
+            path: `${file}#${name}`,
+            kind: "unit",
+            units: 1,
+            units_complete: reason ? 0 : 1,
+            gaps: reason ? 1 : 0,
+            reasons: reason ? [reason] : [],
+            tier,
+          }))
+          .filter((n) => !gapsOnly || n.gaps > 0);
+      }
+      if (!file.startsWith(base)) continue;
+      const rest = file.slice(base.length);
+      const seg = rest.split("/")[0];
+      const isFile = !rest.includes("/");
+      const path = `${base}${seg}`;
+      let n = out.get(path);
+      if (!n) {
+        n = {
+          path,
+          kind: isFile ? "file" : "dir",
+          units: 0,
+          units_complete: 0,
+          gaps: 0,
+          reasons: [],
+          tier: null,
+        };
+        out.set(path, n);
+      }
+      for (const [, , reason] of units) {
+        n.units += 1;
+        if (reason) {
+          n.gaps += 1;
+          if (!n.reasons.includes(reason)) n.reasons.push(reason);
+        } else n.units_complete += 1;
+      }
+    }
+    return [...out.values()]
+      .filter((n) => !gapsOnly || n.gaps > 0)
+      .sort((a, b) => b.gaps - a.gaps || a.path.localeCompare(b.path));
+  }
+
+  // --- methods ----------------------------------------------------------------------------------------
+
+  const scanFor = (u, id) => {
+    const s = scans.find((x) => x.id === id);
+    if (!s) throw err(404, "not_found");
+    projectFor(u, s.project_id);
+    return s;
+  };
+
+  const methods = {
+    "scans.list": ({ u, p }) => {
+      projectFor(u, p.project_id);
+      const limit = Math.min(100, Math.max(1, Number(p.limit ?? 20)));
+      let items = scans.filter((s) => s.project_id === p.project_id);
+      if (p.status) items = items.filter((s) => s.status === p.status);
+      if (p.before) items = items.filter((s) => Date.parse(s.created_at) < Date.parse(p.before));
+      const slice = items.slice(0, limit);
+      return {
+        items: slice.map(listItem),
+        next_before: items.length > limit ? (slice.at(-1)?.created_at ?? null) : null,
+      };
+    },
+    "scans.get": ({ u, p }) => scanView(scanFor(u, p.id)),
+    "scans.start": ({ u, p }) => {
+      const project = projectFor(u, p.project_id);
+      requireResolver(u, project);
+      if (
+        scans.some((s) => s.project_id === project.id && ["queued", "running"].includes(s.status))
+      )
+        throw err(409, "conflict");
+      if (!projectView(u, project).scan_ready)
+        throw err(400, "validation_failed", {
+          fields: [{ field: "credential_required", reason: "required" }],
+        });
+      const recent = scans.filter(
+        (s) =>
+          s.project_id === project.id &&
+          s.trigger === "manual" &&
+          Date.now() - Date.parse(s.created_at) < 86400000,
+      ).length;
+      if (u.role !== "admin" && recent >= 4)
+        throw err(429, "too_many_requests", { retry_after_seconds: 3600 });
+      const s = mkScan(project, {
+        created_at: now(),
+        started_at: now(),
+        status: "queued",
+        phase: "queued",
+        phases: [],
+        finished_at: null,
+        budget: budget(0, 0),
+        requested_by: ref(u.id),
+        summary: null,
+        delta: null,
+      });
+      publishProject("scan.created", project, { project_id: project.id, scan_id: s.id });
+      simulate(s, project);
+      return scanView(s);
+    },
+    "scans.cancel": ({ u, p }) => {
+      const s = scanFor(u, p.id);
+      const project = projectFor(u, s.project_id);
+      requireResolver(u, project);
+      if (!["queued", "running"].includes(s.status)) throw err(409, "conflict");
+      s.cancel_requested_at = now();
+      s.cancel_requested_by = ref(u.id);
+      s.status = "cancelled";
+      s.finished_at = now();
+      clearInterval(s.timer);
+      publishProject("scan.updated", project, {
+        project_id: project.id,
+        scan_id: s.id,
+        status: s.status,
+        phase: s.phase,
+      });
+      return scanView(s);
+    },
+    "scans.coverage": ({ u, p }) => {
+      const s = scanFor(u, p.scan_id);
+      const per = Math.min(200, Math.max(1, Number(p.per_page ?? 50)));
+      const pg = Math.max(1, Number(p.page ?? 1));
+      const all = s.gaps ? coverageNodes(p.path_prefix ?? "", !!p.gaps_only) : [];
+      return {
+        items: all.slice((pg - 1) * per, pg * per),
+        page: pg,
+        per_page: per,
+        total: all.length,
+        submodules: s.submodules.filter((m) => m.status !== "fetched").map((m) => m.path),
+        parse_failures: s.gaps ? ["src/legacy/templates.erb.ts", "internal/gen/schema_gen.go"] : [],
+      };
+    },
+    "scans.candidates": ({ u, p }) => {
+      const s = scanFor(u, p.scan_id);
+      const shown = ["rejected", "unverified_budget", "unverified_time"];
+      const wanted = p.statuses?.length ? shown.filter((x) => p.statuses.includes(x)) : shown;
+      return page(
+        candidates.filter((c) => c.scan_id === s.id && wanted.includes(c.status)),
+        p,
+      );
+    },
+    "scans.analyser_hits": ({ u, p }) => {
+      const s = scanFor(u, p.scan_id);
+      let items = hits.filter((h) => h.scan_id === s.id);
+      if (p.tool) items = items.filter((h) => h.tool === p.tool);
+      if (p.disposition) items = items.filter((h) => h.disposition === p.disposition);
+      return page(
+        items.map(({ scan_id: _s, ...h }) => h),
+        p,
+      );
+    },
+    "scans.usage": ({ u, p }) => {
+      const s = scanFor(u, p.id);
+      const spent = s.budget.cost_spent_micros;
+      const row = (agent_group, model_name, calls, share, failed = 0) => ({
+        agent_group,
+        model_name,
+        calls,
+        input_tokens: Math.round(s.budget.tokens_in * share),
+        output_tokens: Math.round(s.budget.tokens_out * share),
+        cost_micros: Math.round(spent * share),
+        failed_calls: failed,
+      });
+      return {
+        scan_id: s.id,
+        rows:
+          spent === 0
+            ? []
+            : [
+                row("mapping", "claude-sonnet-4", 6, 0.08),
+                row("planner", "gpt-4.1-mini", 14, 0.04),
+                row("hunters", "gpt-4.1-mini", 212, 0.55, 3),
+                row("critic", "claude-sonnet-4", 41, 0.3, 1),
+                row("reporter", "claude-sonnet-4", 9, 0.03),
+              ],
+        budget: s.budget,
+      };
+    },
+    "scans.llm_calls": ({ u, p }) => {
+      if (u.role !== "admin") throw err(403, "forbidden");
+      scanFor(u, p.scan_id);
+      const mk = (id, group, model, outcome) => ({
+        id,
+        task_id: null,
+        agent_group: group,
+        model_name: model,
+        prompt_id: `${group}.v1`,
+        prompt_version: "3",
+        attempt: 1,
+        outcome,
+        input_tokens: 1800,
+        output_tokens: 240,
+        cost_micros: 4200,
+        cost_source: "computed",
+        temperature_applied: true,
+        seed_applied: false,
+        latency_ms: 2300,
+        has_payload: false,
+        created_at: ago(1.95 - id / 10000),
+      });
+      return {
+        items: [
+          mk(3, "critic", "claude-sonnet-4", "ok"),
+          mk(2, "hunters", "gpt-4.1-mini", "schema_invalid"),
+          mk(1, "hunters", "gpt-4.1-mini", "ok"),
+        ],
+        next_before_id: null,
+      };
+    },
+
+    "findings.list": ({ u, p }) => {
+      projectFor(u, p.project_id);
+      let items = findings.filter((f) => f.project_id === p.project_id);
+      const inList = (key, val) => (items = items.filter((f) => val.includes(f[key])));
+      if (p.states?.length) inList("state", p.states);
+      if (p.outcomes?.length) inList("outcome", p.outcomes);
+      if (p.severities?.length) inList("severity", p.severities);
+      if (p.levels?.length) inList("level", p.levels);
+      if (p.classes?.length) inList("agent_class", p.classes);
+      if (p.regression) items = items.filter((f) => f.is_regression);
+      if (p.assignee_id) items = items.filter((f) => f.assignee?.id === p.assignee_id);
+      if (p.changed_since_decision) items = items.filter((f) => f.changed_since_decision);
+      if (p.review_due)
+        items = items.filter(
+          (f) =>
+            f.review_date &&
+            f.review_date <= new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+        );
+      if (p.path_prefix) items = items.filter((f) => f.file_path.startsWith(p.path_prefix));
+      if (p.q) {
+        const q = String(p.q).toLowerCase();
+        items = items.filter((f) =>
+          `${f.title} ${f.file_path} ${f.description ?? ""}`.toLowerCase().includes(q),
+        );
+      }
+      const sort = p.sort ?? "severity";
+      items = [...items].sort((a, b) => {
+        if (sort === "newest") return Date.parse(b.created_at) - Date.parse(a.created_at);
+        if (sort === "oldest") return Date.parse(a.created_at) - Date.parse(b.created_at);
+        if (sort === "path") return a.file_path.localeCompare(b.file_path);
+        if (sort === "number") return a.number - b.number;
+        return SEV.indexOf(b.severity) - SEV.indexOf(a.severity) || a.number - b.number;
+      });
+      return page(items.map(listFinding), p);
+    },
+    "findings.get": ({ u, p }) => {
+      const [f] = findFinding(u, p);
+      return findingView(f);
+    },
+    "findings.history": ({ u, p }) => {
+      const [f] = findFinding(u, p);
+      const limit = Math.min(200, Number(p.limit ?? 50));
+      const all = [...(events.get(f.id) ?? [])].reverse();
+      return {
+        items: all.slice(0, limit),
+        next_before_id: all.length > limit ? (all[limit - 1]?.id ?? null) : null,
+      };
+    },
+    "findings.comments.list": ({ u, p }) => {
+      const [f] = findFinding(u, p);
+      return comments.get(f.id) ?? [];
+    },
+    "findings.comments.create": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      const body = String(p.body ?? "").trim();
+      if (!body)
+        throw err(400, "validation_failed", { fields: [{ field: "body", reason: "required" }] });
+      const c = {
+        id: randomUUID(),
+        finding_id: f.id,
+        author: ref(u.id),
+        body,
+        created_at: now(),
+        edited_at: null,
+      };
+      comments.get(f.id).push(c);
+      ev(f, "comment", u);
+      publishProject("finding.commented", project, { project_id: project.id, finding_id: f.id });
+      return c;
+    },
+    "findings.set_state": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      if (p.state === "fixed")
+        throw err(400, "validation_failed", {
+          fields: [{ field: "state", reason: "invalid_format" }],
+        });
+      const open = ["new", "confirmed"].includes(f.state);
+      if (p.state === "confirmed") {
+        if (f.state !== "new") throw err(409, "conflict");
+      } else if (p.state === "new") {
+        if (open) throw err(409, "conflict");
+        reasonOf(p);
+      } else {
+        if (!open) throw err(409, "conflict");
+        reasonOf(p);
+      }
+      const from = f.state;
+      f.state = p.state;
+      f.state_changed_by = ref(u.id);
+      f.state_changed_at = now();
+      f.false_positive_reason = p.state === "false_positive" ? String(p.reason).trim() : null;
+      f.accepted_risk_reason = p.state === "accepted_risk" ? String(p.reason).trim() : null;
+      f.review_date = p.state === "accepted_risk" ? (p.review_date ?? null) : null;
+      ev(f, p.state === "new" ? "reopened" : "state_changed", u, {
+        from,
+        to: p.state,
+        reason: p.reason ?? undefined,
+      });
+      touch(f, project);
+      return findingView(f);
+    },
+    "findings.assign": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      if (p.assignee_id) {
+        const target = findUser(p.assignee_id);
+        const ok =
+          target &&
+          (target.role === "admin" ||
+            (members.get(project.id) ?? []).some((m) => m.user_id === target.id));
+        if (!ok)
+          throw err(400, "validation_failed", {
+            fields: [{ field: "assignee_id", reason: "not_found" }],
+          });
+      }
+      f.assignee = ref(p.assignee_id);
+      ev(f, "assigned", u, { to: f.assignee?.display_name ?? "—" });
+      touch(f, project);
+      return findingView(f);
+    },
+    "findings.resolve_review": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      if (f.outcome !== "needs_review") throw err(409, "conflict");
+      if (p.action === "confirm") {
+        f.outcome = "exploitable";
+        f.state = "confirmed";
+        f.needs_review_reason = null;
+        f.needs_review_note = null;
+        ev(f, "outcome_changed", u, {
+          from: "needs_review",
+          to: "exploitable",
+          note: p.note ?? undefined,
+        });
+      } else if (p.action === "false_positive") {
+        if (!String(p.note ?? "").trim())
+          throw err(400, "validation_failed", { fields: [{ field: "note", reason: "required" }] });
+        f.state = "false_positive";
+        f.false_positive_reason = String(p.note).trim();
+        ev(f, "state_changed", u, { from: "new", to: "false_positive", reason: p.note });
+      }
+      touch(f, project);
+      return findingView(f);
+    },
+    "findings.reverify": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      if (
+        scans.some((s) => s.target_finding_id === f.id && ["queued", "running"].includes(s.status))
+      )
+        throw err(409, "conflict");
+      const recent = scans.filter(
+        (s) =>
+          s.project_id === project.id &&
+          s.trigger === "reverify" &&
+          Date.now() - Date.parse(s.created_at) < 86400000,
+      ).length;
+      if (u.role !== "admin" && recent >= 20) throw err(429, "too_many_requests");
+      const s = mkScan(project, {
+        kind: "reverify",
+        trigger: "reverify",
+        target_finding_id: f.id,
+        created_at: now(),
+        status: "queued",
+        phase: "queued",
+        phases: [],
+        finished_at: null,
+        budget: budget(0, 0, 2 * USD),
+        requested_by: ref(u.id),
+        summary: null,
+        delta: null,
+      });
+      ev(f, "reverify_requested", u, { note: p.note ?? undefined });
+      publishProject("scan.created", project, { project_id: project.id, scan_id: s.id });
+      simulate(s, project);
+      touch(f, project);
+      return scanView(s);
+    },
+    "findings.severity.propose": ({ u, p }) => {
+      const [f, project] = findFinding(u, p);
+      requireResolver(u, project);
+      const reason = String(p.reason ?? "").trim();
+      if (reason.length < 10 || reason.length > 4000)
+        throw err(400, "validation_failed", {
+          fields: [{ field: "reason", reason: reason ? "too_short" : "required" }],
+        });
+      if (f.pending_override) throw err(409, "conflict");
+      const o = {
+        id: randomUUID(),
+        finding_id: f.id,
+        proposed_severity: p.severity,
+        reason,
+        requested_by: ref(u.id),
+        status: "pending",
+        decided_by: null,
+        decided_at: null,
+        decision_note: null,
+        created_at: now(),
+      };
+      overrides.push(o);
+      f.pending_override = o;
+      ev(f, "override_proposed", u, { severity: p.severity, reason });
+      publishProject("severity_override.updated", project, {
+        project_id: project.id,
+        finding_id: f.id,
+      });
+      touch(f, project);
+      return o;
+    },
+    "findings.severity.decide": ({ u, p }) => {
+      const o = overrides.find((x) => x.id === p.request_id);
+      const f = o && findings.find((x) => x.id === o.finding_id);
+      if (!f) throw err(404, "not_found");
+      const project = projectFor(u, f.project_id);
+      if (u.role !== "admin") throw err(403, "forbidden");
+      if (o.status !== "pending") throw err(409, "conflict");
+      o.status = p.approve ? "approved" : "rejected";
+      o.decided_by = ref(u.id);
+      o.decided_at = now();
+      o.decision_note = p.note ?? null;
+      f.pending_override = null;
+      if (p.approve) {
+        f.active_override = o;
+        f.severity = o.proposed_severity;
+      }
+      ev(f, p.approve ? "override_approved" : "override_rejected", u, {
+        severity: o.proposed_severity,
+        note: p.note ?? undefined,
+      });
+      publishProject("severity_override.updated", project, {
+        project_id: project.id,
+        finding_id: f.id,
+      });
+      touch(f, project);
+      return o;
+    },
+    "findings.severity.withdraw": ({ u, p }) => {
+      const o = overrides.find((x) => x.id === p.id);
+      const f = o && findings.find((x) => x.id === o.finding_id);
+      if (!f) throw err(404, "not_found");
+      const project = projectFor(u, f.project_id);
+      requireResolver(u, project);
+      if (o.requested_by?.id !== u.id) throw err(403, "forbidden");
+      if (o.status !== "pending") throw err(409, "conflict");
+      o.status = "withdrawn";
+      f.pending_override = null;
+      ev(f, "override_withdrawn", u);
+      publishProject("severity_override.updated", project, {
+        project_id: project.id,
+        finding_id: f.id,
+      });
+      touch(f, project);
+      return o;
+    },
+    "findings.test.get": ({ u, p }) => {
+      const [f] = findFinding(u, p);
+      return tests.get(f.id) ?? { test: null, runs: [] };
+    },
+  };
+
+  // Only what the WP10 screens call from the threat model; WP9's block overrides these.
+  const fallbackMethods = {
+    "threat_models.versions": ({ u, p }) => {
+      projectFor(u, p.project_id);
+      return [
+        {
+          id: "00000000-0000-4000-8000-0000000000a1",
+          version_no: 2,
+          status: "approved",
+          origin: "mapping",
+          generated_by_scan_id: null,
+          decided_by: null,
+          decided_at: ago(5),
+          created_at: ago(6),
+        },
+      ];
+    },
+    "threat_models.get": ({ u, p }) => {
+      projectFor(u, p.project_id);
+      return {
+        id: "00000000-0000-4000-8000-0000000000a1",
+        project_id: p.project_id,
+        version_no: 2,
+        status: "approved",
+        origin: "mapping",
+        content: {
+          application: { type: "web_api", purpose: "Payments API" },
+          assets: [],
+          trust_boundaries: [],
+          entry_surfaces: [],
+          roles: [],
+          attacker_profiles: [],
+          security_controls: [
+            {
+              id: "sc-1",
+              kind: "authentication",
+              description: "Session cookie required on every route.",
+              where: "gateway",
+            },
+          ],
+          not_a_vulnerability: [
+            {
+              id: "nv-1",
+              statement: "Verbose errors in the staging environment.",
+              scope: "staging",
+            },
+          ],
+          assumptions: [{ id: "as-1", statement: "TLS is terminated by the reverse proxy." }],
+        },
+        created_at: ago(6),
+      };
+    },
+    "threat_models.change_requests.create": ({ u, p }) => {
+      const project = projectFor(u, p.project_id);
+      requireResolver(u, project);
+      if (!String(p.reason ?? "").trim())
+        throw err(400, "validation_failed", { fields: [{ field: "reason", reason: "required" }] });
+      return {
+        id: randomUUID(),
+        project_id: project.id,
+        finding_id: p.finding_id ?? null,
+        base_version_id: "00000000-0000-4000-8000-0000000000a1",
+        patch: p.patch,
+        reason: p.reason,
+        requested_by: ref(u.id),
+        status: "pending",
+        decided_by: null,
+        decided_at: null,
+        decision_note: null,
+        result_version_id: null,
+        created_at: now(),
+      };
+    },
+  };
+
+  seed();
+  return { methods, fallbackMethods };
+}

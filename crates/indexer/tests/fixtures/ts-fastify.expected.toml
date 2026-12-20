@@ -1,0 +1,28 @@
+# Fastify: verb routes, route({method, url, handler, preHandler}), register() of a rate limiter.
+units = [
+  "src/app.ts#app.get(\"/items/:id\") function",
+  "src/app.ts#app.loadItem function",
+  "src/app.ts#app.saveItem function",
+  "src/app.ts#app.verifyToken function",
+]
+edges = [
+  "src/app.ts#app.get(\"/items/:id\") -> src/app.ts#app.loadItem call",
+  "src/app.ts#app.saveItem -> src/app.ts#app.loadItem call",
+]
+imports = [
+]
+entry_points = [
+  "src/app.ts#app.get(\"/items/:id\") http_route fastify GET /items/:id ts.fastify.route",
+  "src/app.ts#app.saveItem http_route fastify POST,PUT /items ts.fastify.route_object",
+]
+sinks = [
+  "src/app.ts#app.loadItem L20 filesystem readFile ts.fs.node_fs",
+]
+markers = [
+  "src/app.ts#src/app.ts L15 control ts.control.auth auth: verifyToken",
+  "src/app.ts#src/app.ts L6 control ts.control.rate_limit rate_limit: rateLimit",
+]
+truth = [
+  "src/app.ts#app.get(\"/items/:id\") -> src/app.ts#app.loadItem",
+  "src/app.ts#app.saveItem -> src/app.ts#app.loadItem",
+]

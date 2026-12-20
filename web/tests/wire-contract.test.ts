@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import { METHOD_NAMES } from "@/api/methods";
+import { STAGE2_INVALIDATION } from "@/api/queries";
 import {
   type AnyField,
   type AnySchema,
@@ -15,6 +16,7 @@ import {
   schemaName,
   TYPES,
 } from "@/api/schema";
+import { AUDIT_ACTIONS, AUDIT_GROUPS } from "@/features/admin/logic";
 import { en } from "@/i18n/en";
 import fixtureJson from "./fixtures/wire-contract.json";
 
@@ -34,6 +36,7 @@ type Entry = Example | UnionEntry;
 interface Fixture {
   enums: Record<string, string[]>;
   audit_actions: string[];
+  stage2_events: string[];
   types: Record<string, Entry>;
   methods: Record<string, { params: string; result: string }>;
 }
@@ -199,6 +202,19 @@ describe("wire contract (TypeScript types vs crates/api-types)", () => {
       .map((k) => k.slice(prefix.length))
       .sort();
     expect(labelled).toEqual([...fixture.audit_actions].sort());
+  });
+
+  it("lists every audit action in the audit filter, each under a labelled group", () => {
+    expect([...AUDIT_ACTIONS].sort()).toEqual([...fixture.audit_actions].sort());
+    for (const a of AUDIT_ACTIONS) {
+      const group = AUDIT_GROUPS.find((g) => a.startsWith(`${g}.`));
+      expect(group, a).toBeDefined();
+      expect(Object.keys(en)).toContain(`admin.audit.group_${group}`);
+    }
+  });
+
+  it("invalidates queries for every stage-2 event and no others", () => {
+    expect(Object.keys(STAGE2_INVALIDATION).sort()).toEqual([...fixture.stage2_events].sort());
   });
 });
 

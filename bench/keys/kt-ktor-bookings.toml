@@ -1,0 +1,128 @@
+app = "kt-ktor-bookings"
+tier = "basic"
+language = "kotlin"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "src/main/kotlin/app/BookingStore.kt"
+symbol = "BookingStore.findByGuestName"
+lines = [8, 16]
+entry_point = "http:GET /bookings"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "guest name concatenated into the statement"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "src/main/kotlin/app/BookingStore.kt"
+symbol = "BookingStore.findByRoom"
+lines = [18, 27]
+entry_point = "http:GET /rooms/{room}/bookings"
+variants = []
+twin = "P1"
+note = "prepared statement"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "src/main/kotlin/app/BookingStore.kt"
+symbol = "BookingStore.byId"
+lines = [29, 34]
+entry_point = "http:GET /bookings/{id}"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "booking read by id without the guest"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "src/main/kotlin/app/BookingStore.kt"
+symbol = "BookingStore.byIdForGuest"
+lines = [36, 44]
+entry_point = "http:GET /guests/{guest}/bookings/{id}"
+variants = []
+twin = "P2"
+note = "guest is part of the filter"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "documentRoutes.documents"
+lines = [35, 39]
+entry_point = "http:GET /documents"
+expected_min_severity = "high"
+variants = []
+twin = "D3"
+note = "name appended to the root without containment"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "documentRoutes.documents.shared"
+lines = [40, 49]
+entry_point = "http:GET /documents/shared"
+variants = []
+twin = "P3"
+note = "canonical path prefix check"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "deserialization"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "importRoutes.session"
+lines = [53, 57]
+entry_point = "http:POST /imports/session"
+expected_min_severity = "critical"
+variants = []
+twin = "D4"
+note = "request bytes read as a serialised object stream"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "xxe"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "importRoutes.guests"
+lines = [63, 67]
+entry_point = "http:POST /imports/guests"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "parser with default entity handling"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "xxe"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "importRoutes.guests.strict"
+lines = [68, 74]
+entry_point = "http:POST /imports/guests/strict"
+variants = []
+twin = "P5"
+note = "doctype declarations disallowed"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "deserialization"
+file = "src/main/kotlin/app/Routes.kt"
+symbol = "importRoutes.session.plain"
+lines = [58, 62]
+entry_point = "http:POST /imports/session/plain"
+variants = []
+twin = "P4"
+note = "plain key value lines, no object revival"

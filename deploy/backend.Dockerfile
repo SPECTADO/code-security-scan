@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Backend image: api, worker and scanctl in one minimal runtime image.
+# Backend image: api, worker, scanctl, scan-broker and css-egress in one minimal runtime image.
 # Build from the repository root:  docker build -f deploy/backend.Dockerfile -t css-backend .
 
 ARG RUST_IMAGE=rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7
@@ -17,17 +17,25 @@ COPY migrations ./migrations
 # --locked: the committed Cargo.lock is the source of truth (docs/adr/0010).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p api -p worker -p cli \
+    cargo build --release --locked -p api -p worker -p cli -p broker \
  && mkdir -p /out \
- && cp target/release/api target/release/worker target/release/scanctl /out/
+ && cp target/release/api target/release/worker target/release/scanctl \
+       target/release/scan-broker target/release/css-egress /out/
 
 FROM ${RUNTIME_IMAGE} AS runtime
+# git: the worker clones the scanned repository (docs/design/stage2.md § 7.6); the version is
+# the one of the pinned Debian release.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app \
- && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
-COPY --from=build /out/api /out/worker /out/scanctl /usr/local/bin/
+ && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
+ && install -d -o 10001 -g 10001 -m 0700 /var/lib/css /var/lib/css/scratch
+COPY --from=build /out/api /out/worker /out/scanctl /out/scan-broker /out/css-egress /usr/local/bin/
+# scan-broker: the sandbox image allow-list and the bundled semgrep rules (copied into each
+# scan volume; analysers/semgrep is work package WP11's rule set).
+COPY deploy/scan/images.toml /etc/css/images.toml
+COPY analysers/semgrep /etc/css/semgrep-rules
 USER 10001:10001
 # No secrets are baked in: everything comes from the environment or mounted files at run time.
 ENV LOG_FORMAT=json

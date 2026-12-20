@@ -153,6 +153,80 @@ pub struct UnsubscribeParams {
     pub subscription_id: String,
 }
 
+/// Stage-2 event names (`docs/design/stage2.md` § 21.2): invalidation hints with ids only. The
+/// payload fields are checked against a closed schema by `app_core::events` (the worker publishes
+/// through `pg_notify`, the API validates every payload and derives the audience from the name).
+pub mod stage2_events {
+    /// `{project_id, scan_id}`.
+    pub const SCAN_CREATED: &str = "scan.created";
+    /// `{project_id, scan_id, status, phase}`.
+    pub const SCAN_UPDATED: &str = "scan.updated";
+    /// `{project_id, scan_id, phase, done, total}`, at most one per scan per 2 s.
+    pub const SCAN_PROGRESS: &str = "scan.progress";
+    /// `{project_id, scan_id, status}`.
+    pub const SCAN_FINISHED: &str = "scan.finished";
+    /// `{project_id, finding_id}`.
+    pub const FINDING_CREATED: &str = "finding.created";
+    /// `{project_id, finding_id, changed}`.
+    pub const FINDING_UPDATED: &str = "finding.updated";
+    /// `{project_id, finding_id}`.
+    pub const FINDING_COMMENTED: &str = "finding.commented";
+    /// `{project_id, version_id}`; also to admins.
+    pub const THREAT_MODEL_PROPOSED: &str = "threat_model.proposed";
+    /// `{project_id, version_id}`.
+    pub const THREAT_MODEL_UPDATED: &str = "threat_model.updated";
+    /// `{project_id, change_request_id}`.
+    pub const THREAT_MODEL_CHANGE_REQUEST_UPDATED: &str = "threat_model.change_request.updated";
+    /// `{project_id, finding_id, request_id}`; also to admins.
+    pub const SEVERITY_OVERRIDE_UPDATED: &str = "severity_override.updated";
+    /// `{project_id}`.
+    pub const PROJECT_SCAN_CONFIG_UPDATED: &str = "project.scan_config.updated";
+    /// `{project_id, schedule_id}`.
+    pub const PROJECT_SCHEDULE_UPDATED: &str = "project.schedule.updated";
+    /// `{project_id}`: the worker stored a new visibility check (ADR 0039); delivered on the
+    /// `projects` and `project:<id>` topics.
+    pub const PROJECT_REPO_VISIBILITY_UPDATED: &str = "project.repo_visibility.updated";
+    /// `{connector_id}` (admins).
+    pub const LLM_CONNECTOR_CREATED: &str = "llm_connector.created";
+    /// `{connector_id}` (admins).
+    pub const LLM_CONNECTOR_UPDATED: &str = "llm_connector.updated";
+    /// `{connector_id}` (admins).
+    pub const LLM_CONNECTOR_DELETED: &str = "llm_connector.deleted";
+    /// `{connector_id}` (admins).
+    pub const LLM_CONNECTOR_TESTED: &str = "llm_connector.tested";
+    /// `{connector_id, model_id}` (admins).
+    pub const LLM_MODEL_UPDATED: &str = "llm_model.updated";
+    /// `{project_id?}` (admins).
+    pub const AGENT_CONFIG_UPDATED: &str = "agent_config.updated";
+    /// `{}` (admins).
+    pub const SCAN_SETTINGS_UPDATED: &str = "scan_settings.updated";
+
+    /// Every stage-2 event name.
+    pub const ALL: &[&str] = &[
+        SCAN_CREATED,
+        SCAN_UPDATED,
+        SCAN_PROGRESS,
+        SCAN_FINISHED,
+        FINDING_CREATED,
+        FINDING_UPDATED,
+        FINDING_COMMENTED,
+        THREAT_MODEL_PROPOSED,
+        THREAT_MODEL_UPDATED,
+        THREAT_MODEL_CHANGE_REQUEST_UPDATED,
+        SEVERITY_OVERRIDE_UPDATED,
+        PROJECT_SCAN_CONFIG_UPDATED,
+        PROJECT_SCHEDULE_UPDATED,
+        PROJECT_REPO_VISIBILITY_UPDATED,
+        LLM_CONNECTOR_CREATED,
+        LLM_CONNECTOR_UPDATED,
+        LLM_CONNECTOR_DELETED,
+        LLM_CONNECTOR_TESTED,
+        LLM_MODEL_UPDATED,
+        AGENT_CONFIG_UPDATED,
+        SCAN_SETTINGS_UPDATED,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

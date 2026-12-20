@@ -1,0 +1,35 @@
+# Text tier and classification: other languages as one text unit per file with substring sinks and injection markers, vendored (text units, not parsed), generated, test, minified and binary files.
+units = [
+  "README.md#README.md file",
+  "deploy/app.yaml#deploy/app.yaml file",
+  "scripts/report.py#scripts/report.py file",
+  "vendor/lib/dep.js#vendor/lib/dep.js file",
+  "web/bundle.min.js#web/bundle.min.js file",
+  "web/gen.ts#gen.generated function",
+]
+edges = [
+  "web/app.test.ts#web/app.test.ts -> web/gen.ts#gen.generated call",
+]
+imports = [
+  "web/app.test.ts -> web/gen.ts",
+]
+entry_points = [
+  "web/gen.ts#gen.generated exported_api - - - ts.library_mode.exported_api",
+]
+sinks = [
+  "scripts/report.py#scripts/report.py L11 deserialization pickle.load text.deserialize",
+  "scripts/report.py#scripts/report.py L7 command_exec subprocess.check_output text.exec.python",
+]
+markers = [
+  "scripts/report.py#scripts/report.py L6 injection any.injection.ignore_instructions ignore previous instructions",
+]
+files = [
+  "README.md markdown text ok []",
+  "deploy/app.yaml yaml text ok [config]",
+  "scripts/report.py python text ok []",
+  "vendor/lib/dep.js javascript text skipped [vendored]",
+  "web/app.test.ts typescript full ok [test]",
+  "web/bundle.min.js javascript text skipped [generated,minified]",
+  "web/gen.ts typescript full ok [generated]",
+  "web/logo.gif binary text skipped []",
+]

@@ -1,0 +1,22 @@
+# fiber: Group prefix, All, command sink.
+units = [
+  "go.mod#go.mod file",
+  "main.go#main.main function",
+  "main.go#main.main.All(\"/any\") function",
+  "main.go#main.run function",
+]
+edges = [
+  "main.go#main.main -> main.go#main.run call",
+]
+imports = [
+]
+entry_points = [
+  "main.go#main.main main - - - go.main",
+  "main.go#main.main.All(\"/any\") http_route fiber ALL /api/any go.fiber.route",
+  "main.go#main.run http_route fiber GET /api/run go.fiber.route",
+]
+sinks = [
+  "main.go#main.run L10 command_exec exec.Command go.exec.command",
+]
+markers = [
+]

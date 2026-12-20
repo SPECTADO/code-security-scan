@@ -303,7 +303,8 @@ impl ApiConfig {
 pub struct WorkerConfig {
     /// `WORKER_ID` (default: hostname-pid), stored in `jobs.locked_by`.
     pub worker_id: String,
-    /// `WORKER_QUEUES` comma-separated (default `default`).
+    /// `WORKER_QUEUES` comma-separated. Unset: `default` here; the worker binary serves
+    /// `default,scan,agent` when the variable is unset (`crates/worker/src/main.rs`).
     pub queues: Vec<String>,
     /// `WORKER_CONCURRENCY` (default 2).
     pub concurrency: usize,
@@ -356,6 +357,53 @@ impl WorkerConfig {
             return Err(AppError::Config("WORKER_QUEUES names no queue".into()));
         }
         Ok(self)
+    }
+}
+
+/// Stage-2 worker settings for scans (`docs/design/stage2.md` § 25). Read only by a worker that
+/// runs scan queues; stage-1 maintenance jobs need none of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanWorkerConfig {
+    /// `BROKER_URL` (default `http://scan-broker:8090`).
+    pub broker_url: String,
+    /// `BROKER_TOKEN_FILE` (default `/run/secrets/broker_token`): shared bearer token.
+    pub broker_token_file: std::path::PathBuf,
+    /// `SCAN_SCRATCH_DIR` (default `/var/lib/css/scratch`): clones and per-replica copies.
+    pub scratch_dir: std::path::PathBuf,
+    /// `SCAN_MAX_REPO_BYTES` (default 2 GiB).
+    pub max_repo_bytes: u64,
+    /// `SCAN_MAX_FILES` (default 200000).
+    pub max_files: u64,
+    /// `WORKER_AGENT_CONCURRENCY` (default 8): parallel `scan.task` jobs.
+    pub agent_concurrency: usize,
+    /// `BENCH_APPS_DIR` (unset outside benchmark runs).
+    pub bench_apps_dir: Option<std::path::PathBuf>,
+}
+
+impl ScanWorkerConfig {
+    pub const DEFAULT_MAX_REPO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+    pub fn from_env() -> AppResult<Self> {
+        let cfg = Self {
+            broker_url: var("BROKER_URL").unwrap_or_else(|| "http://scan-broker:8090".into()),
+            broker_token_file: var("BROKER_TOKEN_FILE")
+                .unwrap_or_else(|| "/run/secrets/broker_token".into())
+                .into(),
+            scratch_dir: var("SCAN_SCRATCH_DIR")
+                .unwrap_or_else(|| "/var/lib/css/scratch".into())
+                .into(),
+            max_repo_bytes: parse_or("SCAN_MAX_REPO_BYTES", Self::DEFAULT_MAX_REPO_BYTES)?,
+            max_files: parse_or("SCAN_MAX_FILES", 200_000)?,
+            agent_concurrency: parse_or("WORKER_AGENT_CONCURRENCY", 8)?,
+            bench_apps_dir: var("BENCH_APPS_DIR").map(Into::into),
+        };
+        if cfg.agent_concurrency == 0 || cfg.max_files == 0 || cfg.max_repo_bytes == 0 {
+            return Err(AppError::Config(
+                "WORKER_AGENT_CONCURRENCY, SCAN_MAX_FILES and SCAN_MAX_REPO_BYTES must be positive"
+                    .into(),
+            ));
+        }
+        Ok(cfg)
     }
 }
 

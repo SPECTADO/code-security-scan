@@ -39,6 +39,67 @@ impl JobHandler for Ping {
 pub fn registry() -> HashMap<&'static str, Arc<dyn JobHandler>> {
     let mut m: HashMap<&'static str, Arc<dyn JobHandler>> = HashMap::new();
     m.insert("system.ping", Arc::new(Ping));
+    // ADR 0039: anonymous check whether a project's GitHub repository is public.
+    m.insert(
+        app_core::domain::jobs::GITHUB_REPO_VISIBILITY,
+        Arc::new(crate::repo_visibility::RepoVisibilityJob::github()),
+    );
+    m
+}
+
+/// Every `scan.<phase>` job kind (§ 6.1).
+pub const PHASE_KINDS: &[&str] = &[
+    "scan.source",
+    "scan.sandbox",
+    "scan.prepare",
+    "scan.index",
+    "scan.analysers",
+    "scan.mapping",
+    "scan.plan",
+    "scan.hunt",
+    "scan.isotest",
+    "scan.report",
+    "scan.finalise",
+    "scan.cleanup",
+];
+
+/// The full stage 2 registry: [`registry`] plus the scan phases, `scan.task`, the `llm.*` job
+/// bodies and the maintenance jobs.
+pub fn stage2_registry(
+    env: Arc<crate::scan::ScanEnv>,
+    stack: llm::StackAddresses,
+) -> HashMap<&'static str, Arc<dyn JobHandler>> {
+    use app_core::domain::jobs as k;
+    let mut m = registry();
+    let phase: Arc<dyn JobHandler> = Arc::new(crate::scan::PhaseHandler { env: env.clone() });
+    for kind in PHASE_KINDS {
+        m.insert(kind, phase.clone());
+    }
+    m.insert(
+        k::SCAN_TASK,
+        Arc::new(crate::scan::TaskHandler { env: env.clone() }),
+    );
+    m.insert(
+        k::LLM_CONNECTOR_TEST,
+        Arc::new(crate::maintenance::ConnectorTest {
+            keyring: env.keyring.clone(),
+            stack: stack.clone(),
+        }),
+    );
+    m.insert(
+        k::LLM_IMPORT_PRICES,
+        Arc::new(crate::maintenance::ImportPrices {
+            keyring: env.keyring.clone(),
+            stack,
+        }),
+    );
+    m.insert(
+        k::MAINTENANCE_TRIVY_DB,
+        Arc::new(crate::maintenance::TrivyDb {
+            sandbox: env.sandbox.clone(),
+        }),
+    );
+    m.insert(k::MAINTENANCE_PRUNE, Arc::new(crate::maintenance::Prune));
     m
 }
 
@@ -75,5 +136,22 @@ mod tests {
         assert_eq!(out["echo"]["hello"], "world");
         assert_eq!(out["worker"], "w-test");
         assert_eq!(out["database"], false);
+    }
+}
+
+#[cfg(test)]
+mod phase_kind_tests {
+    use super::*;
+
+    #[test]
+    fn phase_kinds_match_the_domain() {
+        let want: Vec<String> = app_core::domain::ScanPhase::ALL
+            .iter()
+            .filter_map(|p| app_core::domain::jobs::phase_job_kind(*p))
+            .collect();
+        assert_eq!(
+            PHASE_KINDS,
+            want.iter().map(String::as_str).collect::<Vec<_>>()
+        );
     }
 }

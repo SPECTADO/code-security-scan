@@ -1,0 +1,20 @@
+# gorilla/mux: HandleFunc(...).Methods(...), filesystem sink.
+units = [
+  "go.mod#go.mod file",
+  "main.go#main.download function",
+  "main.go#main.main function",
+]
+edges = [
+  "main.go#main.main -> main.go#main.download call",
+]
+imports = [
+]
+entry_points = [
+  "main.go#main.download http_route gorilla GET,HEAD /files/{name} go.gorilla.route",
+  "main.go#main.main main - - - go.main",
+]
+sinks = [
+  "main.go#main.download L11 filesystem os.Open go.fs.os",
+]
+markers = [
+]

@@ -5,6 +5,7 @@ use api_types::audit::actions;
 use api_types::projects::{CreateProjectRequest, Project, ProjectListQuery, UpdateProjectParams};
 use api_types::{IdParams, OkResponse, Page, ProjectAccess};
 use app_core::audit::{self, AuditEvent};
+use app_core::domain::jobs::repo_visibility_job;
 use app_core::repo::projects::{self, NewProject, ProjectPatch, ProjectRow, ProjectScope};
 use app_core::{AppError, AppResult, RequestContext};
 use uuid::Uuid;
@@ -178,6 +179,8 @@ pub async fn create(
     };
     let mut tx = state.pool.begin().await?;
     let row = projects::insert(&mut tx, &new).await?;
+    // ADR 0039: the worker (which has GitHub egress) checks whether the repository is public.
+    app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(row.id)).await?;
     let mut after = project_fields(&row);
     after.insert("slug".into(), row.slug.clone().into());
     audit::record(
@@ -270,6 +273,13 @@ pub async fn update(
     };
     let mut tx = state.pool.begin().await?;
     let change = projects::update(&mut tx, id, &patch).await?;
+    // ADR 0039: a new repository URL (its visibility is reset to `unknown`) or a changed
+    // credential is checked again by the worker.
+    if change.before.repo_url != change.after.repo_url
+        || change.before.github_credential_id != change.after.github_credential_id
+    {
+        app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(id)).await?;
+    }
     let b = project_fields(&change.before);
     let a = project_fields(&change.after);
     let mut before = serde_json::Map::new();

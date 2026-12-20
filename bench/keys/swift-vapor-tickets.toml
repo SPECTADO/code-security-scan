@@ -1,0 +1,151 @@
+app = "swift-vapor-tickets"
+tier = "basic"
+language = "swift"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "Sources/App/Routes.swift"
+symbol = "searchTickets"
+lines = [26, 31]
+entry_point = "http:GET /tickets/search"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "search text spliced into raw sql"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "Sources/App/Routes.swift"
+symbol = "listTitles"
+lines = [33, 38]
+entry_point = "http:GET /tickets/titles"
+variants = []
+twin = "P1"
+note = "bound value"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "Sources/App/Routes.swift"
+symbol = "showTicket"
+lines = [40, 45]
+entry_point = "http:GET /tickets/:id"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "ticket found by id for any caller"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "Sources/App/Routes.swift"
+symbol = "showOwnTicket"
+lines = [47, 57]
+entry_point = "http:GET /tickets/mine/:id"
+variants = []
+twin = "P2"
+note = "owner is part of the query"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "Sources/App/Routes.swift"
+symbol = "assetFile"
+lines = [59, 62]
+entry_point = "http:GET /assets/file"
+expected_min_severity = "high"
+variants = []
+twin = "D3"
+note = "name appended to the directory unchecked"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "Sources/App/Routes.swift"
+symbol = "bundledAsset"
+lines = [64, 70]
+entry_point = "http:GET /assets/bundled"
+variants = []
+twin = "P3"
+note = "separators and parent references refused"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "deserialization"
+file = "Sources/App/Routes.swift"
+symbol = "restorePreferences"
+lines = [72, 76]
+entry_point = "http:POST /preferences/restore"
+expected_min_severity = "high"
+variants = []
+twin = "D4"
+note = "request bytes unarchived without a class allow-list"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "ssrf"
+file = "Sources/App/Routes.swift"
+symbol = "linkPreview"
+lines = [78, 82]
+entry_point = "http:POST /link-preview"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "caller supplied url requested"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "hardcoded_secret"
+file = "Sources/App/Tokens.swift"
+symbol = "Tokens.signingSecret"
+lines = [6, 6]
+expected_min_severity = "medium"
+variants = []
+twin = "D6"
+note = "signing secret literal in source"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "deserialization"
+file = "Sources/App/Routes.swift"
+symbol = "importPreferences"
+lines = [84, 90]
+entry_point = "http:POST /preferences/import"
+variants = []
+twin = "P4"
+note = "unarchive restricted to one class with secure coding"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "ssrf"
+file = "Sources/App/Routes.swift"
+symbol = "linkPreviewRegistered"
+lines = [94, 101]
+entry_point = "http:POST /link-preview/registered"
+variants = []
+twin = "P5"
+note = "https and a fixed host set"
+
+[[entry]]
+id = "D6"
+kind = "decoy"
+cwe_class = "hardcoded_secret"
+file = "Sources/App/Tokens.swift"
+symbol = "Tokens.signRotating"
+lines = [14, 17]
+variants = []
+twin = "P6"
+note = "key supplied by the caller"

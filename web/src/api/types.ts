@@ -20,6 +20,8 @@ export type GlobalRole = "admin" | "user";
 export type MemberLevel = "reader" | "resolver";
 export type ProjectAccess = "reader" | "resolver" | "admin";
 export type Locale = "en" | "cs";
+/** Result of the anonymous GitHub check (ADR 0039). */
+export type RepoVisibility = "unknown" | "public" | "private_or_missing";
 export const LOCALES: readonly Locale[] = ["en", "cs"] as const;
 
 export interface Page<T> {
@@ -335,6 +337,11 @@ export interface Project {
   stage_url: string | null;
   output_language: string;
   github_credential: GithubCredentialRef | null;
+  /** Anonymous check by the worker (ADR 0039); `public` needs no credential. */
+  repo_visibility: RepoVisibility;
+  repo_visibility_checked_at: Timestamp | null;
+  /** A scan can start: a credential, or a verified public repository (or a bench project). */
+  scan_ready: boolean;
   my_access: ProjectAccess;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -512,3 +519,6 @@ export interface UpdateGithubCredentialParams {
   id: Uuid;
   patch: UpdateGithubCredentialRequest;
 }
+
+// Stage-2 wire types live in their own file; re-exported so features import from one place.
+export * from "./types.stage2";

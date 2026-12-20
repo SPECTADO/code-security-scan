@@ -733,6 +733,117 @@ async fn projects_crud_and_membership_levels() {
     app.finish().await;
 }
 
+/// ADR 0039: a project is ready to scan with a credential or a verified public repository; the
+/// anonymous check is a worker job the API enqueues when the repository or credential changes.
+#[tokio::test]
+async fn repository_visibility_check_is_enqueued_and_drives_readiness() {
+    let Some(app) = TestApp::start().await else {
+        return;
+    };
+    let mut admin = setup_admin(&app).await;
+    let jobs = |pool: sqlx::PgPool, pid: Uuid| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM jobs WHERE kind = 'github.repo_visibility' AND status = 'queued' \
+             AND payload = jsonb_build_object('project_id', $1::text) \
+             AND dedupe_key = 'github.repo_visibility:' || $1::text AND max_attempts = 6",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let finish_jobs = |pool: sqlx::PgPool| async move {
+        sqlx::query("UPDATE jobs SET status = 'succeeded' WHERE kind = 'github.repo_visibility'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+
+    // Created without a credential: unknown, not ready, one check queued.
+    let r = admin
+        .client
+        .call(
+            "projects.create",
+            json!({"name":"Open","repo_url":"https://github.com/acme/open"}),
+        )
+        .await;
+    r.expect(200);
+    let p = r.json();
+    let pid = id(&p);
+    assert_eq!(p["repo_visibility"], "unknown");
+    assert_eq!(p["repo_visibility_checked_at"], Value::Null);
+    assert_eq!(p["scan_ready"], false);
+    assert_eq!(jobs(app.pool.clone(), pid).await, 1);
+
+    // The worker found it public: ready without a token.
+    sqlx::query(
+        "UPDATE projects SET repo_visibility = 'public', repo_visibility_checked_at = now() \
+         WHERE id = $1",
+    )
+    .bind(pid)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    finish_jobs(app.pool.clone()).await;
+    let g = admin
+        .client
+        .call("projects.get", json!({"id": pid}))
+        .await
+        .json();
+    assert_eq!(g["repo_visibility"], "public");
+    assert!(g["repo_visibility_checked_at"].is_string());
+    assert_eq!(g["scan_ready"], true);
+
+    // A change that touches neither the repository nor the credential queues nothing.
+    admin
+        .client
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"name":"Open source"}}),
+        )
+        .await
+        .expect(200);
+    assert_eq!(jobs(app.pool.clone(), pid).await, 0);
+
+    // A new repository URL forgets the old answer and queues a check.
+    let r = admin
+        .client
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"repo_url":"https://github.com/acme/closed"}}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["repo_visibility"], "unknown");
+    assert_eq!(r.json()["scan_ready"], false);
+    assert_eq!(jobs(app.pool.clone(), pid).await, 1);
+    finish_jobs(app.pool.clone()).await;
+
+    // A credential makes it ready whatever the visibility, and queues a re-check.
+    let token = format!("github_pat_{}", "A1b2C3d4".repeat(5));
+    let cred = admin
+        .client
+        .call(
+            "github_credentials.create",
+            json!({"name":"ci","token":token}),
+        )
+        .await;
+    cred.expect(200);
+    let cid = id(&cred.json());
+    let r = admin
+        .client
+        .call(
+            "projects.update",
+            json!({"id": pid, "patch": {"github_credential_id": cid}}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["scan_ready"], true);
+    assert_eq!(jobs(app.pool.clone(), pid).await, 1);
+
+    app.finish().await;
+}
+
 #[tokio::test]
 async fn step_up_reauthentication() {
     let Some(app) = TestApp::start().await else {

@@ -1,0 +1,25 @@
+# Hono: routes, csrf middleware, eval sink.
+units = [
+  "src/index.ts#index.get(\"/search\") function",
+  "src/index.ts#index.post(\"/eval\") function",
+  "src/search.ts#search.search function",
+]
+edges = [
+  "src/index.ts#index.get(\"/search\") -> src/search.ts#search.search call",
+]
+imports = [
+  "src/index.ts -> src/search.ts",
+]
+entry_points = [
+  "src/index.ts#index.get(\"/search\") http_route hono GET /search ts.hono.route",
+  "src/index.ts#index.post(\"/eval\") http_route hono POST /eval ts.hono.route",
+]
+sinks = [
+  "src/index.ts#index.post(\"/eval\") L11 eval eval ts.eval.eval",
+]
+markers = [
+  "src/index.ts#src/index.ts L6 control ts.control.csrf csrf: csrf()",
+]
+truth = [
+  "src/index.ts#index.get(\"/search\") -> src/search.ts#search.search",
+]

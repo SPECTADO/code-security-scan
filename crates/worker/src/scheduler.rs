@@ -1,0 +1,143 @@
+//! Scheduler tick (§ 17) and the daily maintenance enqueues.
+//!
+//! Every tick claims the due schedules of active projects (`FOR UPDATE SKIP LOCKED`, so several
+//! worker replicas never start the same run twice) and starts a scan for each. A run is
+//! **skipped** (audit `scan.schedule_skipped`) when another scan of the project is active or the
+//! project cannot be scanned (ADR 0039: no credential and the repository not verified public).
+//! Either way `next_run_at` advances to the next occurrence in the schedule's time zone.
+
+use std::time::Duration;
+
+use api_types::audit::actions;
+use api_types::ws::stage2_events as ev;
+use app_core::RequestContext;
+use app_core::audit::{self, Actor, AuditEvent};
+use app_core::domain::ScanTrigger;
+use app_core::domain::jobs::{MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB, QUEUE_DEFAULT};
+use app_core::jobs::{self, NewJob};
+use app_core::repo::scans::{self, NewScan};
+use app_core::repo::schedules::{self, CronSchedule};
+use app_core::repo::{projects, settings};
+use serde_json::json;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+
+/// What one tick did (for logs and tests).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TickReport {
+    pub started: Vec<uuid::Uuid>,
+    pub skipped: usize,
+}
+
+/// Most schedules handled per tick.
+const BATCH: i64 = 20;
+
+/// One scheduler tick at `now`.
+pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickReport> {
+    let mut report = TickReport::default();
+    let mut conn = pool.acquire().await?;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    let due = schedules::claim_due(&mut tx, now, BATCH).await?;
+    for s in due {
+        let next = CronSchedule::parse(&s.cron, &s.time_zone)
+            .ok()
+            .and_then(|c| c.next_run(now));
+        let project = projects::find_active(pool, s.project_id).await?;
+        let mut skip_reason: Option<&str> = None;
+        let mut scan_id = None;
+        match project {
+            None => skip_reason = Some("project_archived"),
+            Some(p) if !p.scan_ready() => skip_reason = Some("repository_not_ready"),
+            Some(p) => {
+                let eff = settings::effective(&mut tx, p.id).await?;
+                let new = NewScan::full(
+                    p.id,
+                    ScanTrigger::Schedule,
+                    None,
+                    Some(s.id),
+                    s.branch.clone(),
+                    &eff,
+                );
+                match scans::create(&mut tx, &new).await {
+                    Ok(row) => scan_id = Some(row.id),
+                    Err(e) if e.code() == api_types::ErrorCode::Conflict => {
+                        skip_reason = Some("scan_active");
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        if let Some(reason) = skip_reason {
+            report.skipped += 1;
+            audit::record(
+                &mut *tx,
+                &RequestContext::default(),
+                &AuditEvent::new(Actor::system(), actions::SCAN_SCHEDULE_SKIPPED)
+                    .target("scan_schedule", s.id)
+                    .summary(json!({"project_id": s.project_id, "reason": reason})),
+            )
+            .await?;
+        }
+        if let Some(id) = scan_id {
+            report.started.push(id);
+        }
+        schedules::record_run(&mut tx, s.id, now, scan_id, next).await?;
+        if let Err(e) = app_core::events::publish(
+            &mut tx,
+            ev::PROJECT_SCHEDULE_UPDATED,
+            Some(s.project_id),
+            json!({"schedule_id": s.id}),
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "schedule event not published");
+        }
+    }
+    tx.commit().await?;
+    Ok(report)
+}
+
+/// Enqueues the daily maintenance jobs (one per UTC day; the dedupe key keeps replicas from
+/// enqueuing twice while one is active, the day in the key from enqueuing again after it ran).
+pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<()> {
+    let day = now.date();
+    for kind in [MAINTENANCE_TRIVY_DB, MAINTENANCE_PRUNE] {
+        let key = format!("{kind}:{day}");
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1)")
+                .bind(&key)
+                .fetch_one(pool)
+                .await?;
+        if exists {
+            continue;
+        }
+        let mut job = NewJob::new(kind, json!({}));
+        job.queue = QUEUE_DEFAULT.into();
+        job.dedupe_key = Some(key);
+        jobs::enqueue(pool, &job).await?;
+    }
+    Ok(())
+}
+
+/// The scheduler loop of one worker replica.
+pub async fn run(pool: PgPool, every: Duration) {
+    let mut t = tokio::time::interval(every);
+    loop {
+        t.tick().await;
+        let now = OffsetDateTime::now_utc();
+        match tick(&pool, now).await {
+            Ok(r) if !r.started.is_empty() || r.skipped > 0 => {
+                tracing::info!(
+                    started = r.started.len(),
+                    skipped = r.skipped,
+                    "scheduler tick"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %e, "scheduler tick failed"),
+        }
+        if let Err(e) = enqueue_daily(&pool, now).await {
+            tracing::error!(error = %e, "daily maintenance enqueue failed");
+        }
+    }
+}

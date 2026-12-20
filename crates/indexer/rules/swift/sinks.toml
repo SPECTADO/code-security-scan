@@ -1,0 +1,44 @@
+# Basic-tier sink rules for Swift (same matching as the Rust table).
+
+[[sink]]
+id = "swift.exec"
+kind = "command_exec"
+callees = ["Process", "NSTask", "launchedProcess", "system", "posix_spawn"]
+
+[[sink]]
+id = "swift.sql"
+kind = "sql"
+callees = ["sqlite3_exec", "sqlite3_prepare_v2", "executeUpdate", "executeQuery", "raw", "unsafeRaw"]
+arg = "dynamic"
+
+[[sink]]
+id = "swift.fs"
+kind = "filesystem"
+callees = ["FileManager.default.contents", "contentsOfFile", "createFile", "removeItem",
+  "FileHandle", "write"]
+
+[[sink]]
+id = "swift.redirect"
+kind = "redirect"
+callees = ["redirect"]
+
+[[sink]]
+id = "swift.deserialize"
+kind = "deserialization"
+callees = ["unarchiveObject", "unarchiveTopLevelObjectWithData", "NSKeyedUnarchiver"]
+
+[[sink]]
+id = "swift.crypto"
+kind = "crypto"
+callees = ["CC_MD5", "CC_SHA1", "Insecure.MD5.hash", "Insecure.SHA1.hash", "arc4random",
+  "SecRandomCopyBytes", "AES.GCM.seal", "CCCrypt"]
+
+[[sink]]
+id = "swift.outbound_http"
+kind = "outbound_http"
+callees = ["dataTask", "URLSession", "AF.request", "client.get", "client.post", "data"]
+
+[[sink]]
+id = "swift.eval"
+kind = "eval"
+callees = ["evaluateJavaScript", "NSExpression", "dlopen"]

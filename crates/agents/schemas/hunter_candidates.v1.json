@@ -1,0 +1,124 @@
+{
+  "type": "object",
+  "properties": {
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cwe": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start_line": {
+            "type": "integer"
+          },
+          "end_line": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "line",
+                "note"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "claim": {
+            "type": "string"
+          },
+          "preconditions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "confidence": {
+            "type": "integer"
+          },
+          "analyser_hit_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "cwe",
+          "title",
+          "file",
+          "symbol",
+          "start_line",
+          "end_line",
+          "path",
+          "claim",
+          "preconditions",
+          "confidence",
+          "analyser_hit_ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "dismissed_hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "hit_id": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hit_id",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "candidates",
+    "dismissed_hits"
+  ],
+  "additionalProperties": false
+}

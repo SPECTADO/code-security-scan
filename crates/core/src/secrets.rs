@@ -21,6 +21,13 @@ pub const REENCRYPT_BATCH: i64 = 100;
 pub enum SecretPurpose {
     TotpSeed,
     GithubToken,
+    /// An LLM connector's API key (stage 2, `llm_connectors.key_secret_id`). Written by the API,
+    /// decrypted only by the worker for the duration of a call (`docs/design/stage2.md` § 4.8).
+    LlmApiKey,
+    /// A private package registry token (stage 2, `project_registries.token_secret_id`, ADR 0038
+    /// D9). Written by the API (admin + step-up), decrypted only by the worker for the install
+    /// step of a scan (`docs/design/stage2.md` § 7.8).
+    RegistryToken,
 }
 
 impl SecretPurpose {
@@ -28,6 +35,8 @@ impl SecretPurpose {
         match self {
             Self::TotpSeed => "totp_seed",
             Self::GithubToken => "github_token",
+            Self::LlmApiKey => "llm_api_key",
+            Self::RegistryToken => "registry_token",
         }
     }
 
@@ -35,6 +44,8 @@ impl SecretPurpose {
         match s {
             "totp_seed" => Ok(Self::TotpSeed),
             "github_token" => Ok(Self::GithubToken),
+            "llm_api_key" => Ok(Self::LlmApiKey),
+            "registry_token" => Ok(Self::RegistryToken),
             other => Err(AppError::Internal(format!(
                 "unknown secret purpose {other}"
             ))),

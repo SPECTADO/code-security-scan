@@ -1,0 +1,9 @@
+# Basic-tier entry-point rules for Swift: Vapor `app.get(...)` / `routes.get(...)`, `main.swift`.
+vapor_methods = ["get", "post", "put", "patch", "delete", "on", "webSocket"]
+
+[[rule]]
+id = "swift.main"
+kind = "main"
+[[rule]]
+id = "swift.vapor.route"
+kind = "http_route"

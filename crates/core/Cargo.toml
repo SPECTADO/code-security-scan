@@ -27,6 +27,11 @@ hmac = { workspace = true }
 getrandom = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
+# stage 2: CVSS scoring (findings engine) and schedule parsing
+cvss = { workspace = true }
+croner = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

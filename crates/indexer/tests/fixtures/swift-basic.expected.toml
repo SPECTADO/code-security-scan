@@ -1,0 +1,35 @@
+# Swift (basic tier): Vapor routes (closure and use:), struct methods, main.swift top-level code as entry point, Process sink; calls are name_only within the module.
+units = [
+  "Sources/App/Greeter.swift#App.Greeter.greet method",
+  "Sources/App/Greeter.swift#App.Greeter.prefix method",
+  "Sources/App/routes.swift#App.createUser function",
+  "Sources/App/routes.swift#App.routes function",
+]
+edges = [
+  "Sources/App/Greeter.swift#App.Greeter.greet -> Sources/App/Greeter.swift#App.Greeter.prefix name_only",
+  "Sources/App/main.swift#Sources/App/main.swift -> Sources/App/routes.swift#App.routes name_only",
+  "Sources/App/routes.swift#App.routes -> Sources/App/Greeter.swift#App.Greeter.greet name_only",
+]
+imports = [
+  "Sources/App/Greeter.swift -> Sources/App/main.swift",
+  "Sources/App/Greeter.swift -> Sources/App/routes.swift",
+  "Sources/App/main.swift -> Sources/App/Greeter.swift",
+  "Sources/App/main.swift -> Sources/App/routes.swift",
+  "Sources/App/routes.swift -> Sources/App/Greeter.swift",
+  "Sources/App/routes.swift -> Sources/App/main.swift",
+]
+entry_points = [
+  "Sources/App/main.swift#Sources/App/main.swift main - - - swift.main",
+  "Sources/App/routes.swift#App.createUser http_route vapor POST /users swift.vapor.route",
+  "Sources/App/routes.swift#App.routes http_route vapor GET /hello swift.vapor.route",
+]
+sinks = [
+  "Sources/App/routes.swift#App.createUser L11 command_exec Process swift.exec",
+]
+markers = [
+]
+truth = [
+  "Sources/App/Greeter.swift#App.Greeter.greet -> Sources/App/Greeter.swift#App.Greeter.prefix",
+  "Sources/App/routes.swift#App.routes -> Sources/App/Greeter.swift#App.Greeter.greet",
+  "Sources/App/main.swift#Sources/App/main.swift -> Sources/App/routes.swift#App.routes",
+]

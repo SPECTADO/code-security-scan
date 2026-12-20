@@ -1,0 +1,51 @@
+# Next.js: app router route handlers (route groups dropped), pages/api default export through a wrapper, file and function "use server" actions, middleware.ts.
+units = [
+  "package.json#package.json file",
+  "src/app/(admin)/reports/actions.ts#actions.purge function",
+  "src/app/(admin)/reports/actions.ts#actions.rename function",
+  "src/app/(admin)/reports/form.tsx#form.Form function",
+  "src/app/(admin)/reports/form.tsx#form.Form.save function",
+  "src/app/api/users/[id]/route.ts#route.DELETE function",
+  "src/app/api/users/[id]/route.ts#route.GET function",
+  "src/lib/auth.ts#auth.withAuth function",
+  "src/lib/users.ts#users.deleteUser function",
+  "src/lib/users.ts#users.getUser function",
+  "src/middleware.ts#middleware.middleware function",
+  "src/pages/api/hello.ts#hello.handler function",
+  "tsconfig.json#tsconfig.json file",
+]
+edges = [
+  "src/app/(admin)/reports/actions.ts#actions.purge -> src/lib/users.ts#users.deleteUser call",
+  "src/app/api/users/[id]/route.ts#route.DELETE -> src/lib/users.ts#users.deleteUser call",
+  "src/app/api/users/[id]/route.ts#route.GET -> src/lib/users.ts#users.getUser call",
+  "src/pages/api/hello.ts#src/pages/api/hello.ts -> src/lib/auth.ts#auth.withAuth call",
+  "src/pages/api/hello.ts#src/pages/api/hello.ts -> src/pages/api/hello.ts#hello.handler call",
+]
+imports = [
+  "src/app/(admin)/reports/actions.ts -> src/lib/users.ts",
+  "src/app/api/users/[id]/route.ts -> src/lib/users.ts",
+  "src/pages/api/hello.ts -> src/lib/auth.ts",
+]
+entry_points = [
+  "src/app/(admin)/reports/actions.ts#actions.purge server_action nextjs - purge ts.nextjs.server_action",
+  "src/app/(admin)/reports/actions.ts#actions.rename server_action nextjs - rename ts.nextjs.server_action",
+  "src/app/(admin)/reports/form.tsx#form.Form.save server_action nextjs - save ts.nextjs.server_action",
+  "src/app/api/users/[id]/route.ts#route.DELETE http_route nextjs DELETE /api/users/[id] ts.nextjs.route_handler",
+  "src/app/api/users/[id]/route.ts#route.GET http_route nextjs GET /api/users/[id] ts.nextjs.route_handler",
+  "src/middleware.ts#middleware.middleware http_route nextjs - - ts.nextjs.middleware",
+  "src/pages/api/hello.ts#hello.handler http_route nextjs - /api/hello ts.nextjs.pages_api",
+]
+sinks = [
+  "src/app/(admin)/reports/form.tsx#form.Form L6 template dangerouslySetInnerHTML ts.template.raw_html",
+  "src/lib/users.ts#users.deleteUser L6 outbound_http fetch ts.outbound.fetch",
+  "src/pages/api/hello.ts#hello.handler L5 redirect res.redirect ts.redirect",
+]
+markers = [
+  "src/middleware.ts#src/middleware.ts L1 control ts.control.middleware middleware: nextjs middleware",
+]
+truth = [
+  "src/app/api/users/[id]/route.ts#route.GET -> src/lib/users.ts#users.getUser",
+  "src/app/api/users/[id]/route.ts#route.DELETE -> src/lib/users.ts#users.deleteUser",
+  "src/app/(admin)/reports/actions.ts#actions.purge -> src/lib/users.ts#users.deleteUser",
+  "src/pages/api/hello.ts#src/pages/api/hello.ts -> src/lib/auth.ts#auth.withAuth",
+]

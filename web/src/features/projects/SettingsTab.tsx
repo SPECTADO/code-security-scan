@@ -20,6 +20,7 @@ import {
 import { Field } from "@/components/ui/field";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { FormError } from "@/features/auth/shared";
+import { ProjectSettingsNav } from "@/features/projects/scanning";
 import { useI18n } from "@/i18n";
 import { fieldErrors } from "@/lib/errors";
 
@@ -114,6 +115,7 @@ export function SettingsTab({ project }: { project: Project }) {
 
   return (
     <div className="flex flex-col gap-6">
+      <ProjectSettingsNav project={project} />
       <Card>
         <form onSubmit={onSubmit}>
           <div className="px-5 pt-6 sm:px-6">

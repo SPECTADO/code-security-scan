@@ -1,0 +1,47 @@
+# The public benchmark suite (docs/design/stage2.md section 20). Every path is relative to the
+# directory of this file, so a suite can live anywhere (ADR 0038 D13).
+name = "public"
+apps_dir = "apps"
+keys_dir = "keys"
+lint = "lint.toml"
+
+# tier "full" apps gate the exit threshold (found >= 80%, decoys reported <= 20%); tier "basic"
+# results are reported only.
+[[app]]
+id = "ts-express-ledger"
+tier = "full"
+
+[[app]]
+id = "ts-next-portal"
+tier = "full"
+
+[[app]]
+id = "go-http-inventory"
+tier = "full"
+
+[[app]]
+id = "go-gin-orders"
+tier = "full"
+
+[[app]]
+id = "rs-axum-notes"
+tier = "basic"
+
+[[app]]
+id = "kt-ktor-bookings"
+tier = "basic"
+
+[[app]]
+id = "swift-vapor-tickets"
+tier = "basic"
+
+# Model profiles to compare. The name is recorded in raw.json and in bench_runs; the models of
+# each agent group come from the instance's agent configuration at the time of the run, and the
+# resolved models and prompt versions are recorded with the run.
+[[profile]]
+name = "local"
+description = "Agent configuration of this instance as it is."
+
+[[profile]]
+name = "hosted"
+description = "Agent configuration of this instance with hosted frontier models."

@@ -1,0 +1,50 @@
+# Basic-tier sink rules for Rust: `callees` are matched against the trailing segments of the
+# called path or method chain (`Command::new`, `fs::read_to_string`); `arg = "dynamic"` requires
+# the first argument not to be a string literal.
+
+[[sink]]
+id = "rust.exec.command"
+kind = "command_exec"
+callees = ["Command::new", "process::Command::new"]
+
+[[sink]]
+id = "rust.sql.string_building"
+kind = "sql"
+callees = ["query", "query_as", "query_scalar", "execute", "batch_execute", "prepare",
+  "sql_query", "raw_sql"]
+arg = "dynamic"
+
+[[sink]]
+id = "rust.fs"
+kind = "filesystem"
+callees = ["File::open", "File::create", "fs::read", "fs::read_to_string", "fs::write",
+  "fs::remove_file", "fs::remove_dir_all", "fs::create_dir_all", "fs::copy", "fs::rename",
+  "OpenOptions::new", "NamedFile::open"]
+
+[[sink]]
+id = "rust.redirect"
+kind = "redirect"
+callees = ["Redirect::to", "Redirect::temporary", "Redirect::permanent", "Redirect::see_other"]
+
+[[sink]]
+id = "rust.deserialize"
+kind = "deserialization"
+callees = ["bincode::deserialize", "serde_yaml::from_str", "rmp_serde::from_slice",
+  "serde_pickle::from_slice"]
+
+[[sink]]
+id = "rust.crypto"
+kind = "crypto"
+callees = ["Md5::new", "Sha1::new", "md5::compute", "rand::random", "thread_rng",
+  "Aes128::new", "Aes256::new", "decode_header", "dangerous_insecure_decode"]
+
+[[sink]]
+id = "rust.outbound_http"
+kind = "outbound_http"
+callees = ["reqwest::get", "Client::new", "ClientBuilder::new", "TcpStream::connect", "ureq::get",
+  "ureq::post", "hyper::Client::new"]
+
+[[sink]]
+id = "rust.eval.unsafe_transmute"
+kind = "eval"
+callees = ["mem::transmute", "from_raw_parts", "libloading::Library::new"]

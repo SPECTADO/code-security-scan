@@ -21,7 +21,28 @@ pub mod members;
 pub mod projects;
 pub mod users;
 
+// Stage 2 (`docs/design/stage2.md` § 29). WP1 fixes the signatures; the owning work package
+// writes the bodies (each stub returns `501 not_implemented` naming it). Changing a signature
+// needs the consuming package's agreement, recorded in the change.
+pub mod agent_configs; // WP2
+pub mod analysers; // WP5
+pub mod bench; // WP12
+pub mod coverage; // WP5
+pub mod findings; // WP7
+pub mod index; // WP5
+pub mod llm_connectors; // WP2
+pub mod llm_models; // WP2
+pub mod registries; // WP8 (CRUD), WP5 (for_scan)
+pub mod scans; // WP5
+pub mod schedules; // WP8
+pub mod settings; // WP8
+pub mod tasks; // WP5
+pub mod threat_models; // WP7
+pub mod verdict_cache; // WP7
+
 use api_types::{GlobalRole, Locale, MemberLevel};
+use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
@@ -118,4 +139,65 @@ mod tests {
         assert_eq!(offset(1, 50), 0);
         assert_eq!(offset(3, 20), 40);
     }
+}
+
+/// An entity that belongs to exactly one project, for the access guard of operations addressed
+/// by the entity's id (`scans.get {id}` -> the scan's project -> `rbac::require_project`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectOf {
+    Scan,
+    Finding,
+    Schedule,
+    /// A private package registry (ADR 0038 D9).
+    Registry,
+    ThreatModelVersion,
+    ChangeRequest,
+    /// A severity override request (through its finding).
+    SeverityOverride,
+}
+
+impl ProjectOf {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Scan => "SELECT project_id FROM scans WHERE id = $1",
+            Self::Finding => "SELECT project_id FROM findings WHERE id = $1",
+            Self::Schedule => "SELECT project_id FROM scan_schedules WHERE id = $1",
+            Self::Registry => "SELECT project_id FROM project_registries WHERE id = $1",
+            Self::ThreatModelVersion => {
+                "SELECT project_id FROM threat_model_versions WHERE id = $1"
+            }
+            Self::ChangeRequest => {
+                "SELECT project_id FROM threat_model_change_requests WHERE id = $1"
+            }
+            Self::SeverityOverride => {
+                "SELECT f.project_id FROM severity_override_requests r \
+                 JOIN findings f ON f.id = r.finding_id WHERE r.id = $1"
+            }
+        }
+    }
+}
+
+/// The project `id` (an entity of `kind`) belongs to; `not_found` when there is no such entity.
+/// The caller then applies `rbac::require_project`, which answers `not_found` to non-members, so
+/// the two cases are indistinguishable from outside.
+pub async fn project_of(pool: &PgPool, kind: ProjectOf, id: Uuid) -> AppResult<Uuid> {
+    sqlx::query_scalar(kind.sql())
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(AppError::not_found)
+}
+
+/// The project of finding `#number` in `project_id` (that is, `project_id`), or `not_found`.
+pub async fn finding_project_by_number(
+    pool: &PgPool,
+    project_id: Uuid,
+    number: i32,
+) -> AppResult<Uuid> {
+    sqlx::query_scalar("SELECT project_id FROM findings WHERE project_id = $1 AND number = $2")
+        .bind(project_id)
+        .bind(number)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(AppError::not_found)
 }

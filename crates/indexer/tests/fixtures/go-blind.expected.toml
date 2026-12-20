@@ -1,0 +1,13 @@
+# Blind recall fixture: the ground truth below was written together with the code, before the
+# indexer was run on it, and was not adjusted afterwards. Only the truth is asserted (recall).
+truth = [
+  "internal/notify/notify.go#notify.Email.Send -> internal/notify/notify.go#notify.Email.deliver",
+  "internal/notify/notify.go#notify.Multi.Send -> internal/notify/notify.go#notify.Email.Send",
+  "internal/notify/notify.go#notify.Multi.Send -> internal/notify/notify.go#notify.Multi.Send",
+  "internal/billing/billing.go#billing.Service.Charge -> internal/billing/billing.go#billing.validate",
+  "internal/billing/billing.go#billing.Service.Charge -> internal/billing/billing.go#billing.Invoice.Summary",
+  "internal/billing/billing.go#billing.Service.Charge -> internal/notify/notify.go#notify.Email.Send",
+  "internal/billing/billing.go#billing.Service.Charge -> internal/notify/notify.go#notify.Multi.Send",
+  "cmd/srv/main.go#main.api.charge -> internal/billing/billing.go#billing.Service.Charge",
+  "cmd/srv/main.go#main.main -> internal/billing/billing.go#billing.New",
+]

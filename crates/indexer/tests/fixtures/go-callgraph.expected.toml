@@ -1,0 +1,69 @@
+# Go call graph: packages and aliases, methods on receivers, embedded-struct promotion, interface method sets with embedded interfaces (Label does not implement Shape), constructor result types, composite literals, struct fields, test files, library mode.
+units = [
+  "go.mod#go.mod file",
+  "pkg/shapes/report.go#shapes.Describe function",
+  "pkg/shapes/report.go#shapes.Report.Run method",
+  "pkg/shapes/report.go#shapes.helper function",
+  "pkg/shapes/shapes.go#shapes.Circle.Area method",
+  "pkg/shapes/shapes.go#shapes.Label.Name method",
+  "pkg/shapes/shapes.go#shapes.NewCircle function",
+  "pkg/shapes/shapes.go#shapes.Square.Area method",
+  "pkg/shapes/shapes.go#shapes.Total function",
+  "pkg/shapes/shapes.go#shapes.base.Name method",
+  "pkg/shapes/shapes_test.go#shapes.TestTotal function",
+  "pkg/util/util.go#util.Clean function",
+  "pkg/util/util.go#util.trim function",
+]
+edges = [
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.Circle.Area dispatch",
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.Square.Area dispatch",
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.base.Name dispatch",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/report.go#shapes.Describe call",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/report.go#shapes.helper call",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.Circle.Area dispatch",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.NewCircle call",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.Square.Area call",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.Square.Area dispatch",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.base.Name call",
+  "pkg/shapes/shapes.go#shapes.Total -> pkg/shapes/shapes.go#shapes.Circle.Area name_only",
+  "pkg/shapes/shapes.go#shapes.Total -> pkg/shapes/shapes.go#shapes.Square.Area name_only",
+  "pkg/shapes/shapes.go#shapes.base.Name -> pkg/util/util.go#util.Clean call",
+  "pkg/shapes/shapes_test.go#shapes.TestTotal -> pkg/shapes/shapes.go#shapes.NewCircle call",
+  "pkg/shapes/shapes_test.go#shapes.TestTotal -> pkg/shapes/shapes.go#shapes.Total call",
+  "pkg/util/util.go#util.Clean -> pkg/util/util.go#util.trim call",
+]
+imports = [
+  "pkg/shapes/shapes.go -> pkg/util/util.go",
+]
+entry_points = [
+  "pkg/shapes/report.go#shapes.Describe exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/report.go#shapes.Report.Run exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.Circle.Area exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.Label.Name exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.NewCircle exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.Square.Area exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.Total exported_api - - - go.library_mode.exported_api",
+  "pkg/shapes/shapes.go#shapes.base.Name exported_api - - - go.library_mode.exported_api",
+  "pkg/util/util.go#util.Clean exported_api - - - go.library_mode.exported_api",
+]
+sinks = [
+]
+markers = [
+]
+truth = [
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.Circle.Area",
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.Square.Area",
+  "pkg/shapes/report.go#shapes.Describe -> pkg/shapes/shapes.go#shapes.base.Name",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.NewCircle",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/report.go#shapes.Describe",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.base.Name",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.Square.Area",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/shapes.go#shapes.Circle.Area",
+  "pkg/shapes/report.go#shapes.Report.Run -> pkg/shapes/report.go#shapes.helper",
+  "pkg/shapes/shapes.go#shapes.Total -> pkg/shapes/shapes.go#shapes.Circle.Area",
+  "pkg/shapes/shapes.go#shapes.Total -> pkg/shapes/shapes.go#shapes.Square.Area",
+  "pkg/shapes/shapes.go#shapes.base.Name -> pkg/util/util.go#util.Clean",
+  "pkg/util/util.go#util.Clean -> pkg/util/util.go#util.trim",
+  "pkg/shapes/shapes_test.go#shapes.TestTotal -> pkg/shapes/shapes.go#shapes.Total",
+  "pkg/shapes/shapes_test.go#shapes.TestTotal -> pkg/shapes/shapes.go#shapes.NewCircle",
+]

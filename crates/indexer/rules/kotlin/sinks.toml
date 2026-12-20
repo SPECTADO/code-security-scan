@@ -1,0 +1,47 @@
+# Basic-tier sink rules for Kotlin (same matching as the Rust table).
+
+[[sink]]
+id = "kotlin.exec"
+kind = "command_exec"
+callees = ["getRuntime.exec", "ProcessBuilder"]
+
+[[sink]]
+id = "kotlin.sql.string_building"
+kind = "sql"
+callees = ["executeQuery", "executeUpdate", "execute", "prepareStatement", "createQuery",
+  "createNativeQuery", "rawQuery", "execSQL", "queryForObject", "queryForList", "update"]
+arg = "dynamic"
+
+[[sink]]
+id = "kotlin.fs"
+kind = "filesystem"
+callees = ["File", "FileInputStream", "FileOutputStream", "readText", "writeText", "readBytes",
+  "Files.readAllBytes", "Files.write", "Paths.get"]
+
+[[sink]]
+id = "kotlin.redirect"
+kind = "redirect"
+callees = ["sendRedirect", "respondRedirect", "RedirectView"]
+
+[[sink]]
+id = "kotlin.deserialize"
+kind = "deserialization"
+callees = ["ObjectInputStream", "readObject", "XMLDecoder", "Yaml.load", "enableDefaultTyping",
+  "activateDefaultTyping"]
+
+[[sink]]
+id = "kotlin.crypto"
+kind = "crypto"
+callees = ["MessageDigest.getInstance", "Cipher.getInstance", "SecureRandom", "Random",
+  "KeyGenerator.getInstance", "Mac.getInstance"]
+
+[[sink]]
+id = "kotlin.outbound_http"
+kind = "outbound_http"
+callees = ["openConnection", "URL", "OkHttpClient", "HttpClient", "RestTemplate", "WebClient.create",
+  "getForObject", "postForObject", "exchange"]
+
+[[sink]]
+id = "kotlin.template"
+kind = "template"
+callees = ["evaluate", "loadUrl", "evaluateJavascript"]

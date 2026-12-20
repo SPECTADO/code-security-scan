@@ -307,9 +307,46 @@ to this shape when the events are moved to the new envelope.)
 | topic | who may subscribe | events (stage 1) |
 |---|---|---|
 | `user` | implicit for every socket, no subscribe needed | `session.revoked` (`{session_id}` or `{all: true}`), `session.reauthenticated` (own session only), `session.ended`, `project.access.changed` (`{project_id, level}`), `me.updated` (`{changed}`) |
-| `projects` | any user | `project.created`, `project.updated`, `project.archived` — only for projects the caller can see at delivery time |
-| `project:<uuid>` | caller passes `rbac::require_project(Need::Read)` at subscribe time, else `not_found` | `project.updated` (`{project_id, changed}`), `project.archived`, `project.member.set`, `project.member.removed` (stage 2: `scan.*`, `finding.*`) |
-| `admin` | global role `admin`, else `forbidden` | `user.created`, `user.updated`, `user.deleted`, `github_credential.created`, `github_credential.updated`, `github_credential.deleted`, `project.member.set`, `project.member.removed` |
+| `projects` | any user | `project.created`, `project.updated`, `project.archived`, `project.repo_visibility.updated` (stage 2, ADR 0039) — only for projects the caller can see at delivery time |
+| `project:<uuid>` | caller passes `rbac::require_project(Need::Read)` at subscribe time, else `not_found` | `project.updated` (`{project_id, changed}`), `project.archived`, `project.member.set`, `project.member.removed`; stage 2: every project event of the closed schema below |
+| `admin` | global role `admin`, else `forbidden` | `user.created`, `user.updated`, `user.deleted`, `github_credential.created`, `github_credential.updated`, `github_credential.deleted`, `project.member.set`, `project.member.removed`; stage 2: the admin events below and the project events also meant for admins (`threat_model.proposed`, `severity_override.updated`) of every project |
+
+### Stage-2 events (`docs/design/stage2.md` § 21.2, ADR 0036)
+
+Stage-2 events have a closed schema in `crates/core/src/events.rs` (`app_core::events::SPECS`):
+an allow-listed name, typed fields, no other keys, at most 1 KiB. The audience follows from the
+**name**, never from the payload. Every project event carries `project_id` in `data`.
+
+| event | data | topics |
+|---|---|---|
+| `scan.created` | `{scan_id}` | `project:<id>` |
+| `scan.updated` | `{scan_id, status, phase}` | `project:<id>` |
+| `scan.progress` | `{scan_id, phase, done, total}` | `project:<id>` |
+| `scan.finished` | `{scan_id, status}` | `project:<id>` |
+| `finding.created` | `{finding_id}` | `project:<id>` |
+| `finding.updated` | `{finding_id, changed?}` (`changed`: `state`, `outcome`, `severity`, `assignee`, `history`) | `project:<id>` |
+| `finding.commented` | `{finding_id}` | `project:<id>` |
+| `threat_model.proposed` | `{version_id}` | `project:<id>`, `admin` |
+| `threat_model.updated` | `{version_id}` | `project:<id>` |
+| `threat_model.change_request.updated` | `{change_request_id}` | `project:<id>` |
+| `severity_override.updated` | `{finding_id, request_id}` | `project:<id>`, `admin` |
+| `project.scan_config.updated` | `{}` (also after a registry change) | `project:<id>` |
+| `project.schedule.updated` | `{schedule_id}` | `project:<id>` |
+| `project.repo_visibility.updated` | `{}` (refetch `projects.get`) | `projects`, `project:<id>` |
+| `llm_connector.created` / `.updated` / `.deleted` / `.tested` | `{connector_id}` | `admin` |
+| `llm_model.updated` | `{connector_id, model_id}` | `admin` |
+| `agent_config.updated` | `{scope_project_id?}` | `admin` |
+| `scan_settings.updated` | `{}` | `admin` |
+
+Delivery: an API operation writes its event with `pg_notify('css_events', ...)` inside its
+transaction and puts it on the in-process bus after the commit; the worker only uses
+`pg_notify`. Every API replica keeps **one** `LISTEN css_events` connection
+(`crates/api/src/events_listener.rs`, its own one-connection pool) and turns each notification
+into a bus event after validating it against the schema; malformed or unknown payloads are dropped
+and logged by error kind only (never the payload). A replica drops the echo of its own events by
+`event_id`. After the LISTEN connection was lost (it reconnects with backoff 1 s to 30 s),
+notifications sent meanwhile are gone, so the server sends `events.lagged` to **every** socket,
+outside any topic; clients refetch what they show.
 
 ### Per-event authorisation
 
@@ -393,6 +430,81 @@ Unchanged from REST, carried in `params`: offset pagination (`page`, `per_page` 
 `Page<T> {items, page, per_page, total}`) for `users.list` and `projects.list`; keyset pagination
 (`before_id`, `limit` max 200 -> `next_before_id`) for `audit_log.list`. Results are never streamed
 in chunks in stage 1; long-running work (stage 2 scans) reports progress through events.
+
+### 8.1 Stage-2 methods
+
+Defined in `docs/design/stage2.md` § 21.1; types in the `crates/api-types` modules `llm`,
+`settings`, `scans`, `findings` and `threat_models` (module in brackets). Every stage-2 method
+runs its guard first (session, role, project access via the entity's project, step-up as listed),
+then validation, then the write with its audit entry and event; the authorisation of every method
+for admin, resolver, reader, non-member and unauthenticated callers is tested in
+`crates/api/tests/stage2_authz.rs`, the behaviour in `crates/api/tests/stage2_ops.rs`. Details per
+method (caps, refusals, what members do not see): `docs/api/stage2.md`. Operations addressed by an entity id (`scans.get {id}`)
+resolve the entity's project first; a missing entity and a project the caller cannot see both
+answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans.llm_calls` and
+`findings.history` (`before_id`); offset lists: `findings.list`, `scans.candidates` (optional
+`statuses` filter within rejected, `unverified_budget`, `unverified_time`), `scans.analyser_hits`,
+`scans.coverage`.
+
+| method | replaces | params | result | access |
+|---|---|---|---|---|
+| `llm_connectors.list` | - | - | `Vec<LlmConnector>` [llm] | admin |
+| `llm_connectors.get` | - | `IdParams` [common] | `LlmConnector` [llm] | admin |
+| `llm_connectors.create` | - | `CreateLlmConnectorRequest` [llm] | `LlmConnector` [llm] | admin+reauth |
+| `llm_connectors.update` | - | `UpdateLlmConnectorParams` [llm] | `LlmConnector` [llm] | admin, +reauth if `key` is sent, `allow_private_network` is turned on, or `base_url`/`kind` change |
+| `llm_connectors.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin+reauth |
+| `llm_connectors.test` | - | `IdParams` [common] | `JobAccepted` [llm] | admin |
+| `llm_models.list` | - | `LlmModelListQuery` [llm] | `Vec<LlmModel>` [llm] | admin |
+| `llm_models.create` | - | `CreateLlmModelRequest` [llm] | `LlmModel` [llm] | admin |
+| `llm_models.update` | - | `UpdateLlmModelParams` [llm] | `LlmModel` [llm] | admin |
+| `llm_models.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin |
+| `llm_models.import_prices` | - | `ConnectorIdParams` [llm] | `JobAccepted` [llm] | admin |
+| `agent_configs.get` | - | `AgentConfigsQuery` [llm] | `AgentConfigsResponse` [llm] | admin |
+| `agent_configs.put` | - | `PutAgentConfigParams` [llm] | `AgentGroupConfig` [llm] | admin (project override: project-admin) |
+| `agent_configs.delete_override` | - | `DeleteAgentOverrideParams` [llm] | `OkResponse` [common] | project-admin |
+| `scan_settings.get` | - | - | `ScanSettings` [settings] | admin |
+| `scan_settings.put` | - | `UpdateScanSettingsRequest` [settings] | `ScanSettings` [settings] | admin |
+| `projects.scan_config.get` | - | `ProjectIdParams` [common] | `ProjectScanConfig` [settings] | member |
+| `projects.scan_config.put` | - | `UpdateProjectScanConfigParams` [settings] | `ProjectScanConfig` [settings] | project-admin, +reauth for custom install/build commands |
+| `projects.registries.list` | - | `ProjectIdParams` [common] | `Vec<ProjectRegistry>` [settings] | project-admin |
+| `projects.registries.put` | - | `PutRegistryParams` [settings] | `ProjectRegistry` [settings] | project-admin+reauth (token write-only) |
+| `projects.registries.delete` | - | `IdParams` [common] | `OkResponse` [common] | project-admin |
+| `projects.schedules.list` | - | `ProjectIdParams` [common] | `Vec<ScanSchedule>` [settings] | member |
+| `projects.schedules.put` | - | `PutScheduleParams` [settings] | `ScanSchedule` [settings] | project-admin |
+| `projects.schedules.delete` | - | `IdParams` [common] | `OkResponse` [common] | project-admin |
+| `scans.list` | - | `ScanListQuery` [scans] | `ScanListResponse` [scans] | member |
+| `scans.get` | - | `IdParams` [common] | `Scan` [scans] | member |
+| `scans.start` | - | `StartScanParams` [scans] | `Scan` [scans] | resolver |
+| `scans.cancel` | - | `IdParams` [common] | `Scan` [scans] | resolver |
+| `scans.coverage` | - | `ScanCoverageQuery` [scans] | `ScanCoverageResponse` [scans] | member |
+| `scans.candidates` | - | `ScanItemsQuery` [scans] | `Page<Candidate>` [scans] | member |
+| `scans.analyser_hits` | - | `AnalyserHitsQuery` [scans] | `Page<AnalyserHitInfo>` [scans] | member |
+| `scans.usage` | - | `IdParams` [common] | `ScanUsage` [scans] | member |
+| `scans.llm_calls` | - | `LlmCallsQuery` [scans] | `LlmCallsResponse` [scans] | admin |
+| `scans.llm_payload.get` | - | `LlmPayloadParams` [scans] | `LlmPayload` [scans] | admin+reauth |
+| `findings.list` | - | `FindingListQuery` [findings] | `Page<FindingListItem>` [findings] | member |
+| `findings.get` | - | `FindingGetParams` [findings] | `Finding` [findings] | member |
+| `findings.history` | - | `FindingHistoryQuery` [findings] | `FindingHistoryResponse` [findings] | member |
+| `findings.comments.list` | - | `IdParams` [common] | `Vec<FindingComment>` [findings] | member |
+| `findings.comments.create` | - | `CreateFindingCommentParams` [findings] | `FindingComment` [findings] | resolver |
+| `findings.set_state` | - | `SetFindingStateParams` [findings] | `Finding` [findings] | resolver |
+| `findings.assign` | - | `AssignFindingParams` [findings] | `Finding` [findings] | resolver |
+| `findings.resolve_review` | - | `ResolveReviewParams` [findings] | `Finding` [findings] | resolver |
+| `findings.reverify` | - | `ReverifyParams` [findings] | `Scan` [scans] | resolver |
+| `findings.severity.propose` | - | `ProposeSeverityParams` [findings] | `SeverityOverride` [findings] | resolver |
+| `findings.severity.decide` | - | `DecideSeverityParams` [findings] | `SeverityOverride` [findings] | project-admin |
+| `findings.severity.withdraw` | - | `IdParams` [common] | `SeverityOverride` [findings] | resolver (own request) |
+| `findings.test.get` | - | `IdParams` [common] | `FindingTestResponse` [findings] | member |
+| `threat_models.get` | - | `ThreatModelGetParams` [threat_models] | `ThreatModelVersion` [threat_models] | member |
+| `threat_models.versions` | - | `ProjectIdParams` [common] | `Vec<ThreatModelVersionSummary>` [threat_models] | member |
+| `threat_models.diff` | - | `ThreatModelDiffParams` [threat_models] | `ThreatModelDiff` [threat_models] | member |
+| `threat_models.approve` | - | `ApproveThreatModelParams` [threat_models] | `ThreatModelVersion` [threat_models] | project-admin |
+| `threat_models.reject` | - | `RejectThreatModelParams` [threat_models] | `ThreatModelVersion` [threat_models] | project-admin |
+| `threat_models.edit` | - | `EditThreatModelParams` [threat_models] | `ThreatModelVersion` [threat_models] | project-admin |
+| `threat_models.change_requests.list` | - | `ChangeRequestListQuery` [threat_models] | `Vec<ThreatModelChangeRequest>` [threat_models] | member |
+| `threat_models.change_requests.create` | - | `CreateChangeRequestParams` [threat_models] | `ThreatModelChangeRequest` [threat_models] | resolver |
+| `threat_models.change_requests.decide` | - | `DecideChangeRequestParams` [threat_models] | `ThreatModelChangeRequest` [threat_models] | project-admin |
+| `verdict_cache.invalidate` | - | `ProjectIdParams` [common] | `VerdictCacheInvalidated` [threat_models] | project-admin+reauth |
 
 ### Sensitive data on the socket
 

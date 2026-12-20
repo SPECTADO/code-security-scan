@@ -1,0 +1,41 @@
+# Kotlin (basic tier): Spring @RequestMapping class prefix + @GetMapping/@PostMapping, Ktor routing, top-level main; calls are name_only within the package.
+units = [
+  "src/main/kotlin/com/example/Application.kt#com.example.main function",
+  "src/main/kotlin/com/example/Application.kt#com.example.module function",
+  "src/main/kotlin/com/example/Application.kt#com.example.status function",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.create method",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.get method",
+  "src/main/kotlin/com/example/UserService.kt#com.example.UserService.create method",
+  "src/main/kotlin/com/example/UserService.kt#com.example.UserService.find method",
+]
+edges = [
+  "src/main/kotlin/com/example/Application.kt#com.example.module -> src/main/kotlin/com/example/Application.kt#com.example.status name_only",
+  "src/main/kotlin/com/example/Application.kt#com.example.module -> src/main/kotlin/com/example/UserController.kt#com.example.UserController.get name_only",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.create -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.create name_only",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.get -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.find name_only",
+  "src/main/kotlin/com/example/UserService.kt#com.example.UserService.create -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.find name_only",
+]
+imports = [
+  "src/main/kotlin/com/example/Application.kt -> src/main/kotlin/com/example/UserController.kt",
+  "src/main/kotlin/com/example/Application.kt -> src/main/kotlin/com/example/UserService.kt",
+  "src/main/kotlin/com/example/UserController.kt -> src/main/kotlin/com/example/Application.kt",
+  "src/main/kotlin/com/example/UserController.kt -> src/main/kotlin/com/example/UserService.kt",
+  "src/main/kotlin/com/example/UserService.kt -> src/main/kotlin/com/example/Application.kt",
+  "src/main/kotlin/com/example/UserService.kt -> src/main/kotlin/com/example/UserController.kt",
+]
+entry_points = [
+  "src/main/kotlin/com/example/Application.kt#com.example.main main - - - kotlin.main",
+  "src/main/kotlin/com/example/Application.kt#com.example.module http_route ktor GET /health kotlin.ktor.route",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.create http_route spring POST /api/users kotlin.spring.mapping",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.get http_route spring GET /api/users/{id} kotlin.spring.mapping",
+]
+sinks = [
+]
+markers = [
+]
+truth = [
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.get -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.find",
+  "src/main/kotlin/com/example/UserController.kt#com.example.UserController.create -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.create",
+  "src/main/kotlin/com/example/UserService.kt#com.example.UserService.create -> src/main/kotlin/com/example/UserService.kt#com.example.UserService.find",
+  "src/main/kotlin/com/example/Application.kt#com.example.module -> src/main/kotlin/com/example/Application.kt#com.example.status",
+]

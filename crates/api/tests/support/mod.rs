@@ -61,6 +61,12 @@ pub struct Options {
     pub allow_unsecure_web: bool,
     pub ws: WsLimits,
     pub idle_timeout: Duration,
+    /// Serve the API from a pool whose connections run as `scanner_app` (`SET ROLE`), as in
+    /// production, so a missing grant fails the test. The service roles are created on the test
+    /// cluster when missing (cluster-wide `NOLOGIN`, harmless on a throwaway cluster) before the
+    /// migrations run, so the grant migration applies. `TestApp::pool` stays the owner's pool
+    /// for fixtures and assertions.
+    pub app_role: bool,
 }
 
 impl Default for Options {
@@ -78,6 +84,7 @@ impl Default for Options {
             allow_unsecure_web: true,
             ws: WsLimits::default(),
             idle_timeout: Duration::from_secs(1800),
+            app_role: false,
         }
     }
 }
@@ -140,6 +147,17 @@ impl TestApp {
         let base_url = app_core::db::test_database_url()?;
         let db_name = format!("api_test_{}", Uuid::new_v4().simple());
         let mut admin = PgConnection::connect(&base_url).await.unwrap();
+        if opts.app_role {
+            for role in ["scanner_owner", "scanner_app", "scanner_worker"] {
+                // Concurrent tests may race on CREATE ROLE: ignore duplicates.
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \
+                     THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
+                )))
+                .execute(&mut admin)
+                .await;
+            }
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
             .execute(&mut admin)
             .await
@@ -151,8 +169,23 @@ impl TestApp {
             .await
             .unwrap();
         app_core::db::migrate(&pool).await.unwrap();
+        let api_pool = if opts.app_role {
+            PgPoolOptions::new()
+                .max_connections(8)
+                .after_connect(|c, _| {
+                    Box::pin(async move {
+                        sqlx::Executor::execute(c, "SET ROLE scanner_app").await?;
+                        Ok(())
+                    })
+                })
+                .connect(&with_database(&base_url, &db_name))
+                .await
+                .unwrap()
+        } else {
+            pool.clone()
+        };
         let keyring = Arc::new(Keyring::new(TEST_KEY_ID, TEST_KEY_B64, &[]).unwrap());
-        let state = AppState::new(pool.clone(), Arc::new(config(&opts)), keyring)
+        let state = AppState::new(api_pool, Arc::new(config(&opts)), keyring)
             .unwrap()
             .with_github_check(opts.github_check)
             .with_ws_revalidate(opts.ws_revalidate);
@@ -206,6 +239,7 @@ impl TestApp {
                 eprintln!("server did not stop within 5 s");
             }
         }
+        self.state.pool.close().await;
         self.pool.close().await;
         let mut admin = PgConnection::connect(&self.base_url).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(

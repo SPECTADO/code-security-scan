@@ -17,6 +17,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runAdminAndThreatModel } from "./e2e-wp9.mjs";
+import { runScansAndFindings } from "./e2e-wp10.mjs";
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -484,6 +486,48 @@ try {
     await waitFor("saved toast", hasText("The project was saved."));
   });
 
+  // WP9: LLM connectors, scan settings, project scanning settings, threat model (scripts/e2e-wp9.mjs).
+  await runAdminAndThreatModel(
+    {
+      BASE,
+      step,
+      shot,
+      shots,
+      navigate,
+      waitFor,
+      clickText,
+      clickSelector,
+      typeInto,
+      evaluate,
+      pathname,
+      bodyText,
+      setViewport,
+      sleep,
+    },
+    projectPath,
+  );
+
+  // WP10: scans, scan detail, findings, finding detail and the overview (scripts/e2e-wp10.mjs).
+  await runScansAndFindings(
+    {
+      BASE,
+      step,
+      shot,
+      shots,
+      navigate,
+      waitFor,
+      clickText,
+      clickSelector,
+      typeInto,
+      evaluate,
+      pathname,
+      bodyText,
+      setViewport,
+      sleep,
+    },
+    projectPath,
+  );
+
   await step("browser back/forward between list and detail", async () => {
     await navigate(`${BASE}/projects`, "Web Shop");
     await clickText("Web Shop");
@@ -604,13 +648,20 @@ try {
 
   await shots("12-projects-user");
 
-  await step("alice: project detail has no settings tab and read-only members", async () => {
-    await clickText("Payments API");
-    await waitFor("detail", hasText("Scan readiness"));
-    const t = await bodyText();
-    if (t.includes("Settings")) throw new Error("settings tab shown to a resolver");
-    if (t.includes("GitHub credential")) throw new Error("credential shown to a user");
-  });
+  await step(
+    "alice: the settings tab leads a resolver to the read-only scan settings only",
+    async () => {
+      await clickText("Payments API");
+      await waitFor("detail", hasText("Scan readiness"));
+      const t = await bodyText();
+      if (t.includes("GitHub credential")) throw new Error("credential shown to a user");
+      // Non-admins get the read-only Scanning page; the general settings stay admin-only.
+      const href = await evaluate(
+        "[...document.querySelectorAll('nav a')].find(a => a.textContent.trim() === 'Settings')?.getAttribute('href') ?? ''",
+      );
+      if (!href.endsWith("/settings/scanning")) throw new Error(`settings tab href ${href}`);
+    },
+  );
 
   await shots("13-project-overview-user");
 

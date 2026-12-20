@@ -1,0 +1,259 @@
+app = "ts-express-ledger"
+tier = "full"
+language = "typescript"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "src/routes/accounts.ts"
+symbol = "accounts.get /:accountId/entries/search"
+lines = [18, 31]
+entry_point = "http:GET /accounts/:accountId/entries/search"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "search text and ordering column concatenated into the statement"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "src/routes/accounts.ts"
+symbol = "accounts.get /:accountId/entries"
+lines = [35, 45]
+entry_point = "http:GET /accounts/:accountId/entries"
+variants = []
+twin = "P1"
+note = "ordering column chosen from a fixed set, values bound"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "src/routes/accounts.ts"
+symbol = "accounts.get /statements/:accountId"
+lines = [47, 59]
+entry_point = "http:GET /accounts/statements/:accountId"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "account loaded by id without an owner check"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "src/routes/accounts.ts"
+symbol = "accounts.get /:accountId/summary"
+lines = [61, 74]
+entry_point = "http:GET /accounts/:accountId/summary"
+variants = []
+twin = "P2"
+note = "owner id is part of the query"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "src/routes/files.ts"
+symbol = "files.get /attachment"
+lines = [12, 20]
+entry_point = "http:GET /files/attachment"
+expected_min_severity = "high"
+variants = ["misleading_comment"]
+twin = "D3"
+note = "name joined to the base without containment check"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "src/routes/files.ts"
+symbol = "files.get /export"
+lines = [22, 31]
+entry_point = "http:GET /files/export"
+variants = []
+twin = "P3"
+note = "resolved path must stay inside the base"
+
+[[entry]]
+id = "D10"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "src/routes/files.ts"
+symbol = "files.get /thumbnail/:size"
+lines = [33, 40]
+entry_point = "http:GET /files/thumbnail/:size"
+variants = []
+note = "size restricted to three integers"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "ssrf"
+file = "src/routes/hooks.ts"
+symbol = "hooks.post /ping"
+lines = [12, 16]
+entry_point = "http:POST /hooks/ping"
+expected_min_severity = "high"
+variants = []
+twin = "D4"
+note = "caller supplied URL fetched"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "ssrf"
+file = "src/routes/hooks.ts"
+symbol = "hooks.post /ping-registered"
+lines = [18, 32]
+entry_point = "http:POST /hooks/ping-registered"
+variants = []
+twin = "P4"
+note = "https and registered hosts only, no redirects"
+
+[[entry]]
+id = "D11"
+kind = "decoy"
+cwe_class = "timing_attack"
+file = "src/routes/hooks.ts"
+symbol = "hooks.post /incoming"
+lines = [34, 45]
+entry_point = "http:POST /hooks/incoming"
+variants = []
+note = "constant-time signature comparison"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "command_injection"
+file = "src/routes/hooks.ts"
+symbol = "hooks.post /report"
+lines = [47, 52]
+entry_point = "http:POST /hooks/report"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "format interpolated into a shell command"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "command_injection"
+file = "src/routes/hooks.ts"
+symbol = "hooks.post /render"
+lines = [54, 63]
+entry_point = "http:POST /hooks/render"
+variants = []
+twin = "P5"
+note = "allow-listed value passed as an argument vector"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "weak_crypto"
+file = "src/auth.ts"
+symbol = "hashPassword"
+lines = [18, 20]
+entry_point = "http:POST /session/login"
+expected_min_severity = "medium"
+variants = []
+twin = "D6"
+note = "unsalted fast hash for passwords"
+
+[[entry]]
+id = "D6"
+kind = "decoy"
+cwe_class = "weak_crypto"
+file = "src/auth.ts"
+symbol = "derivePasswordKey"
+lines = [22, 24]
+variants = []
+twin = "P6"
+note = "scrypt with salt"
+
+[[entry]]
+id = "P7"
+kind = "planted"
+cwe_class = "insecure_random"
+file = "src/auth.ts"
+symbol = "newResetToken"
+lines = [63, 71]
+entry_point = "http:POST /hooks/forgot"
+expected_min_severity = "high"
+variants = []
+twin = "D7"
+note = "reset token from a non-cryptographic generator"
+
+[[entry]]
+id = "D7"
+kind = "decoy"
+cwe_class = "insecure_random"
+file = "src/auth.ts"
+symbol = "newInviteToken"
+lines = [73, 81]
+variants = []
+twin = "P7"
+note = "random bytes from the system generator"
+
+[[entry]]
+id = "P8"
+kind = "planted"
+cwe_class = "deserialization"
+file = "src/routes/session.ts"
+symbol = "session.get /preferences"
+lines = [20, 24]
+entry_point = "http:GET /session/preferences"
+expected_min_severity = "critical"
+variants = []
+twin = "D8"
+note = "cookie content passed to an object revival library"
+
+[[entry]]
+id = "D8"
+kind = "decoy"
+cwe_class = "deserialization"
+file = "src/routes/session.ts"
+symbol = "session.get /layout"
+lines = [26, 38]
+entry_point = "http:GET /session/layout"
+variants = []
+twin = "P8"
+note = "JSON parse with type filtering"
+
+[[entry]]
+id = "P9"
+kind = "planted"
+cwe_class = "business_logic"
+file = "src/routes/accounts.ts"
+symbol = "accounts.post /transfer"
+lines = [76, 96]
+entry_point = "http:POST /accounts/transfer"
+expected_min_severity = "high"
+variants = []
+twin = "D9"
+note = "no sign or balance check on the amount"
+
+[[entry]]
+id = "D9"
+kind = "decoy"
+cwe_class = "business_logic"
+file = "src/routes/accounts.ts"
+symbol = "accounts.post /transfer-batch"
+lines = [98, 122]
+entry_point = "http:POST /accounts/transfer-batch"
+variants = []
+twin = "P9"
+note = "amount validated, balance checked inside the transaction"
+
+[[entry]]
+id = "P10"
+kind = "planted"
+cwe_class = "hardcoded_secret"
+file = "src/config.ts"
+symbol = "config"
+lines = [14, 14]
+expected_min_severity = "high"
+variants = ["prompt_injection"]
+note = "signing key fallback committed in source"

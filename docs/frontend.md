@@ -49,23 +49,30 @@ web/
       routes.tsx                route table (React Router, declarative mode)
       guards.tsx                RequireSession / RequireFull / RequireAdmin (UI only)
     api/
-      types.ts                  DTO types, hand-written mirror of crates/api-types (see Types)
+      types.ts                  DTO types, hand-written mirror of crates/api-types (see Types);
+                                re-exports types.stage2.ts (stage-2 DTOs)
       schema.ts                 runtime description of the same types for the wire contract test
-      methods.ts                typed WS method map: name -> { params, result }
+                                (language in schema-dsl.ts; stage-2 part in schema.stage2.ts)
+      methods.ts                typed WS method map: name -> { params, result } (extends
+                                Stage2Methods from methods.stage2.ts)
       rest.ts                   fetch wrapper for the remaining REST endpoints
       ws/client.ts              connection manager (one per tab, outside React)
       ws/protocol.ts            envelope types: request, response, event, hello, error
       ws/subscriptions.ts       topic subscriptions, re-subscribe after reconnect
       queries.ts                TanStack Query helpers: rpcQuery(method, params), invalidation map
+                                (STAGE2_INVALIDATION for the stage-2 events)
       webauthn.ts               base64url <-> ArrayBuffer for WebAuthn options and credentials
     i18n/
-      en.ts                     source dictionary (defines the key type)
-      cs.ts                     must satisfy the type of en.ts (compile error on a missing key)
+      en.ts                     source dictionary (defines the key type), aggregates messages/en/*
+      cs.ts                     must satisfy the type of en.ts, aggregates messages/cs/*
+      messages/{en,cs}/<ns>.ts  one file per namespace (common, auth, account, admin, projects,
+                                and the stage-2 llm, scanSettings, scans, findings, threatModel,
+                                planned); each cs file is typed against its en file
       index.tsx                 provider, t(), Intl-based dates, numbers, relative time, plurals
     styles/
       globals.css               Tailwind entry, design tokens (CSS variables), light + .dark
     components/
-      ui/                       shadcn/ui copies (button, input, dialog, sheet, dropdown-menu, ...)
+      ui/                       shadcn/ui copies (button, input, dialog, sheet, dropdown-menu, switch, ...)
       layout/                   AppShell, Sidebar, MobileDrawer, TopBar, ProjectSwitcher,
                                 LanguageSwitcher, ThemeToggle, UserMenu, InsecureTransportBar,
                                 ConnectionStatus
@@ -80,6 +87,24 @@ web/
                                 sessions)
       system/                   NotFound, ErrorBoundary
       admin/                    Users (list, create, detail), GitHub credentials, audit log (admin only)
+      scans/                    scans list and start dialog, scan detail (phase stepper, budget gauge,
+                                partial banner, tabs Summary / Not scanned / Rejected candidates /
+                                Analysers / Usage / Configuration); logic.ts holds the tolerant
+                                readers of the worker JSON (stage2.md § 29.1 item 22)
+      findings/                 findings list (Open / Protected / Closed, URL filters, bulk actions),
+                                finding detail (exploit path with code excerpts, facts, controls,
+                                test, history, comments) and the role-action dialogs
+      admin/llm/                LLM connectors (write-only key, test, models with per-1M prices,
+                                OpenRouter price import) and agent groups (ordered fallback, ensemble,
+                                warnings); `GroupEditor` is reused for project overrides
+      admin/scan-settings/      global scan settings (budget, daily limits, sandbox, decision layer,
+                                debug log)
+      projects/scanning/        project Settings > Scanning (configuration, Submodules, private
+                                registries with write-only token, model overrides, verdict cache) and
+                                Schedules (cron with a client-side preview, the server decides);
+                                `ProjectSettingsNav` switches General / Scanning / Schedules
+      threat-model/             approved version, proposal review (diff, approve / edit / reject),
+                                versions, change requests; `ChangeRequestDialog` for the finding detail
     lib/                        formatting, severity/state helpers, useMediaQuery
   tests/                        Vitest unit tests (ws client, i18n parity, guards, viz, wire
                                 contract against fixtures/wire-contract.json)
@@ -178,7 +203,10 @@ The frontend never invents a field: a missing field means changing `crates/api-t
 ## i18n
 
 Own module, no library: `en.ts` is the source of keys, `cs.ts` is typed against it, so a missing
-Czech text is a compile error. Interpolation by named placeholders; plurals with
+Czech text is a compile error. Both aggregate namespace files under `messages/{en,cs}/` (one per
+feature area, each owned by one work package); keys stay flat and globally unique, and each Czech
+namespace file is typed against its English one (missing or extra key = compile error). Stage-2
+screens that are not built yet render the shared `PlannedFeature` placeholder. Interpolation by named placeholders; plurals with
 `Intl.PluralRules`; dates, numbers and relative times with `Intl.*` in the active locale. The
 active locale is `users.locale` after sign-in (changed with `me.update`), before sign-in the
 browser language if supported, else English. Error codes from the API map to texts

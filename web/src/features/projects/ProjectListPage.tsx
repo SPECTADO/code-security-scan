@@ -76,7 +76,8 @@ function Stats({
   const { t, formatNumber } = useI18n();
   const creds = useRpc("github_credentials.list", undefined, { enabled: isAdmin });
   const count = (a: Project["my_access"]) => projects.filter((p) => p.my_access === a).length;
-  const ready = projects.filter((p) => p.github_credential).length;
+  // A credential or a verified public repository (ADR 0039), computed by the server.
+  const ready = projects.filter((p) => p.scan_ready).length;
   const expiring = (creds.data ?? []).filter((c) => c.expiry_warning).length;
   return (
     <div className="-mx-4 mb-6 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:grid sm:grid-cols-3 sm:overflow-visible sm:px-0 sm:pb-0">

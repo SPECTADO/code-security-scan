@@ -1,0 +1,14 @@
+# Basic-tier entry-point rules for Rust (docs/design/stage2.md § 8.2): `fn main`, axum
+# `.route(path, get(h).post(h2))`, actix-web / rocket route attributes.
+route_attributes = ["get", "post", "put", "patch", "delete", "head", "options", "route", "connect", "trace"]
+axum_methods = ["get", "post", "put", "patch", "delete", "head", "options", "any", "trace"]
+
+[[rule]]
+id = "rust.main"
+kind = "main"
+[[rule]]
+id = "rust.axum.route"
+kind = "http_route"
+[[rule]]
+id = "rust.attribute.route"
+kind = "http_route"

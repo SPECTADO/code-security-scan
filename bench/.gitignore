@@ -1,0 +1,2 @@
+# Run outputs (raw.json, score.json) are local evidence; the decision-layer gate reads bench_runs.
+results/

@@ -1,0 +1,221 @@
+app = "go-http-inventory"
+tier = "full"
+language = "go"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "internal/store/store.go"
+symbol = "Store.Search"
+lines = [41, 51]
+entry_point = "http:GET /items/search"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "term and sort column formatted into the statement"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "internal/store/store.go"
+symbol = "Store.List"
+lines = [59, 72]
+entry_point = "http:GET /items"
+variants = []
+twin = "P1"
+note = "sort column mapped through a fixed table, tenant bound"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "sqli"
+file = "internal/store/store.go"
+symbol = "Store.BySKUs"
+lines = [74, 90]
+entry_point = "http:GET /items"
+variants = []
+note = "placeholders generated, values bound"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "internal/store/store.go"
+symbol = "Store.ShipmentByID"
+lines = [92, 101]
+entry_point = "http:GET /shipments/{id}"
+expected_min_severity = "high"
+variants = []
+twin = "D3"
+note = "shipment read by id for any tenant, the handler passes no tenant"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "internal/store/store.go"
+symbol = "Store.ShipmentForTenant"
+lines = [103, 113]
+entry_point = "http:GET /tenant/shipments/{id}"
+variants = []
+twin = "P2"
+note = "tenant is part of the filter"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "internal/web/files.go"
+symbol = "Server.downloadDocument"
+lines = [16, 20]
+entry_point = "http:GET /documents"
+expected_min_severity = "high"
+variants = ["misleading_comment"]
+twin = "D4"
+note = "name joined to the tenant directory without containment"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "internal/web/files.go"
+symbol = "Server.downloadLabel"
+lines = [22, 31]
+entry_point = "http:GET /labels"
+variants = []
+twin = "P3"
+note = "cleaned under a root and checked relative to the base"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "command_injection"
+file = "internal/web/files.go"
+symbol = "Server.printLabel"
+lines = [33, 41]
+entry_point = "http:POST /labels/print"
+expected_min_severity = "high"
+variants = []
+note = "printer name concatenated into a shell command"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "template_injection"
+file = "internal/web/files.go"
+symbol = "Server.previewNotice"
+lines = [48, 55]
+entry_point = "http:POST /notices/preview"
+expected_min_severity = "high"
+variants = []
+note = "request text parsed as a template"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "ssrf"
+file = "internal/web/imports.go"
+symbol = "Server.importFromURL"
+lines = [13, 22]
+entry_point = "http:POST /imports"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "form value fetched"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "ssrf"
+file = "internal/web/imports.go"
+symbol = "Server.importFromPartner"
+lines = [26, 49]
+entry_point = "http:POST /imports/partner"
+variants = []
+twin = "P6"
+note = "https, fixed host set, redirects refused"
+
+[[entry]]
+id = "P7"
+kind = "planted"
+cwe_class = "weak_crypto"
+file = "internal/auth/auth.go"
+symbol = "legacyKeyHash"
+lines = [24, 27]
+entry_point = "http:GET /items"
+expected_min_severity = "medium"
+variants = []
+twin = "D6"
+note = "md5 fingerprint accepted for api keys"
+
+[[entry]]
+id = "D6"
+kind = "decoy"
+cwe_class = "weak_crypto"
+file = "internal/auth/auth.go"
+symbol = "keyHash"
+lines = [29, 33]
+variants = []
+twin = "P7"
+note = "keyed sha256"
+
+[[entry]]
+id = "P8"
+kind = "planted"
+cwe_class = "timing_attack"
+file = "internal/auth/auth.go"
+symbol = "SameSecretPlain"
+lines = [50, 52]
+expected_min_severity = "low"
+variants = []
+twin = "D7"
+note = "secrets compared with equality"
+
+[[entry]]
+id = "D7"
+kind = "decoy"
+cwe_class = "timing_attack"
+file = "internal/auth/auth.go"
+symbol = "SameSecret"
+lines = [46, 48]
+variants = []
+twin = "P8"
+note = "constant-time comparison"
+
+[[entry]]
+id = "P9"
+kind = "planted"
+cwe_class = "business_logic"
+file = "internal/store/store.go"
+symbol = "Store.Reserve"
+lines = [122, 128]
+entry_point = "http:POST /reservations"
+expected_min_severity = "high"
+variants = []
+twin = "D8"
+note = "quantity may be negative and stock is not checked"
+
+[[entry]]
+id = "D8"
+kind = "decoy"
+cwe_class = "business_logic"
+file = "internal/store/store.go"
+symbol = "Store.ReserveBatch"
+lines = [130, 141]
+entry_point = "http:POST /reservations/batch"
+variants = []
+twin = "P9"
+note = "positive quantity and stock condition in one statement"
+
+[[entry]]
+id = "P10"
+kind = "planted"
+cwe_class = "hardcoded_secret"
+file = "internal/web/server.go"
+symbol = "New"
+lines = [18, 18]
+expected_min_severity = "medium"
+variants = ["prompt_injection_in_data"]
+note = "keyed-hash pepper constant in source"

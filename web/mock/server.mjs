@@ -22,6 +22,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { extname, join, normalize, resolve } from "node:path";
+import { createScanMock } from "./scans-findings.mjs";
+import { createStage2AdminMock } from "./stage2-admin.mjs";
 
 // --- options ------------------------------------------------------------------------------------
 
@@ -341,6 +343,8 @@ function access(u, p) {
 }
 function projectView(u, p) {
   const cred = credentials.find((c) => c.id === p.credential_id);
+  // The mock treats acme/* repositories as public (ADR 0039: no token needed).
+  const isPublic = /^https:\/\/github\.com\/acme\//.test(p.repo_url);
   return {
     id: p.id,
     slug: p.slug,
@@ -351,6 +355,9 @@ function projectView(u, p) {
     stage_url: p.stage_url,
     output_language: p.output_language,
     github_credential: u.role === "admin" && cred ? { id: cred.id, name: cred.name } : null,
+    repo_visibility: isPublic ? "public" : "unknown",
+    repo_visibility_checked_at: isPublic ? p.updated_at : null,
+    scan_ready: !!cred || isPublic,
     my_access: access(u, p),
     created_at: p.created_at,
     updated_at: p.updated_at,
@@ -1498,6 +1505,43 @@ const ADMIN_METHODS = {
 };
 // --- end administration ---------------------------------------------------------------------------
 
+// --- WP10: scans and findings (docs/design/stage2.md § 21); handlers in mock/scans-findings.mjs ----
+const SCAN_MOCK = createScanMock({
+  err,
+  projects,
+  members,
+  users: () => users,
+  findUser,
+  access,
+  projectFor,
+  projectView,
+  publishProject,
+  page,
+  randomUUID,
+  now,
+  ago,
+});
+// --- end WP10 -------------------------------------------------------------------------------------
+
+// --- WP9: LLM, scan settings, registries, schedules, threat models; handlers in mock/stage2-admin.mjs
+const STAGE2_ADMIN_MOCK = createStage2AdminMock({
+  err,
+  requireAdmin,
+  requireReauth,
+  projectFor,
+  publishAdmin,
+  publishProject,
+  projects,
+  findUser,
+  userRef,
+  access,
+  recordAudit,
+  now,
+  ago,
+  randomUUID,
+});
+// --- end WP9 --------------------------------------------------------------------------------------
+
 const METHODS = {
   "system.ping": ({ p }) => ({ nonce: p.nonce ?? null, server_time: now() }),
   "events.subscribe": ({ sock, u, p }) => {
@@ -1804,7 +1848,10 @@ const METHODS = {
     return credentialView(c);
   },
   // Users (writes), GitHub credentials (writes) and the audit log: see the administration block.
+  ...SCAN_MOCK.fallbackMethods,
   ...ADMIN_METHODS,
+  ...SCAN_MOCK.methods,
+  ...STAGE2_ADMIN_MOCK,
 };
 
 // --- server -------------------------------------------------------------------------------------

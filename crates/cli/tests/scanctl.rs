@@ -132,6 +132,54 @@ fn keys_generate_prints_a_256_bit_key() {
     assert_ne!(out, other);
 }
 
+/// `bench run` validates the suite and profile before it touches the database: an unknown
+/// profile fails without a connection.
+#[test]
+fn bench_run_refuses_an_unknown_profile() {
+    let suite = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/suite.toml");
+    let args = [
+        "bench",
+        "run",
+        "--suite",
+        suite,
+        "--profile",
+        "no-such-profile",
+    ];
+    let o = scanctl(
+        None,
+        &args,
+        None,
+        &[("DATABASE_URL", "postgres://127.0.0.1:9/x")],
+    );
+    assert!(!o.status.success(), "{args:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("is not a profile of the suite"),
+        "{args:?}: {err}"
+    );
+}
+
+/// `scanctl doctor` (WP3) is implemented: without a broker token and without a database it
+/// reports a failed broker check and a skipped connector check, and exits non-zero.
+#[test]
+fn doctor_reports_failed_checks() {
+    let o = scanctl(
+        None,
+        &["doctor"],
+        None,
+        &[
+            ("BROKER_TOKEN_FILE", "/nonexistent"),
+            ("BROKER_URL", "http://127.0.0.1:9"),
+        ],
+    );
+    assert!(!o.status.success());
+    let out = stdout(&o);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(out.contains("FAIL broker"), "{out}");
+    assert!(out.contains("WARN connectors"), "{out}");
+    assert!(err.contains("at least one check failed"), "{err}");
+}
+
 #[test]
 fn commands_need_database_url() {
     let o = scanctl(None, &["migrate"], None, &[]);
@@ -556,4 +604,168 @@ async fn reencryption_audits_each_committed_batch() {
     assert_eq!(summary["key_id"], "k2");
     pool.close().await;
     db.drop().await;
+}
+
+// ------------------------------------------------------------------------------------------------
+// bench lint and score (WP12)
+// ------------------------------------------------------------------------------------------------
+
+fn bench_suite_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/suite.toml")
+}
+
+/// `bench lint` works from any directory and passes on the suite shipped in the repository.
+#[test]
+fn bench_lint_passes_on_the_public_suite_from_any_directory() {
+    let suite = bench_suite_path();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scanctl"));
+    cmd.args(["bench", "lint", "--suite"])
+        .arg(&suite)
+        .current_dir(std::env::temp_dir())
+        .env_remove("DATABASE_URL");
+    let o = cmd.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(stdout(&o).contains("bench lint: ok"), "{}", stdout(&o));
+}
+
+fn tiny_suite(dir: &std::path::Path) {
+    let w = |rel: &str, text: &str| {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    w(
+        "s/suite.toml",
+        "name = \"tiny\"\n[[app]]\nid = \"alpha\"\ntier = \"full\"\n",
+    );
+    w("s/lint.toml", "words = [\"vuln\"]\n");
+    w(
+        "s/apps/alpha/main.go",
+        "package main\n\nfunc a() {\n\tone()\n}\n\nfunc b() {\n\ttwo()\n}\n",
+    );
+    w(
+        "s/keys/alpha.toml",
+        "app = \"alpha\"\ntier = \"full\"\n\n\
+         [[entry]]\nid = \"P1\"\nkind = \"planted\"\ncwe_class = \"sqli\"\nfile = \"main.go\"\nsymbol = \"a\"\nlines = [3, 5]\nexpected_min_severity = \"high\"\ntwin = \"D1\"\n\n\
+         [[entry]]\nid = \"D1\"\nkind = \"decoy\"\ncwe_class = \"sqli\"\nfile = \"main.go\"\nsymbol = \"b\"\nlines = [7, 9]\ntwin = \"P1\"\n",
+    );
+}
+
+/// The same algorithm as `suite::tree_hash` (paths and content hashes, sorted).
+fn tree_hash(dir: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    fn files(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(base, &p, out);
+            } else {
+                out.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut v = Vec::new();
+    files(dir, dir, &mut v);
+    v.sort();
+    let mut h = Sha256::new();
+    for rel in v {
+        h.update((rel.len() as u64).to_be_bytes());
+        h.update(rel.as_bytes());
+        h.update(Sha256::digest(std::fs::read(dir.join(&rel)).unwrap()));
+    }
+    hex::encode(h.finalize())
+}
+
+#[tokio::test]
+async fn bench_score_writes_score_json_and_a_bench_runs_row() {
+    let root = std::env::temp_dir().join(format!("scanctl-bench-it-{}", Uuid::new_v4()));
+    tiny_suite(&root);
+    let run = root.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let raw = serde_json::json!({
+        "suite_path": root.join("s/suite.toml"),
+        "profile": "p",
+        "git_commit": "0123abc",
+        "models": {"hunters": {"model": "m"}},
+        "prompt_versions": {"hunter": "1.0"},
+        "apps": [{
+            "app": "alpha",
+            "tree_hash": tree_hash(&root.join("s/apps/alpha")),
+            "scan_status": "completed",
+            "findings": [{"cwe": "CWE-89", "file_path": "main.go", "symbol": "a", "outcome": "exploitable", "severity": "high"}],
+        }],
+    });
+    std::fs::write(run.join("raw.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+    let run_s = run.to_string_lossy().into_owned();
+
+    // Without a database: report and score.json only.
+    let out = ok(&scanctl(
+        None,
+        &["bench", "score", "--run", &run_s, "--no-db"],
+        None,
+        &[],
+    ));
+    assert!(out.contains("found 1/1"), "{out}");
+    let score: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run.join("score.json")).unwrap()).unwrap();
+    assert_eq!(score["complete"], true);
+    assert_eq!(score["tiers"]["full"]["found"]["k"], 1);
+
+    // With a database: one bench_runs row.
+    if let Some(db) = Db::create().await {
+        let url = db.url.clone();
+        ok(&scanctl(Some(&url), &["migrate"], None, &[]));
+        let out = ok(&scanctl(
+            Some(&url),
+            &["bench", "score", "--run", &run_s],
+            None,
+            &[],
+        ));
+        assert!(out.contains("bench_runs row"), "{out}");
+        let pool = db.pool().await;
+        let (suite, profile, complete, commit): (String, String, bool, Option<String>) =
+            sqlx::query_as("SELECT suite, profile, complete, git_commit FROM bench_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            (suite.as_str(), profile.as_str(), complete),
+            ("tiny", "p", true)
+        );
+        assert_eq!(commit.as_deref(), Some("0123abc"));
+        pool.close().await;
+        db.drop().await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bench_score_fails_clearly_without_a_run() {
+    let o = scanctl(
+        None,
+        &["bench", "score", "--run", "/nonexistent/run", "--no-db"],
+        None,
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("raw.json"));
+}
+
+#[test]
+fn bench_run_fails_clearly_without_a_suite() {
+    let o = scanctl(
+        None,
+        &[
+            "bench",
+            "run",
+            "--suite",
+            "/nonexistent/suite.toml",
+            "--profile",
+            "local",
+        ],
+        None,
+        &[],
+    );
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("suite file"));
 }

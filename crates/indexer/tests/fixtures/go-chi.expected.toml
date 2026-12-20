@@ -1,0 +1,24 @@
+# chi: nested Route prefixes, Method with http.HandlerFunc conversion, Use controls.
+units = [
+  "go.mod#go.mod file",
+  "main.go#main.articleCtx function",
+  "main.go#main.getArticle function",
+  "main.go#main.main function",
+  "main.go#main.main.Get(\"/\") function",
+]
+edges = [
+  "main.go#main.main -> main.go#main.articleCtx call",
+  "main.go#main.main -> main.go#main.getArticle call",
+]
+imports = [
+]
+entry_points = [
+  "main.go#main.getArticle http_route chi GET /articles/{articleID} go.chi.route",
+  "main.go#main.getArticle http_route chi PUT /articles/{articleID} go.chi.route",
+  "main.go#main.main main - - - go.main",
+  "main.go#main.main.Get(\"/\") http_route chi GET / go.chi.route",
+]
+sinks = [
+]
+markers = [
+]

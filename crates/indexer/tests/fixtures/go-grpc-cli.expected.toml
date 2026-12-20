@@ -1,0 +1,38 @@
+# gRPC Register*Server (exported methods only), cobra commands (Run, RunE), init, lambda.Start, main.
+units = [
+  "cmd/root.go#cmd.Execute function",
+  "cmd/root.go#cmd.RunE(svc) function",
+  "cmd/root.go#cmd.init function",
+  "cmd/root.go#cmd.runMigrate function",
+  "go.mod#go.mod file",
+  "lambda/main.go#main.handle function",
+  "lambda/main.go#main.main function",
+  "server/server.go#server.Serve function",
+  "server/server.go#server.greeter.SayHello method",
+  "server/server.go#server.greeter.helper method",
+  "server/server.go#server.greeting function",
+]
+edges = [
+  "cmd/root.go#cmd.RunE(svc) -> server/server.go#server.Serve call",
+  "lambda/main.go#main.main -> lambda/main.go#main.handle call",
+  "server/server.go#server.greeter.SayHello -> server/server.go#server.greeting call",
+]
+imports = [
+  "cmd/root.go -> server/server.go",
+]
+entry_points = [
+  "cmd/root.go#cmd.RunE(svc) cli cobra - svc go.cobra.command",
+  "cmd/root.go#cmd.init main - - - go.init",
+  "cmd/root.go#cmd.runMigrate cli cobra - migrate go.cobra.command",
+  "lambda/main.go#main.handle serverless aws-lambda - - go.lambda.start",
+  "lambda/main.go#main.main main - - - go.main",
+  "server/server.go#server.greeter.SayHello rpc grpc - Greeter/SayHello go.grpc.register",
+]
+sinks = [
+]
+markers = [
+]
+truth = [
+  "cmd/root.go#cmd.RunE(svc) -> server/server.go#server.Serve",
+  "server/server.go#server.greeter.SayHello -> server/server.go#server.greeting",
+]

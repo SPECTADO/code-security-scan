@@ -10,8 +10,14 @@
 //! | [`error`]   | [`AppError`], the error type every layer returns                   |
 //! | [`token`]   | opaque random tokens and their hashes (sessions, setup tokens)     |
 //! | [`jobs`]    | Postgres job queue (`FOR UPDATE SKIP LOCKED`)                      |
-//! | [`repo`]    | data access for users, projects, members, GitHub credentials       |
+//! | [`repo`]    | data access for users, projects, members, GitHub credentials, and  |
+//! |             | the stage-2 repositories (signatures from WP1)                     |
 //! | [`telemetry`] | tracing subscriber setup                                         |
+//! | [`domain`]  | stage-2 domain enums (re-exported wire enums) and internal types   |
+//! | [`events`]  | stage-2 event schema, `pg_notify` publishing and validation        |
+//! | [`net_policy`] | outbound address and base-URL policy (SSRF protection)          |
+//! | [`findings`] | findings engine signatures (severity, CVSS, fingerprints, ...)    |
+//! | [`not_implemented`] | the typed error of stage-2 skeletons                       |
 //!
 //! Authentication tables (credentials, sessions, challenges, setup tokens, login attempts) are
 //! owned by the `auth` crate, not by [`repo`]. The exceptions are deletions that must stay
@@ -22,14 +28,21 @@ pub mod audit;
 pub mod config;
 pub mod crypto;
 pub mod db;
+pub mod domain;
 pub mod error;
+pub mod events;
+pub mod findings;
 pub mod jobs;
+pub mod net_policy;
+pub mod not_implemented;
 pub mod repo;
 pub mod secrets;
 pub mod telemetry;
 pub mod token;
+pub mod tree;
 
 pub use error::{AppError, AppResult};
+pub use not_implemented::NotImplemented;
 
 /// Per-request metadata carried into services for audit and throttling.
 #[derive(Debug, Clone, Default)]

@@ -1,0 +1,289 @@
+// Building blocks of the scan screens: status badge, budget gauge, phase stepper, partial banner.
+
+import {
+  BanIcon,
+  CheckIcon,
+  CircleDashedIcon,
+  CircleIcon,
+  ClockIcon,
+  MinusIcon,
+  XIcon,
+} from "lucide-react";
+import type { PhaseStatus, Scan, ScanBudget, ScanStatus } from "@/api/types";
+import { Spinner } from "@/components/feedback/Spinner";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { type MessageKey, useI18n } from "@/i18n";
+import { cn } from "@/lib/utils";
+import {
+  budgetShare,
+  formatUsd,
+  PARTIAL_REASON_KEYS,
+  type ScanDelta,
+  STATUS_TONE,
+  stepperPhases,
+} from "./logic";
+
+const STATUS_ICON: Record<ScanStatus, typeof CheckIcon | null> = {
+  queued: ClockIcon,
+  running: null,
+  completed: CheckIcon,
+  partial: CircleDashedIcon,
+  failed: XIcon,
+  cancelled: BanIcon,
+};
+
+export function ScanStatusBadge({ status }: { status: ScanStatus }) {
+  const { t } = useI18n();
+  const Icon = STATUS_ICON[status];
+  return (
+    <Badge tone={STATUS_TONE[status]}>
+      {Icon ? <Icon aria-hidden="true" /> : <Spinner className="size-3" />}
+      {t(`scans.status.${status}`)}
+    </Badge>
+  );
+}
+
+/** "New, unapproved threat model" marker (§ 16): findings of this scan used a draft. */
+export function DraftBadge() {
+  const { t } = useI18n();
+  return <Badge tone="warn">{t("scans.threat_model_draft")}</Badge>;
+}
+
+/** +new / -fixed / regressions chips of a scan's findings delta. */
+export function DeltaChips({ delta }: { delta: ScanDelta | null }) {
+  const { t } = useI18n();
+  if (!delta) return <span className="text-subtle-foreground">{t("common.none")}</span>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.8125rem] tabular-nums">
+      <span className="font-medium text-foreground" title={t("scans.delta.new")}>
+        +{delta.new}
+        <span className="sr-only"> {t("scans.delta.new")}</span>
+      </span>
+      <span className="text-muted-foreground" title={t("scans.delta.fixed")}>
+        −{delta.fixed}
+        <span className="sr-only"> {t("scans.delta.fixed")}</span>
+      </span>
+      {delta.regressions > 0 ? (
+        <span className="font-medium text-state-warn" title={t("scans.delta.regressions")}>
+          ↺{delta.regressions}
+          <span className="sr-only"> {t("scans.delta.regressions")}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Cost against the ceiling as a generated SVG bar: spent (solid), reserved (lighter) and the rest
+ * of the ceiling. The text row carries the numbers, so the bar is never the only signal.
+ */
+export function BudgetBar({
+  budget,
+  height = 6,
+  className,
+}: {
+  budget: ScanBudget;
+  height?: number;
+  className?: string;
+}) {
+  const { t, locale } = useI18n();
+  const s = budgetShare(budget);
+  const label = t("scans.budget.aria", {
+    spent: formatUsd(s.spentMicros, locale),
+    reserved: formatUsd(s.reservedMicros, locale),
+    ceiling: formatUsd(s.ceilingMicros, locale),
+  });
+  return (
+    <svg
+      role="img"
+      aria-label={label}
+      viewBox={`0 0 100 ${height}`}
+      preserveAspectRatio="none"
+      height={height}
+      className={cn("w-full", className)}
+    >
+      <rect x="0" y="0" width="100" height={height} rx={height / 2} className="fill-muted" />
+      {s.spentPct > 0 ? (
+        <rect
+          x="0"
+          y="0"
+          width={s.spentPct}
+          height={height}
+          rx={height / 2}
+          className={s.exhausted ? "fill-state-warn" : "fill-primary dark:fill-link"}
+        />
+      ) : null}
+      {s.reservedPct > 0 ? (
+        <rect
+          x={s.spentPct}
+          y="0"
+          width={s.reservedPct}
+          height={height}
+          className="fill-primary/35 dark:fill-link/40"
+        />
+      ) : null}
+    </svg>
+  );
+}
+
+/** Budget gauge of the scan detail: bar, three figures and the incomplete-cost note. */
+export function BudgetGauge({ budget }: { budget: ScanBudget }) {
+  const { t, locale, formatNumber } = useI18n();
+  const s = budgetShare(budget);
+  return (
+    <div className="flex flex-col gap-3">
+      <BudgetBar budget={budget} height={8} />
+      <dl className="grid grid-cols-3 gap-3 text-sm">
+        <div>
+          <dt className="text-xs text-muted-foreground">{t("scans.budget.spent")}</dt>
+          <dd className="font-semibold tabular-nums">{formatUsd(s.spentMicros, locale)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">{t("scans.budget.reserved")}</dt>
+          <dd className="font-semibold tabular-nums">{formatUsd(s.reservedMicros, locale)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">{t("scans.budget.ceiling")}</dt>
+          <dd className="font-semibold tabular-nums">{formatUsd(s.ceilingMicros, locale)}</dd>
+        </div>
+      </dl>
+      <p className="text-xs text-muted-foreground tabular-nums">
+        {t("scans.budget.tokens", {
+          input: formatNumber(budget.tokens_in),
+          output: formatNumber(budget.tokens_out),
+        })}
+        {budget.token_ceiling !== null
+          ? ` · ${t("scans.budget.token_ceiling", { n: formatNumber(budget.token_ceiling) })}`
+          : ""}
+      </p>
+      {budget.cost_incomplete ? <Alert tone="info">{t("scans.budget.incomplete")}</Alert> : null}
+    </div>
+  );
+}
+
+function PhaseIcon({ status }: { status: PhaseStatus }) {
+  if (status === "running") {
+    return (
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-state-info/12 text-state-info">
+        <Spinner className="size-3.5" />
+      </span>
+    );
+  }
+  if (status === "done") {
+    return (
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-state-ok/15 text-state-ok">
+        <CheckIcon className="size-3.5" strokeWidth={3} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-state-error/15 text-state-error">
+        <XIcon className="size-3.5" strokeWidth={3} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === "skipped") {
+    return (
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-subtle-foreground">
+        <MinusIcon className="size-3.5" aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <span className="flex size-6 shrink-0 items-center justify-center text-border-strong">
+      <CircleIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
+    </span>
+  );
+}
+
+/**
+ * Phase stepper: a vertical list on phones, columns from `sm`. A running phase with progress
+ * counters shows `done / total` and a small bar; counters arrive through the `scan.progress`
+ * events (they invalidate `scans.get`).
+ */
+export function PhaseStepper({ scan }: { scan: Scan }) {
+  const { t, formatNumber } = useI18n();
+  const phases = stepperPhases(scan);
+  return (
+    <ol
+      aria-label={t("scans.stepper")}
+      className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-3 lg:grid-cols-6"
+    >
+      {phases.map((p) => (
+        <li
+          key={p.phase}
+          aria-current={p.status === "running" ? "step" : undefined}
+          className={cn(
+            "flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2",
+            p.status === "running" && "bg-state-info/8",
+          )}
+        >
+          <PhaseIcon status={p.status} />
+          <div className="min-w-0 flex-1">
+            <p
+              className={cn(
+                "break-words text-[0.8125rem] leading-tight font-medium",
+                p.status === "pending" || p.status === "skipped"
+                  ? "text-muted-foreground"
+                  : "text-foreground",
+              )}
+            >
+              {t(`scans.phase.${p.phase}` as MessageKey)}
+            </p>
+            <p className="truncate text-xs text-muted-foreground tabular-nums">
+              {p.progress
+                ? t("scans.progress", {
+                    done: formatNumber(p.progress.done),
+                    total: formatNumber(p.progress.total),
+                  })
+                : t(`scans.phase_status.${p.status}` as MessageKey)}
+            </p>
+            {p.progress ? (
+              <div
+                role="progressbar"
+                aria-label={t(`scans.phase.${p.phase}` as MessageKey)}
+                aria-valuemin={0}
+                aria-valuemax={p.progress.total}
+                aria-valuenow={p.progress.done}
+                className="mt-1 h-1 overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className="h-full rounded-full bg-state-info"
+                  style={{ width: `${(p.progress.done / p.progress.total) * 100}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Banner of a partial scan: the reasons, and the pointer to what was not scanned (D1). */
+export function PartialBanner({ scan, onShow }: { scan: Scan; onShow: () => void }) {
+  const { t } = useI18n();
+  if (scan.status !== "partial") return null;
+  return (
+    <Alert tone="warn">
+      <p className="font-medium text-foreground">{t("scans.partial.title")}</p>
+      <p className="mt-0.5">{t("scans.partial.text")}</p>
+      {scan.partial_reasons.length > 0 ? (
+        <ul className="mt-1.5 list-disc pl-4">
+          {scan.partial_reasons.map((r) => (
+            <li key={r}>{t(PARTIAL_REASON_KEYS[r] as MessageKey)}</li>
+          ))}
+        </ul>
+      ) : null}
+      <button
+        type="button"
+        onClick={onShow}
+        className="mt-2 rounded text-[0.8125rem] font-medium text-link hover:underline"
+      >
+        {t("scans.partial.show")}
+      </button>
+    </Alert>
+  );
+}

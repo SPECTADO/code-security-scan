@@ -1,0 +1,50 @@
+# net/http: Go 1.22 method patterns, method values, http.Handler types (ServeHTTP) behind a middleware wrapper, func literals, interface dispatch across packages, go.mod module path.
+units = [
+  "cmd/api/main.go#main.adminHandler.ServeHTTP method",
+  "cmd/api/main.go#main.health function",
+  "cmd/api/main.go#main.main function",
+  "cmd/api/main.go#main.main.HandleFunc(\"/legacy\") function",
+  "cmd/api/main.go#main.requireAuth function",
+  "cmd/api/main.go#main.server.getItem method",
+  "go.mod#go.mod file",
+  "internal/store/store.go#store.MemStore.Get method",
+  "internal/store/store.go#store.NewSQL function",
+  "internal/store/store.go#store.SQLStore.Get method",
+]
+edges = [
+  "cmd/api/main.go#main.main -> cmd/api/main.go#main.health call",
+  "cmd/api/main.go#main.main -> cmd/api/main.go#main.requireAuth call",
+  "cmd/api/main.go#main.main -> cmd/api/main.go#main.server.getItem call",
+  "cmd/api/main.go#main.main -> internal/store/store.go#store.NewSQL call",
+  "cmd/api/main.go#main.server.getItem -> internal/store/store.go#store.MemStore.Get dispatch",
+  "cmd/api/main.go#main.server.getItem -> internal/store/store.go#store.SQLStore.Get dispatch",
+]
+imports = [
+  "cmd/api/main.go -> internal/store/store.go",
+]
+entry_points = [
+  "cmd/api/main.go#main.adminHandler.ServeHTTP http_route net/http - /admin go.nethttp.handle",
+  "cmd/api/main.go#main.health http_route net/http - /health go.nethttp.handle",
+  "cmd/api/main.go#main.main main - - - go.main",
+  "cmd/api/main.go#main.main.HandleFunc(\"/legacy\") http_route net/http - /legacy go.nethttp.handle",
+  "cmd/api/main.go#main.server.getItem http_route net/http GET /items/{id} go.nethttp.handle",
+]
+sinks = [
+  "cmd/api/main.go#main.adminHandler.ServeHTTP L23 command_exec exec.Command go.exec.command",
+  "cmd/api/main.go#main.main.HandleFunc(\"/legacy\") L42 redirect http.Redirect go.redirect",
+  "internal/store/store.go#store.SQLStore.Get L22 sql db.QueryRow go.sql.string_building",
+]
+markers = [
+  "cmd/api/main.go#main.main L39 control go.control.auth auth: requireAuth",
+]
+truth = [
+  "cmd/api/main.go#main.main -> internal/store/store.go#store.NewSQL",
+  "cmd/api/main.go#main.main -> cmd/api/main.go#main.requireAuth",
+  "cmd/api/main.go#main.server.getItem -> internal/store/store.go#store.SQLStore.Get",
+  "cmd/api/main.go#main.server.getItem -> internal/store/store.go#store.MemStore.Get",
+]
+
+[distances]
+"cmd/api/main.go#main.server.getItem" = 0
+"internal/store/store.go#store.SQLStore.Get" = 1
+"internal/store/store.go#store.NewSQL" = 1

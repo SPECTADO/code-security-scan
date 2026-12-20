@@ -55,8 +55,56 @@ function dataField(e: EventMessage, field: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+/** Invalidates every cached query whose method is one of `methods` (any params). */
+function invalidateMethods(qc: QueryClient, methods: readonly MethodName[]): void {
+  const set = new Set<string>(methods);
+  void qc.invalidateQueries({ predicate: (q) => set.has(String(q.queryKey[0])) });
+}
+
+/**
+ * Stage-2 events (docs/design/stage2.md § 21.2): the method results each one can change. Coarse on
+ * purpose (every params of the method); WP9/WP10 may narrow them to the event's ids.
+ */
+export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>> = {
+  "scan.created": ["scans.list"],
+  "scan.updated": ["scans.list", "scans.get"],
+  "scan.progress": ["scans.list", "scans.get", "scans.usage"],
+  "scan.finished": [
+    "scans.list",
+    "scans.get",
+    "scans.usage",
+    "scans.coverage",
+    "scans.candidates",
+    "scans.analyser_hits",
+    "findings.list",
+  ],
+  "finding.created": ["findings.list"],
+  "finding.updated": ["findings.list", "findings.get", "findings.history", "findings.test.get"],
+  "finding.commented": ["findings.comments.list", "findings.history"],
+  "threat_model.proposed": ["threat_models.get", "threat_models.versions", "threat_models.diff"],
+  "threat_model.updated": ["threat_models.get", "threat_models.versions", "threat_models.diff"],
+  "threat_model.change_request.updated": ["threat_models.change_requests.list"],
+  "severity_override.updated": ["findings.get", "findings.list", "findings.history"],
+  "project.scan_config.updated": ["projects.scan_config.get", "projects.registries.list"],
+  // ADR 0039: the worker's anonymous check changed `repo_visibility` / `scan_ready`.
+  "project.repo_visibility.updated": ["projects.list", "projects.get"],
+  "project.schedule.updated": ["projects.schedules.list"],
+  "llm_connector.created": ["llm_connectors.list"],
+  "llm_connector.updated": ["llm_connectors.list", "llm_connectors.get"],
+  "llm_connector.deleted": ["llm_connectors.list", "llm_connectors.get", "llm_models.list"],
+  "llm_connector.tested": ["llm_connectors.list", "llm_connectors.get"],
+  "llm_model.updated": ["llm_models.list", "agent_configs.get"],
+  "agent_config.updated": ["agent_configs.get"],
+  "scan_settings.updated": ["scan_settings.get"],
+};
+
 /** Events are invalidation hints (ws-protocol.md § 7): refetch through authorised methods. */
 export function invalidateForEvent(qc: QueryClient, e: EventMessage): void {
+  const stage2 = STAGE2_INVALIDATION[e.event];
+  if (stage2) {
+    invalidateMethods(qc, stage2);
+    return;
+  }
   const projectId = dataField(e, "project_id");
   switch (e.event) {
     case "project.created":

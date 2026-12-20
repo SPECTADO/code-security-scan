@@ -1,0 +1,1 @@
+{ "name": "@acme/app", "dependencies": { "@acme/core": "workspace:*", "express": "4.21.2" } }

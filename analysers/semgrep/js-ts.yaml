@@ -1,0 +1,239 @@
+# Own rule set for JavaScript and TypeScript (Apache-2.0, written from scratch; ADR 0037).
+# Rules are signals for the agents, not verdicts. They are matched by id in the parser, which
+# keeps everything from the `css.` namespace on.
+rules:
+  - id: css.js.dynamic-code-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Code is evaluated from a value that is not a literal. Check whether any part of it can come from a request, a file or a database.
+    metadata:
+      cwe: ["CWE-95"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+          - pattern: vm.runInNewContext($X, ...)
+          - pattern: vm.runInThisContext($X, ...)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+      - pattern-not: vm.runInNewContext("...", ...)
+      - pattern-not: vm.runInThisContext("...", ...)
+
+  - id: css.js.command-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A value from the HTTP request reaches a shell command. Check quoting, an allow list, and whether execFile with an argument array is possible.
+    metadata:
+      cwe: ["CWE-78"]
+      category: injection
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+          - pattern: req.headers
+          - pattern: req.cookies
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($SINK, ...)
+              - pattern: child_process.execSync($SINK, ...)
+              - pattern: exec($SINK, ...)
+              - pattern: execSync($SINK, ...)
+          - focus-metavariable: $SINK
+
+  - id: css.js.sql-built-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A value from the HTTP request reaches a SQL query text. Check that it is passed as a bound parameter and that identifiers come from an allow list.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+          - pattern: req.headers
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($SINK, ...)
+              - pattern: $DB.execute($SINK, ...)
+              - pattern: $DB.raw($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+
+  - id: css.js.sql-string-concatenation
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A SQL query text is built by concatenation or interpolation. Check whether every inserted part is a constant or an allow-listed identifier; values belong in bound parameters.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query($A + $B, ...)
+          - pattern: $DB.query(`...${$X}...`, ...)
+          - pattern: $DB.execute($A + $B, ...)
+          - pattern: $DB.execute(`...${$X}...`, ...)
+          - pattern: $DB.raw($A + $B, ...)
+          - pattern: $DB.raw(`...${$X}...`, ...)
+      - pattern-not: $DB.query("..." + "...", ...)
+
+  - id: css.js.file-path-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A value from the HTTP request is used as a file path. Check that it is resolved against a base directory and that the result is verified to stay inside it.
+    metadata:
+      cwe: ["CWE-22"]
+      category: path-traversal
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($SINK, ...)
+              - pattern: fs.readFileSync($SINK, ...)
+              - pattern: fs.createReadStream($SINK, ...)
+              - pattern: fs.writeFile($SINK, ...)
+              - pattern: fs.writeFileSync($SINK, ...)
+              - pattern: fs.unlink($SINK, ...)
+              - pattern: res.sendFile($SINK, ...)
+              - pattern: res.download($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+
+  - id: css.js.request-url-fetched
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A URL taken from the HTTP request is fetched by the server. Check for an allow list of hosts, blocked private address ranges and disabled redirects.
+    metadata:
+      cwe: ["CWE-918"]
+      category: ssrf
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($SINK, ...)
+              - pattern: axios($SINK, ...)
+              - pattern: axios.get($SINK, ...)
+              - pattern: axios.post($SINK, ...)
+              - pattern: http.get($SINK, ...)
+              - pattern: https.get($SINK, ...)
+              - pattern: got($SINK, ...)
+          - focus-metavariable: $SINK
+
+  - id: css.js.redirect-to-request-value
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: The redirect target comes from the HTTP request. Check that only relative paths or allow-listed hosts are accepted.
+    metadata:
+      cwe: ["CWE-601"]
+      category: open-redirect
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: res.redirect($SINK)
+              - pattern: res.redirect($STATUS, $SINK)
+          - focus-metavariable: $SINK
+
+  - id: css.js.html-from-variable
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: HTML is assigned from a non-literal value. Check that the value is escaped or sanitised and cannot carry user input.
+    metadata:
+      cwe: ["CWE-79"]
+      category: xss
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $X
+          - pattern: $EL.outerHTML = $X
+          - pattern: document.write($X)
+          - pattern: '<$C dangerouslySetInnerHTML={{__html: $X}} />'
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+      - pattern-not: document.write("...")
+      - pattern-not: '<$C dangerouslySetInnerHTML={{__html: "..."}} />'
+
+  - id: css.js.weak-hash
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A broken hash function is used. If the hash protects a password, a token or an integrity check, use a modern algorithm (SHA-256 or better, a password hash for passwords).
+    metadata:
+      cwe: ["CWE-328"]
+      category: crypto
+    pattern-either:
+      - pattern: crypto.createHash("md5")
+      - pattern: crypto.createHash("sha1")
+      - pattern: createHash("md5")
+      - pattern: createHash("sha1")
+
+  - id: css.js.predictable-random-for-secret
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A value named like a secret is derived from Math.random, which is predictable. Use crypto.randomBytes or crypto.randomUUID.
+    metadata:
+      cwe: ["CWE-338"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: const $VAR = <... Math.random() ...>
+          - pattern: let $VAR = <... Math.random() ...>
+          - pattern: $VAR = <... Math.random() ...>
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(token|secret|password|passwd|nonce|session|apikey|api_key|otp|reset).*
+
+  - id: css.js.jwt-none-algorithm
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A JSON web token is signed or verified with the algorithm "none", which disables the signature.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    pattern-either:
+      - pattern: '$JWT.sign($P, $K, {..., algorithm: "none", ...})'
+      - pattern: '$JWT.verify($T, $K, {..., algorithms: [..., "none", ...], ...})'
+
+  - id: css.js.tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: TLS certificate verification is switched off, so a network attacker can impersonate the peer.
+    metadata:
+      cwe: ["CWE-295"]
+      category: crypto
+    pattern-either:
+      - pattern: '$F({..., rejectUnauthorized: false, ...})'
+      - pattern: '$F($A, {..., rejectUnauthorized: false, ...})'
+      - pattern: 'new $C({..., rejectUnauthorized: false, ...})'
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+
+  - id: css.js.cookie-without-http-only
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A cookie is set with httpOnly switched off. If it carries a session or a token, page scripts can read it.
+    metadata:
+      cwe: ["CWE-1004"]
+      category: session
+    pattern: '$RES.cookie($NAME, $VALUE, {..., httpOnly: false, ...})'

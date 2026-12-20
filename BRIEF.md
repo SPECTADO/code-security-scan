@@ -68,6 +68,9 @@ code or prompt text is copied; all prompts are written from scratch.
 
 ### Scan execution
 - One disposable, isolated, non-root container per scan, with CPU, memory and time limits.
+  *(Refined 2026-12-19 by Claude in the stage-2 design, open to revision: one sandbox per scan,
+  i.e. a per-scan volume plus short-lived phase containers started only by a broker service;
+  ADR 0033.)*
 - The project's code is considered trusted and may be executed inside the container:
   dependency install and build are part of every scan.
 - Agents run in the worker, outside the container. LLM keys and the GitHub token never enter
@@ -112,11 +115,16 @@ API with a project token, and optional polling of GitHub by the tool (per-projec
   that returns is reopened as a regression.
 - False-positive and accepted-risk decisions are remembered and passed to agents as context.
 - Each finding carries severity (critical to informational) and a verification level: from
-  code only, confirmed by the Critic, confirmed by a live test with evidence.
+  code only, confirmed by the Critic, confirmed by a live test with evidence. *(Extended
+  2026-12-19: severity is computed by a fixed rule from Critic facts with CVSS 4.0 as a
+  supplement (D4); new level "confirmed by a test in isolation" between the Critic and a live
+  test (D5); verification outcomes "protected" and "needs review" (D3).)*
 
 ### Code index
-- tree-sitter based index and call graph with full support for TypeScript/JavaScript, Rust,
-  Go, Swift and Kotlin.
+- tree-sitter based index and call graph with ~~full support for TypeScript/JavaScript, Rust,
+  Go, Swift and Kotlin~~ *(replaced 2026-12-19 by D8: in stage 2 full support for
+  TypeScript/JavaScript and Go, basic support for Rust, Swift and Kotlin; full support for those
+  three in stage 3)*.
 - Other languages are still scanned; affected parts are determined more coarsely (imports,
   text search, LLM). Adding a language should mean adding rules only.
 
@@ -142,7 +150,9 @@ API with a project token, and optional polling of GitHub by the tool (per-projec
    Docker Compose deployment.
 2. **Full scan from code:** LLM connectors and agent groups; GitHub tokens; scan container;
    code index for five languages; Mapping, Planner, Hunters, Critic, Reporter; classic
-   analysers; findings lifecycle; manual and scheduled scans; cost tracking.
+   analysers; findings lifecycle; manual and scheduled scans; cost tracking. *(2026-12-19: "code
+   index for five languages" replaced by D8, full for TypeScript/JavaScript and Go, basic for
+   Rust, Swift and Kotlin; stage 2 also gains the isolated test of D5 and the benchmark of D7.)*
 3. **PR scans and notifications:** incremental and PR scans with affected-part detection;
    GitHub action and polling; PR comments and check status; e-mail, webhook, MCP connectors;
    PDF and SARIF export.
@@ -160,18 +170,36 @@ API with a project token, and optional polling of GitHub by the tool (per-projec
 
 ## Assumptions not yet confirmed
 
+*Updated 2026-12-19 with the stage-2 design (`docs/design/stage2.md`); the original wording is kept
+and struck through where the design changed it.*
+
 - Secrets (tokens, LLM keys, test credentials) are encrypted in the database with a master key
-  supplied at deployment through an environment variable or a file.
+  supplied at deployment through an environment variable or a file. *(Implemented in stage 1,
+  ADR 0011; in stage 2 the worker also receives the master key and reads only GitHub-token and
+  LLM-key secrets, ADR 0036.)*
 - The cloned repository and the scan container are deleted after the scan. Findings keep only
-  the code excerpts they need.
-- The worker controls Docker through a restricted socket proxy, not the raw socket.
-- Requests and responses to LLMs are logged for debugging with a configurable retention period.
+  the code excerpts they need. *(Adopted by the stage-2 design: the worker's clone and the scan
+  sandbox are deleted after every scan; findings keep excerpts of at most 200 lines each.)*
+- ~~The worker controls Docker through a restricted socket proxy, not the raw socket.~~ *(Replaced
+  by the stage-2 design, Claude, open to revision: only a broker service with fixed container
+  templates talks to Docker, through the socket proxy; the worker has no Docker access. ADR 0033.)*
+- ~~Requests and responses to LLMs are logged for debugging with a configurable retention
+  period.~~ *(Stage-2 design: per-call metadata (tokens, cost, model, prompt version) is always
+  recorded; full request/response logging is off by default and can be enabled by an admin with a
+  retention period.)*
+- New (stage-2 design, awaiting the user): resolvers may start and cancel full scans with the
+  admin's configuration; global default cost ceiling USD 20 per scan; protected findings shown two
+  severity levels lower (never below low); private package registry credentials are not supported in
+  stage 2 unless the user decides otherwise; resolver-started scans and re-verifications capped per
+  project and day (defaults 4 and 20, admin-configurable); git submodules not fetched (see
+  `docs/design/stage2.md` § 27).
 
 ## Done when
 
 Each stage ends with a deployable build that passes its tests and has been tried end to end:
 stage 1 on a fresh `docker compose up` with a working admin login; stage 2 by a full scan of a
-real repository producing triaged findings; stage 3 by a PR scan that comments on and gates a
+real repository producing triaged findings *(extended 2026-12-19 by D7: plus the
+planted-vulnerability benchmark threshold)*; stage 3 by a PR scan that comments on and gates a
 real pull request; stage 4 by a live-verified finding against a stage environment with
 recorded evidence.
 
@@ -251,3 +279,86 @@ location `web/`; TypeScript types generated from `crates/api-types` with a drift
 remaining REST set also keeps `GET /me` (session bootstrap), `POST /me/password` and
 `POST /me/totp/enrol|verify` (they advance pending sessions or rotate the cookie) and adds a
 public `GET /config` (transport mode for the warning bar).
+
+## Decisions added on 2026-12-19 (stage 2: full scan from code)
+
+Decided by the user (Ladislav Soukup) on 2026-12-19; recorded in ADRs 0026-0032; design in
+`docs/design/stage2.md` (technical choices there are Claude's, open to revision, ADRs 0033-0037).
+Statements above that these decisions replace or extend are marked in place.
+
+- **D1 Cost ceiling.** Scan in priority order starting from code reachable from entry points;
+  nothing is permanently excluded; when the budget runs out the scan ends as "partial" and its
+  detail lists exactly what was not scanned; a later scan can take those parts first. (ADR 0026)
+- **D2 Threat model.** Generated by the Mapping group, stored in the tool, regenerated on each full
+  scan as a proposal with a diff; changes take effect only after admin approval (scans use the last
+  approved version; the first scan runs on an unapproved draft and is marked so). A resolver may
+  propose a change from a finding; the admin approves. (ADR 0027)
+- **D3 Verification outcomes.** Two new outcomes, not lifecycle states: "protected" (the flaw is
+  real but another control blocks exploitation: shown apart from open findings, lowered severity,
+  names the protecting control, does not count toward the PR threshold, every scan re-checks the
+  control and reopens the finding at its original severity when the control is gone) and "needs
+  review" (the Critic could not decide: open finding marked undecided with the reason; a resolver
+  can confirm, mark false positive, or request re-verification). Lifecycle states stay as above.
+  (ADR 0028)
+- **D4 Severity.** Hunters only propose candidates. The Critic fills in discrete facts with reasons
+  (authentication/role needed, network reachability, victim interaction, impact on
+  confidentiality/integrity/availability, sensitive data per the threat model); a fixed rule in code
+  computes the five-level severity; the facts map to a CVSS 4.0 vector and score shown as a
+  supplement and exported (SARIF, PDF). A resolver may propose a different severity with a mandatory
+  reason, the admin approves; a manual override is remembered until the finding changes materially.
+  Live verification changes the verification level, not severity. (ADR 0029)
+- **D5 Test in isolation.** New verification level "confirmed by a test in isolation" already in
+  stage 2: an agent writes a small test that triggers the flaw in the project's code and runs it in
+  the scan container; per-project opt-in; only for high and critical findings; only when the project
+  builds in the container; a test that does not demonstrate the flaw proves nothing (the finding stays
+  at the Critic level, never rejected for that reason); the test is attached to the finding and
+  reused to confirm a fix. Extension to other severities and linkage with live verification come in
+  stage 4. (ADR 0028)
+- **D6 Non-determinism.** Temperature 0 and fixed seed where the provider supports it; exact model
+  and prompt versions recorded per scan; a finding is never closed just because a later scan did not
+  find it: the Critic re-examines it (still there: stays; fixed: closed; undecided: needs review);
+  verdicts are cached per finding and fingerprint of the affected code and reused while that code and
+  its surroundings are unchanged; a new finding needs to be found once and pass the Critic (no
+  mandatory second run; ensembles stay optional). (ADR 0030)
+- **D7 Done criterion.** A benchmark of small applications with deliberately planted
+  vulnerabilities and decoys (code that looks vulnerable but is safe), answer key stored outside the
+  scanned code, no giveaway comments; measured: share of planted flaws found, share of decoys wrongly
+  reported, cost. Threshold for finishing stage 2 with the recommended model setup: at least 80 %
+  found and at most 20 % of decoys reported (Claude's estimate, may be adjusted after first
+  measurements). The benchmark is re-run on prompt/model changes and is also used to measure the
+  optional decision layer before enabling it. Plus one full scan of a real repository of the user's.
+  (ADR 0031)
+- **D8 Languages in stage 2.** Full support (tree-sitter index, call graph, entry-point detection for
+  common frameworks, benchmark threshold applies) for TypeScript/JavaScript and Go only. Basic support
+  for Rust, Swift and Kotlin (file/function/import index, entry points where cheap, coarser relations
+  via imports, text search and the LLM; scanned fully; benchmark apps exist and results are reported
+  but the threshold is not an exit condition). Full support for Rust, Swift and Kotlin moves to
+  stage 3. (ADR 0032)
+
+Research of 2026-12-19 that informed these decisions and the design: decision models (corrects the
+decision-layer notes above: `noul` is yes/no with a probability, there is no "unknown" answer;
+weight licences differ between releases of the same model; Kev, Karpo Decision, Mammoth-1,
+Elephant-1 and Laya could not be found), the OpenAnt paper and comparable evidence, and a
+building-block survey. Summary in `docs/design/stage2.md` § 26 and the update note in ADR 0016.
+
+## Decisions added on 2026-12-19 (stage 2 product choices, ADR 0038)
+
+- **D9** Private package registries are supported in stage 2: per-project admin setting (address
+  and token), token only in the install step of the sandbox.
+- **D10** Admins start and cancel any scan. Resolvers may start and cancel a full scan with the
+  admin's configuration and ceiling, capped by default at 4 manual scans and 20 re-verifications
+  per project and day (admin-adjustable). Default cost ceiling USD 20 per scan.
+- **D11** "Protected" lowers the displayed severity by two levels, never below low; the original
+  severity is kept and restored when the control is gone.
+- **D12** Git submodules: per-project admin setting, default "do not fetch, but list among the
+  parts not scanned"; when fetched, GitHub only and only with the project's credential.
+- **D13** Stage 2 is finished on the public benchmark; a smaller private set in a private
+  repository under SPECTADO follows right after and becomes the reference for model comparison.
+
+## Decision added on 2026-12-20 (quick scan, ADR 0040)
+
+- **D14** A third scan type, "quick scan", is added at the end of stage 2: classic analysers
+  (semgrep, gitleaks, trivy, plus gosec and osv-scanner) find candidates without any model call and
+  the Critic verifies each one. The searching agents are not called. Findings share the lifecycle
+  of the full scan; a quick scan never closes findings it cannot detect. Schedules may choose the
+  scan type.

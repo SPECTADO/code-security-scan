@@ -1,0 +1,33 @@
+# gin: nested Group prefixes, Use controls, inline and named handlers, upload sink.
+units = [
+  "go.mod#go.mod file",
+  "main.go#main.authRequired function",
+  "main.go#main.listUsers function",
+  "main.go#main.loadUsers function",
+  "main.go#main.main function",
+  "main.go#main.main.GET(\"/ping\") function",
+  "main.go#main.main.POST(\"/files\") function",
+]
+edges = [
+  "main.go#main.listUsers -> main.go#main.loadUsers call",
+  "main.go#main.main -> main.go#main.authRequired call",
+  "main.go#main.main -> main.go#main.listUsers call",
+]
+imports = [
+]
+entry_points = [
+  "main.go#main.listUsers http_route gin GET /api/v1/users go.gin.route",
+  "main.go#main.main main - - - go.main",
+  "main.go#main.main.GET(\"/ping\") http_route gin GET /ping go.gin.route",
+  "main.go#main.main.POST(\"/files\") http_route gin POST /api/v1/files go.gin.route",
+]
+sinks = [
+  "main.go#main.main.POST(\"/files\") L28 filesystem c.SaveUploadedFile go.fs.framework_file",
+]
+markers = [
+  "main.go#main.main L23 control go.control.auth auth: authRequired()",
+]
+truth = [
+  "main.go#main.listUsers -> main.go#main.loadUsers",
+  "main.go#main.main -> main.go#main.authRequired",
+]

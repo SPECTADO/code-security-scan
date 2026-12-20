@@ -1,0 +1,154 @@
+# Sink rules for TypeScript and JavaScript (docs/design/stage2.md § 8.2). Matching:
+# - `modules` + `names`: a named import of one of `names` from one of `modules`, or `x.name(...)`
+#   where `x` is a default, namespace or `require` binding of the module;
+# - `modules` + `call_module = true`: the module binding itself is called (`axios(...)`);
+# - `globals`: a bare call of an identifier that is not imported or declared in the file;
+# - `methods`: `anything.name(...)`, optionally only when the receiver's last segment is one of
+#   `receivers` (case-insensitive);
+# - `new`: `new Name(...)`;
+# - `arg = "dynamic"`: the argument at `arg_index` (default 0) is present and is not a plain
+#   string literal (template strings with substitutions and concatenations are dynamic);
+#   `arg = "string"`: that argument is a string literal;
+# - `jsx_attributes`: a JSX attribute with that name; `assign_props`: `x.prop = value`.
+# The sink callee recorded is the last two segments of the called expression (`db.query`).
+
+[[sink]]
+id = "ts.exec.child_process"
+kind = "command_exec"
+modules = ["child_process", "node:child_process"]
+names = ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]
+
+[[sink]]
+id = "ts.exec.shell_libs"
+kind = "command_exec"
+modules = ["execa", "shelljs", "cross-spawn", "zx"]
+names = ["execa", "execaSync", "execaCommand", "exec", "spawn", "sync", "$"]
+call_module = true
+
+[[sink]]
+id = "ts.sql.raw_unsafe"
+kind = "sql"
+methods = ["$queryRawUnsafe", "$executeRawUnsafe", "unsafe"]
+
+[[sink]]
+id = "ts.sql.string_building"
+kind = "sql"
+methods = ["query", "execute", "raw", "exec", "run", "all", "get", "prepare", "whereRaw",
+  "orderByRaw", "havingRaw", "joinRaw", "selectRaw", "fromRaw", "queryRaw", "executeRaw"]
+arg = "dynamic"
+# `get`/`run`/`all`/`exec`/`prepare` only on receivers that look like database handles.
+receivers = ["db", "database", "conn", "connection", "client", "pool", "knex", "sequelize",
+  "pg", "mysql", "sqlite", "sql", "prisma", "tx", "trx", "transaction", "manager", "datasource",
+  "querybuilder", "qb", "ds", "repo", "repository", "stmt", "statement", "orm", "em", "entitymanager"]
+
+[[sink]]
+id = "ts.fs.node_fs"
+kind = "filesystem"
+modules = ["fs", "node:fs", "fs/promises", "node:fs/promises", "fs-extra"]
+names = ["readFile", "readFileSync", "writeFile", "writeFileSync", "appendFile", "appendFileSync",
+  "createReadStream", "createWriteStream", "unlink", "unlinkSync", "rm", "rmSync", "rmdir",
+  "rmdirSync", "readdir", "readdirSync", "open", "openSync", "copyFile", "copyFileSync", "rename",
+  "renameSync", "mkdir", "mkdirSync", "stat", "statSync", "access", "accessSync", "outputFile",
+  "remove", "readJson", "writeJson", "symlink", "symlinkSync", "chmod", "chmodSync"]
+
+[[sink]]
+id = "ts.fs.send_file"
+kind = "filesystem"
+methods = ["sendFile", "download", "sendfile"]
+receivers = ["res", "response", "reply", "ctx", "c"]
+
+[[sink]]
+id = "ts.template.render"
+kind = "template"
+methods = ["render", "renderFile", "compile", "renderString", "template"]
+receivers = ["res", "response", "reply", "ctx", "ejs", "pug", "jade", "handlebars", "hbs",
+  "nunjucks", "mustache", "_", "lodash", "dot", "eta", "liquid", "engine", "env"]
+
+[[sink]]
+id = "ts.template.raw_html"
+kind = "template"
+jsx_attributes = ["dangerouslySetInnerHTML"]
+assign_props = ["innerHTML", "outerHTML"]
+methods = ["insertAdjacentHTML", "write", "writeln", "html", "bypassSecurityTrustHtml"]
+receivers = ["document", "element", "el", "$", "jquery", "sanitizer", "domsanitizer", "node"]
+
+[[sink]]
+id = "ts.redirect"
+kind = "redirect"
+methods = ["redirect"]
+arg = "dynamic"
+
+[[sink]]
+id = "ts.redirect.location"
+kind = "redirect"
+assign_props = ["location", "href"]
+
+[[sink]]
+id = "ts.deserialize"
+kind = "deserialization"
+modules = ["node-serialize", "serialize-to-js", "funcster", "js-yaml", "yaml", "v8"]
+names = ["unserialize", "deserialize", "load", "loadAll", "parse"]
+
+[[sink]]
+id = "ts.crypto.node_crypto"
+kind = "crypto"
+modules = ["crypto", "node:crypto"]
+names = ["createHash", "createHmac", "createCipher", "createCipheriv", "createDecipher",
+  "createDecipheriv", "pbkdf2", "pbkdf2Sync", "scrypt", "scryptSync", "randomBytes",
+  "generateKeyPair", "generateKeyPairSync", "createSign", "createVerify", "publicEncrypt",
+  "privateDecrypt", "timingSafeEqual"]
+
+[[sink]]
+id = "ts.crypto.libs"
+kind = "crypto"
+modules = ["jsonwebtoken", "bcrypt", "bcryptjs", "crypto-js", "md5", "sha1", "jose"]
+names = ["sign", "verify", "decode", "hash", "hashSync", "compare", "compareSync", "MD5", "SHA1",
+  "AES", "encrypt", "decrypt", "jwtVerify", "SignJWT"]
+call_module = true
+
+[[sink]]
+id = "ts.crypto.weak_random"
+kind = "crypto"
+methods = ["random"]
+receivers = ["math"]
+
+[[sink]]
+id = "ts.outbound.fetch"
+kind = "outbound_http"
+globals = ["fetch"]
+
+[[sink]]
+id = "ts.outbound.libs"
+kind = "outbound_http"
+modules = ["axios", "got", "node-fetch", "request", "superagent", "needle", "undici", "ky",
+  "cross-fetch", "isomorphic-fetch"]
+names = ["get", "post", "put", "patch", "delete", "head", "request", "fetch", "stream"]
+call_module = true
+
+[[sink]]
+id = "ts.outbound.node_http"
+kind = "outbound_http"
+modules = ["http", "https", "node:http", "node:https", "net", "node:net"]
+names = ["get", "request", "connect", "createConnection"]
+
+[[sink]]
+id = "ts.eval.eval"
+kind = "eval"
+globals = ["eval"]
+
+[[sink]]
+id = "ts.eval.function_constructor"
+kind = "eval"
+new = ["Function"]
+
+[[sink]]
+id = "ts.eval.timer_string"
+kind = "eval"
+globals = ["setTimeout", "setInterval", "setImmediate"]
+arg = "string"
+
+[[sink]]
+id = "ts.eval.vm"
+kind = "eval"
+modules = ["vm", "node:vm", "vm2"]
+names = ["runInNewContext", "runInThisContext", "runInContext", "compileFunction", "Script", "run"]

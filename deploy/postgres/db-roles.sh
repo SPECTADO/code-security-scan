@@ -11,14 +11,20 @@
 #   scanner_owner   owns the database, the schema and every object in it; used only by `migrate`.
 #                   NOSUPERUSER: it cannot bypass triggers with session_replication_role, read
 #                   server files or run programs (COPY ... PROGRAM).
-#   scanner_app     api and scanctl: SELECT/INSERT/UPDATE/DELETE on the domain tables, only
-#                   SELECT/INSERT on audit_log (append-only by privilege, not only by trigger), no
+#   scanner_app     api and scanctl: DML on accounts, projects and configuration; read-only or
+#                   append-only on what the worker produces (scans, index, findings history);
+#                   SELECT/INSERT on audit_log (append-only by privilege, not only by trigger); no
 #                   access to the migration history, no DDL.
-#   scanner_worker  worker: SELECT/INSERT/UPDATE on jobs, nothing else (stage 1).
+#   scanner_worker  worker: reads configuration, projects and its secrets (row-level security on
+#                   `secrets`: only github_token, llm_api_key and registry_token rows), writes
+#                   scans, index data and findings, inserts into audit_log; nothing on users,
+#                   sessions or credentials.
 #
-# Tables created by later migrations: default privileges give scanner_app DML on them. A new table
-# that must be append-only or worker-readable needs its grants here AND in a migration (see
-# migrations/20261219120000_least_privilege_roles.sql).
+# Every table gets its privileges by name, here AND in a migration (ADR 0017; since stage 2
+# the latest migration with a GRANT list, migrations/20261220000008_stage2_product_defaults.sql,
+# holds the same list, and
+# crates/core/tests/privileges.rs checks that both copies are identical). There are no default
+# privileges: a table added by a later migration is inaccessible until both name it.
 #
 # Required environment: DB_OWNER_PASSWORD, DB_APP_PASSWORD, DB_WORKER_PASSWORD.
 set -eu
@@ -107,33 +113,151 @@ SELECT format('ALTER %s %s OWNER TO scanner_owner',
  WHERE n.nspname = 'public' AND t.typowner <> 'scanner_owner'::regrole
    AND t.typtype IN ('e', 'd', 'r', 'm') \gexec
 
--- Default privileges: what scanner_owner creates later (migrations) ------------------------------
+-- Default privileges -----------------------------------------------------------------------------
+-- None: since stage 2 every table gets its grants by name (below and in the migration that
+-- creates it), so a new table is inaccessible to the services until both name it. Removes the
+-- stage-1 defaults ("DML for scanner_app on every new table") from an existing install.
 ALTER DEFAULT PRIVILEGES FOR ROLE scanner_owner IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO scanner_app;
+  REVOKE ALL ON TABLES FROM scanner_app, scanner_worker;
 ALTER DEFAULT PRIVILEGES FOR ROLE scanner_owner IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO scanner_app;
+  REVOKE ALL ON SEQUENCES FROM scanner_app, scanner_worker;
 
 -- Privileges on what exists now (an empty database on the very first run) -----------------------
 -- Start from nothing, so a privilege removed here is also removed from an existing install.
+-- No sequence grants: identity columns need none.
 SELECT format('REVOKE ALL ON %s FROM PUBLIC, scanner_app, scanner_worker', c.oid::regclass)
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \gexec
 
-SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO scanner_app', c.oid::regclass)
+-- The grants of docs/design/stage2.md § 3.9, by table name. Tables that do not exist yet (first
+-- run, before the migrations) are skipped; db-grants applies them after the migrations.
+CREATE TEMP TABLE css_grants (tbl text, role text, privileges text) ON COMMIT DROP;
+-- BEGIN GRANTS (identical in migrations/20261220000008_stage2_product_defaults.sql)
+INSERT INTO css_grants (tbl, role, privileges) VALUES
+  -- scanner_app: api and scanctl --------------------------------------------------
+  ('users',                        'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('password_credentials',         'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('totp_credentials',             'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('recovery_codes',               'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('passkey_credentials',          'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('webauthn_challenges',          'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('sessions',                     'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('setup_tokens',                 'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('login_attempts',               'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('login_shadow_lockouts',        'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('master_key_checks',            'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('secrets',                      'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('github_credentials',           'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('projects',                     'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('project_members',              'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('jobs',                         'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('audit_log',                    'scanner_app', 'SELECT, INSERT'),
+  ('llm_connectors',               'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('llm_models',                   'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('agent_group_configs',          'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scan_settings',                'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('project_scan_configs',         'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('project_registries',           'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scan_schedules',               'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scans',                        'scanner_app', 'SELECT, INSERT, UPDATE (cancel_requested_at, cancel_requested_by)'),
+  ('scan_phases',                  'scanner_app', 'SELECT'),
+  ('scan_tasks',                   'scanner_app', 'SELECT'),
+  ('scan_submodules',              'scanner_app', 'SELECT'),
+  ('llm_calls',                    'scanner_app', 'SELECT, INSERT'),
+  ('llm_call_payloads',            'scanner_app', 'SELECT'),
+  ('index_snapshots',              'scanner_app', 'SELECT'),
+  ('code_files',                   'scanner_app', 'SELECT'),
+  ('code_units',                   'scanner_app', 'SELECT'),
+  ('code_edges',                   'scanner_app', 'SELECT'),
+  ('entry_points',                 'scanner_app', 'SELECT'),
+  ('code_sinks',                   'scanner_app', 'SELECT'),
+  ('code_markers',                 'scanner_app', 'SELECT'),
+  ('analyser_runs',                'scanner_app', 'SELECT'),
+  ('analyser_hits',                'scanner_app', 'SELECT'),
+  ('scan_unit_coverage',           'scanner_app', 'SELECT'),
+  ('candidates',                   'scanner_app', 'SELECT'),
+  ('findings',                     'scanner_app', 'SELECT, UPDATE'),
+  ('finding_events',               'scanner_app', 'SELECT, INSERT'),
+  ('finding_comments',             'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('finding_evidence',             'scanner_app', 'SELECT'),
+  ('protecting_controls',          'scanner_app', 'SELECT'),
+  ('verdict_cache',                'scanner_app', 'SELECT, DELETE'),
+  ('severity_override_requests',   'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('finding_tests',                'scanner_app', 'SELECT'),
+  ('finding_test_runs',            'scanner_app', 'SELECT'),
+  ('threat_model_versions',        'scanner_app', 'SELECT, INSERT, UPDATE'),
+  ('threat_model_change_requests', 'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('bench_runs',                   'scanner_app', 'SELECT, INSERT'),
+  -- scanner_worker: the worker ----------------------------------------------------
+  ('jobs',                         'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('audit_log',                    'scanner_worker', 'INSERT, SELECT (id)'),
+  ('master_key_checks',            'scanner_worker', 'SELECT'),
+  ('secrets',                      'scanner_worker', 'SELECT'),
+  ('projects',                     'scanner_worker', 'SELECT, UPDATE (repo_visibility, repo_visibility_checked_at)'),
+  ('github_credentials',           'scanner_worker', 'SELECT'),
+  ('llm_connectors',               'scanner_worker', 'SELECT, UPDATE (last_test_status, last_test_details, last_tested_at)'),
+  ('llm_models',                   'scanner_worker', 'SELECT, UPDATE (price_input, price_output, price_cache_read, price_cache_write, price_source, price_updated_at)'),
+  ('agent_group_configs',          'scanner_worker', 'SELECT'),
+  ('scan_settings',                'scanner_worker', 'SELECT'),
+  ('project_scan_configs',         'scanner_worker', 'SELECT'),
+  ('project_registries',           'scanner_worker', 'SELECT'),
+  ('scan_schedules',               'scanner_worker', 'SELECT, UPDATE (next_run_at, last_run_at, last_scan_id)'),
+  ('scans',                        'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('scan_phases',                  'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scan_tasks',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scan_submodules',              'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('llm_calls',                    'scanner_worker', 'SELECT, INSERT'),
+  ('llm_call_payloads',            'scanner_worker', 'INSERT, DELETE, SELECT (call_id, expires_at)'),
+  ('index_snapshots',              'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('code_files',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('code_units',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('code_edges',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('entry_points',                 'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('code_sinks',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('code_markers',                 'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('analyser_runs',                'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('analyser_hits',                'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('scan_unit_coverage',           'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('candidates',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('findings',                     'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('finding_events',               'scanner_worker', 'SELECT, INSERT'),
+  ('finding_comments',             'scanner_worker', 'SELECT'),
+  ('finding_evidence',             'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('protecting_controls',          'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('verdict_cache',                'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('severity_override_requests',   'scanner_worker', 'SELECT, UPDATE (status)'),
+  ('finding_tests',                'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('finding_test_runs',            'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('threat_model_versions',        'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('threat_model_change_requests', 'scanner_worker', 'SELECT, UPDATE (status)');
+-- END GRANTS
+SELECT format('GRANT %s ON %I TO %I', g.privileges, g.tbl, g.role)
+  FROM css_grants g
+ WHERE to_regclass(format('public.%I', g.tbl)) IS NOT NULL \gexec
+
+-- Row-level security on secrets: the worker reads only the credentials scans need, never TOTP
+-- seeds. The owner is unaffected (no FORCE).
+SELECT 'ALTER TABLE secrets ENABLE ROW LEVEL SECURITY' WHERE to_regclass('public.secrets') IS NOT NULL \gexec
+SELECT 'DROP POLICY IF EXISTS secrets_app ON secrets' WHERE to_regclass('public.secrets') IS NOT NULL \gexec
+SELECT 'DROP POLICY IF EXISTS secrets_worker ON secrets' WHERE to_regclass('public.secrets') IS NOT NULL \gexec
+SELECT 'CREATE POLICY secrets_app ON secrets FOR ALL TO scanner_app USING (true) WITH CHECK (true)'
+ WHERE to_regclass('public.secrets') IS NOT NULL \gexec
+SELECT 'CREATE POLICY secrets_worker ON secrets FOR SELECT TO scanner_worker USING (purpose IN (''github_token'', ''llm_api_key'', ''registry_token''))'
+ WHERE to_regclass('public.secrets') IS NOT NULL \gexec
+
+-- A table this script does not name has no grants at all: say so (a newer migration than this
+-- script, or a table someone added by hand).
+SELECT count(*) > 0 AS has_unlisted,
+       coalesce(string_agg(c.relname, ', ' ORDER BY c.relname), '') AS unlisted
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-   AND c.relname NOT IN ('audit_log', '_sqlx_migrations') \gexec
-SELECT format('GRANT USAGE, SELECT ON SEQUENCE %s TO scanner_app', c.oid::regclass)
-  FROM pg_class c
-  JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = 'public' AND c.relkind = 'S' \gexec
-
--- audit_log is append-only for the application, by privilege (and by trigger).
-SELECT 'GRANT SELECT, INSERT ON audit_log TO scanner_app' WHERE to_regclass('public.audit_log') IS NOT NULL \gexec
--- The worker: its one table.
-SELECT 'GRANT SELECT, INSERT, UPDATE ON jobs TO scanner_worker' WHERE to_regclass('public.jobs') IS NOT NULL \gexec
+   AND c.relname <> '_sqlx_migrations'
+   AND c.relname NOT IN (SELECT tbl FROM css_grants) \gset
+\if :has_unlisted
+  \echo 'db-roles: WARNING: no privileges granted on' :unlisted
+\endif
 
 COMMIT;
 

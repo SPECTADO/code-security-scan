@@ -1,0 +1,48 @@
+# NestJS: @Controller prefix + @Get/@Post, @MessagePattern, @Resolver/@Query, @Cron, @UseGuards as control, constructor DI through parameter properties.
+units = [
+  "package.json#package.json file",
+  "src/users/auth.guard.ts#auth.guard.AuthGuard.canActivate method",
+  "src/users/users.controller.ts#users.controller.UsersController.constructor method",
+  "src/users/users.controller.ts#users.controller.UsersController.create method",
+  "src/users/users.controller.ts#users.controller.UsersController.findOne method",
+  "src/users/users.controller.ts#users.controller.UsersController.sync method",
+  "src/users/users.resolver.ts#users.resolver.UsersResolver.constructor method",
+  "src/users/users.resolver.ts#users.resolver.UsersResolver.user method",
+  "src/users/users.service.ts#users.service.UsersService.cleanup method",
+  "src/users/users.service.ts#users.service.UsersService.constructor method",
+  "src/users/users.service.ts#users.service.UsersService.create method",
+  "src/users/users.service.ts#users.service.UsersService.findOne method",
+  "src/users/users.service.ts#users.service.UsersService.sync method",
+]
+edges = [
+  "src/users/users.controller.ts#users.controller.UsersController.create -> src/users/users.service.ts#users.service.UsersService.create call",
+  "src/users/users.controller.ts#users.controller.UsersController.findOne -> src/users/users.service.ts#users.service.UsersService.findOne call",
+  "src/users/users.controller.ts#users.controller.UsersController.sync -> src/users/users.service.ts#users.service.UsersService.sync call",
+  "src/users/users.resolver.ts#users.resolver.UsersResolver.user -> src/users/users.service.ts#users.service.UsersService.findOne call",
+  "src/users/users.service.ts#users.service.UsersService.sync -> src/users/users.service.ts#users.service.UsersService.findOne call",
+]
+imports = [
+  "src/users/users.controller.ts -> src/users/auth.guard.ts",
+  "src/users/users.controller.ts -> src/users/users.service.ts",
+  "src/users/users.resolver.ts -> src/users/users.service.ts",
+]
+entry_points = [
+  "src/users/users.controller.ts#users.controller.UsersController.create http_route nestjs POST /users ts.nestjs.route",
+  "src/users/users.controller.ts#users.controller.UsersController.findOne http_route nestjs GET /users/:id ts.nestjs.route",
+  "src/users/users.controller.ts#users.controller.UsersController.sync message_handler nestjs - { cmd: \"user.sync\" } ts.nestjs.message",
+  "src/users/users.resolver.ts#users.resolver.UsersResolver.user rpc nestjs - Query.user ts.nestjs.graphql",
+  "src/users/users.service.ts#users.service.UsersService.cleanup scheduled nestjs - 0 * * * * ts.nestjs.schedule",
+]
+sinks = [
+  "src/users/users.service.ts#users.service.UsersService.findOne L10 sql ds.query ts.sql.string_building",
+]
+markers = [
+  "src/users/users.controller.ts#src/users/users.controller.ts L7 control ts.control.auth auth: @UseGuards(AuthGuard)",
+]
+truth = [
+  "src/users/users.controller.ts#users.controller.UsersController.findOne -> src/users/users.service.ts#users.service.UsersService.findOne",
+  "src/users/users.controller.ts#users.controller.UsersController.create -> src/users/users.service.ts#users.service.UsersService.create",
+  "src/users/users.controller.ts#users.controller.UsersController.sync -> src/users/users.service.ts#users.service.UsersService.sync",
+  "src/users/users.resolver.ts#users.resolver.UsersResolver.user -> src/users/users.service.ts#users.service.UsersService.findOne",
+  "src/users/users.service.ts#users.service.UsersService.sync -> src/users/users.service.ts#users.service.UsersService.findOne",
+]

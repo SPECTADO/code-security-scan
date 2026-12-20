@@ -5,6 +5,7 @@
 
 pub mod dto;
 pub mod error;
+pub mod events_listener;
 pub mod extract;
 pub mod github_check;
 pub mod middleware;

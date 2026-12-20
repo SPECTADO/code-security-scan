@@ -152,8 +152,14 @@ impl Topic {
         match self {
             Self::Projects => matches!(
                 name,
-                "project.created" | "project.updated" | "project.archived"
+                "project.created"
+                    | "project.updated"
+                    | "project.archived"
+                    | "project.repo_visibility.updated"
             ),
+            // Stage-2 events (`docs/design/stage2.md` § 21.2) follow their closed schema in
+            // `app_core::events`: project events on `project:<id>`, admin events and the
+            // project events also meant for admins (pending approvals) on `admin`.
             Self::Project(id) => {
                 ev.project_id == Some(id)
                     && (matches!(
@@ -162,13 +168,19 @@ impl Topic {
                             | "project.archived"
                             | "project.member.set"
                             | "project.member.removed"
-                    ) || name.starts_with("scan.")
-                        || name.starts_with("finding."))
+                    ) || app_core::events::spec(name).is_some_and(|s| s.project_scoped))
             }
             Self::Admin => {
                 name.starts_with("user.")
                     || name.starts_with("github_credential.")
                     || matches!(name, "project.member.set" | "project.member.removed")
+                    || app_core::events::spec(name).is_some_and(|s| {
+                        matches!(
+                            s.audience,
+                            app_core::events::Audience::Admins
+                                | app_core::events::Audience::ProjectAndAdmins
+                        )
+                    })
             }
         }
     }
@@ -869,6 +881,7 @@ impl Connection {
             Audience::User(id) => *id == self.user_id,
             Audience::Session(id) => *id == self.session_id,
             Audience::Admins => self.is_admin,
+            Audience::Everyone => true,
             Audience::Project(project_id) => {
                 if self.is_admin {
                     return true;
@@ -1004,6 +1017,13 @@ impl Connection {
         }
         if self.may_see(&ev.audience).await {
             match ev.audience {
+                // `events.lagged` from the LISTEN bridge: outside any topic, like the bus lag.
+                Audience::Everyone => {
+                    let msg = event(&ev.name, None, None, ev.data.clone());
+                    if !send(socket, &msg).await {
+                        return Flow::Stop;
+                    }
+                }
                 Audience::User(_) | Audience::Session(_) => {
                     let msg = event(&ev.name, Some("user".into()), None, ev.data.clone());
                     if !send(socket, &msg).await {

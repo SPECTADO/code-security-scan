@@ -25,6 +25,8 @@ pub struct MethodInfo {
     pub name: &'static str,
     /// Access label as in the protocol document (informational; the guard is in the operation).
     pub access: &'static str,
+    /// Stage that introduced the method (1 or 2; `docs/design/stage2.md` § 21).
+    pub stage: u8,
 }
 
 /// Methods handled by the connection itself.
@@ -32,22 +34,25 @@ pub const CONNECTION_METHODS: [MethodInfo; 3] = [
     MethodInfo {
         name: "system.ping",
         access: "user (no activity refresh)",
+        stage: 1,
     },
     MethodInfo {
         name: "events.subscribe",
         access: "per topic",
+        stage: 1,
     },
     MethodInfo {
         name: "events.unsubscribe",
         access: "user",
+        stage: 1,
     },
 ];
 
 macro_rules! ws_methods {
-    ($( $name:literal => $op:path, $access:literal; )*) => {
+    ($( stage $stage:literal { $( $name:literal => $op:path, $access:literal; )* } )*) => {
         /// Operations dispatched to [`crate::ops`], in catalogue order.
         pub const OPERATIONS: &[MethodInfo] = &[
-            $( MethodInfo { name: $name, access: $access }, )*
+            $( $( MethodInfo { name: $name, access: $access, stage: $stage }, )* )*
         ];
 
         /// Runs operation `method` with `params`; `None` for a name that is not an operation.
@@ -59,7 +64,7 @@ macro_rules! ws_methods {
             params: Value,
         ) -> Option<AppResult<Value>> {
             Some(match method {
-                $( $name => call(params, |p| $op(state, who, ctx, p)).await, )*
+                $( $( $name => call(params, |p| $op(state, who, ctx, p)).await, )* )*
                 _ => return None,
             })
         }
@@ -67,40 +72,102 @@ macro_rules! ws_methods {
 }
 
 ws_methods! {
-    "me.get" => ops::me::get, "user";
-    "me.update" => ops::me::update, "user";
-    "me.recovery_codes.status" => ops::me::recovery_codes_status, "user";
-    "me.recovery_codes.regenerate" => ops::me::recovery_codes_regenerate, "user+reauth";
-    "me.totp.disable" => ops::me::totp_disable, "user+reauth";
-    "me.sessions.list" => ops::me::sessions_list, "user";
-    "me.sessions.revoke" => ops::me::sessions_revoke, "user";
-    "me.passkeys.list" => ops::passkeys::list, "user";
-    "me.passkeys.register_start" => ops::passkeys::register_start, "user+reauth";
-    "me.passkeys.register_finish" => ops::passkeys::register_finish, "user";
-    "me.passkeys.rename" => ops::passkeys::rename, "user+reauth";
-    "me.passkeys.delete" => ops::passkeys::delete, "user+reauth";
-    "users.list" => ops::users::list, "admin";
-    "users.get" => ops::users::get, "admin";
-    "users.create" => ops::users::create, "admin, +reauth if role = admin";
-    "users.update" => ops::users::update, "admin, +reauth if role changes or an admin is disabled";
-    "users.delete" => ops::users::delete, "admin, +reauth if the target is an admin";
-    "users.reset_password" => ops::users::reset_password, "admin+reauth";
-    "users.reset_mfa" => ops::users::reset_mfa, "admin+reauth";
-    "users.unlock" => ops::users::unlock, "admin";
-    "projects.list" => ops::projects::list, "user";
-    "projects.get" => ops::projects::get, "member";
-    "projects.create" => ops::projects::create, "admin";
-    "projects.update" => ops::projects::update, "project-admin";
-    "projects.archive" => ops::projects::archive, "project-admin";
-    "projects.members.list" => ops::members::list, "member";
-    "projects.members.put" => ops::members::put, "project-admin";
-    "projects.members.remove" => ops::members::remove, "project-admin";
-    "github_credentials.list" => ops::github::list, "admin";
-    "github_credentials.get" => ops::github::get, "admin";
-    "github_credentials.create" => ops::github::create, "admin+reauth";
-    "github_credentials.update" => ops::github::update, "admin, +reauth if token is sent";
-    "github_credentials.delete" => ops::github::delete, "admin+reauth";
-    "audit_log.list" => ops::audit::list, "admin";
+    stage 1 {
+        "me.get" => ops::me::get, "user";
+        "me.update" => ops::me::update, "user";
+        "me.recovery_codes.status" => ops::me::recovery_codes_status, "user";
+        "me.recovery_codes.regenerate" => ops::me::recovery_codes_regenerate, "user+reauth";
+        "me.totp.disable" => ops::me::totp_disable, "user+reauth";
+        "me.sessions.list" => ops::me::sessions_list, "user";
+        "me.sessions.revoke" => ops::me::sessions_revoke, "user";
+        "me.passkeys.list" => ops::passkeys::list, "user";
+        "me.passkeys.register_start" => ops::passkeys::register_start, "user+reauth";
+        "me.passkeys.register_finish" => ops::passkeys::register_finish, "user";
+        "me.passkeys.rename" => ops::passkeys::rename, "user+reauth";
+        "me.passkeys.delete" => ops::passkeys::delete, "user+reauth";
+        "users.list" => ops::users::list, "admin";
+        "users.get" => ops::users::get, "admin";
+        "users.create" => ops::users::create, "admin, +reauth if role = admin";
+        "users.update" => ops::users::update, "admin, +reauth if role changes or an admin is disabled";
+        "users.delete" => ops::users::delete, "admin, +reauth if the target is an admin";
+        "users.reset_password" => ops::users::reset_password, "admin+reauth";
+        "users.reset_mfa" => ops::users::reset_mfa, "admin+reauth";
+        "users.unlock" => ops::users::unlock, "admin";
+        "projects.list" => ops::projects::list, "user";
+        "projects.get" => ops::projects::get, "member";
+        "projects.create" => ops::projects::create, "admin";
+        "projects.update" => ops::projects::update, "project-admin";
+        "projects.archive" => ops::projects::archive, "project-admin";
+        "projects.members.list" => ops::members::list, "member";
+        "projects.members.put" => ops::members::put, "project-admin";
+        "projects.members.remove" => ops::members::remove, "project-admin";
+        "github_credentials.list" => ops::github::list, "admin";
+        "github_credentials.get" => ops::github::get, "admin";
+        "github_credentials.create" => ops::github::create, "admin+reauth";
+        "github_credentials.update" => ops::github::update, "admin, +reauth if token is sent";
+        "github_credentials.delete" => ops::github::delete, "admin+reauth";
+        "audit_log.list" => ops::audit::list, "admin";
+    }
+    // docs/api/ws-protocol.md § 8.1
+    stage 2 {
+        "llm_connectors.list" => ops::llm::connectors_list, "admin";
+        "llm_connectors.get" => ops::llm::connectors_get, "admin";
+        "llm_connectors.create" => ops::llm::connectors_create, "admin+reauth";
+        "llm_connectors.update" => ops::llm::connectors_update, "admin, +reauth if key is sent, allow_private_network is turned on, or base_url/kind change";
+        "llm_connectors.delete" => ops::llm::connectors_delete, "admin+reauth";
+        "llm_connectors.test" => ops::llm::connectors_test, "admin";
+        "llm_models.list" => ops::llm::models_list, "admin";
+        "llm_models.create" => ops::llm::models_create, "admin";
+        "llm_models.update" => ops::llm::models_update, "admin";
+        "llm_models.delete" => ops::llm::models_delete, "admin";
+        "llm_models.import_prices" => ops::llm::models_import_prices, "admin";
+        "agent_configs.get" => ops::agent_configs::get, "admin";
+        "agent_configs.put" => ops::agent_configs::put, "admin (project override: project-admin)";
+        "agent_configs.delete_override" => ops::agent_configs::delete_override, "project-admin";
+        "scan_settings.get" => ops::scan_settings::get, "admin";
+        "scan_settings.put" => ops::scan_settings::put, "admin";
+        "projects.scan_config.get" => ops::scan_settings::project_get, "member";
+        "projects.scan_config.put" => ops::scan_settings::project_put, "project-admin, +reauth for custom install/build commands";
+        "projects.registries.list" => ops::registries::list, "project-admin";
+        "projects.registries.put" => ops::registries::put, "project-admin+reauth";
+        "projects.registries.delete" => ops::registries::delete, "project-admin";
+        "projects.schedules.list" => ops::schedules::list, "member";
+        "projects.schedules.put" => ops::schedules::put, "project-admin";
+        "projects.schedules.delete" => ops::schedules::delete, "project-admin";
+        "scans.list" => ops::scans::list, "member";
+        "scans.get" => ops::scans::get, "member";
+        "scans.start" => ops::scans::start, "resolver";
+        "scans.cancel" => ops::scans::cancel, "resolver";
+        "scans.coverage" => ops::scans::coverage, "member";
+        "scans.candidates" => ops::scans::candidates, "member";
+        "scans.analyser_hits" => ops::scans::analyser_hits, "member";
+        "scans.usage" => ops::scans::usage, "member";
+        "scans.llm_calls" => ops::scans::llm_calls, "admin";
+        "scans.llm_payload.get" => ops::scans::llm_payload_get, "admin+reauth";
+        "findings.list" => ops::findings::list, "member";
+        "findings.get" => ops::findings::get, "member";
+        "findings.history" => ops::findings::history, "member";
+        "findings.comments.list" => ops::findings::comments_list, "member";
+        "findings.comments.create" => ops::findings::comments_create, "resolver";
+        "findings.set_state" => ops::findings::set_state, "resolver";
+        "findings.assign" => ops::findings::assign, "resolver";
+        "findings.resolve_review" => ops::findings::resolve_review, "resolver";
+        "findings.reverify" => ops::findings::reverify, "resolver";
+        "findings.severity.propose" => ops::findings::severity_propose, "resolver";
+        "findings.severity.decide" => ops::findings::severity_decide, "project-admin";
+        "findings.severity.withdraw" => ops::findings::severity_withdraw, "resolver (own request)";
+        "findings.test.get" => ops::findings::test_get, "member";
+        "threat_models.get" => ops::threat_models::get, "member";
+        "threat_models.versions" => ops::threat_models::versions, "member";
+        "threat_models.diff" => ops::threat_models::diff, "member";
+        "threat_models.approve" => ops::threat_models::approve, "project-admin";
+        "threat_models.reject" => ops::threat_models::reject, "project-admin";
+        "threat_models.edit" => ops::threat_models::edit, "project-admin";
+        "threat_models.change_requests.list" => ops::threat_models::change_requests_list, "member";
+        "threat_models.change_requests.create" => ops::threat_models::change_requests_create, "resolver";
+        "threat_models.change_requests.decide" => ops::threat_models::change_requests_decide, "project-admin";
+        "verdict_cache.invalidate" => ops::threat_models::verdict_cache_invalidate, "project-admin+reauth";
+    }
 }
 
 /// Every method of the catalogue: connection methods first, then [`OPERATIONS`].

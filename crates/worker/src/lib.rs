@@ -1,5 +1,10 @@
 //! Background worker library: the job handlers and the per-job runner used by the `worker`
-//! binary (kept in a library so the lease handling can be tested).
+//! binary (kept in a library so the lease handling can be tested), and the stage 2 scan
+//! orchestration ([`scan`], WP5).
 
 pub mod handlers;
+pub mod maintenance;
+pub mod repo_visibility;
 pub mod runner;
+pub mod scan;
+pub mod scheduler;

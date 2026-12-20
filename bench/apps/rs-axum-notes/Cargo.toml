@@ -1,0 +1,17 @@
+[package]
+name = "memoboard"
+version = "0.3.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = "0.7"
+md-5 = "0.10"
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+
+[workspace]

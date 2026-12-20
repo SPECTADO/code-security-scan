@@ -1,0 +1,241 @@
+# Own rule set for Go (Apache-2.0, written from scratch; ADR 0037). See js-ts.yaml.
+rules:
+  - id: css.go.sql-string-formatting
+    languages: [go]
+    severity: WARNING
+    message: A SQL query text is built with fmt.Sprintf or concatenation. Check whether every inserted part is a constant or an allow-listed identifier; values belong in placeholders.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    pattern-either:
+      - pattern: $DB.Query(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow(fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.Query($A + $B, ...)
+      - pattern: $DB.QueryRow($A + $B, ...)
+      - pattern: $DB.Exec($A + $B, ...)
+      - pattern: $DB.QueryContext($CTX, $A + $B, ...)
+      - pattern: $DB.QueryRowContext($CTX, $A + $B, ...)
+      - pattern: $DB.ExecContext($CTX, $A + $B, ...)
+
+  - id: css.go.request-value-reaches-sql
+    languages: [go]
+    severity: ERROR
+    message: A value from the HTTP request reaches a SQL query text. Check that it is passed as a placeholder argument and that identifiers come from an allow list.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: $R.PostFormValue(...)
+          - pattern: "($C : *gin.Context).Query(...)"
+          - pattern: "($C : *gin.Context).Param(...)"
+          - pattern: "($C : *gin.Context).PostForm(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Query($SINK, ...)
+              - pattern: $DB.Exec($SINK, ...)
+              - pattern: $DB.QueryRow($SINK, ...)
+              - pattern: $DB.QueryContext($CTX, $SINK, ...)
+              - pattern: $DB.ExecContext($CTX, $SINK, ...)
+              - pattern: $DB.QueryRowContext($CTX, $SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: strconv.Atoi(...)
+      - pattern: strconv.ParseInt(...)
+
+  - id: css.go.command-from-request
+    languages: [go]
+    severity: ERROR
+    message: A value from the HTTP request reaches an operating-system command. Check that no shell is involved and that the arguments are validated against an allow list.
+    metadata:
+      cwe: ["CWE-78"]
+      category: injection
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: $R.PostFormValue(...)
+          - pattern: "($C : *gin.Context).Query(...)"
+          - pattern: "($C : *gin.Context).Param(...)"
+          - pattern: "($C : *gin.Context).PostForm(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: exec.Command($SINK, ...)
+              - pattern: exec.CommandContext($CTX, $SINK, ...)
+          - focus-metavariable: $SINK
+
+  - id: css.go.shell-with-dynamic-string
+    languages: [go]
+    severity: WARNING
+    message: A shell is started with a command string that is not a literal. Check that no part of it comes from outside; prefer passing arguments without a shell.
+    metadata:
+      cwe: ["CWE-78"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command("sh", "-c", $X, ...)
+          - pattern: exec.Command("bash", "-c", $X, ...)
+          - pattern: exec.CommandContext($CTX, "sh", "-c", $X, ...)
+          - pattern: exec.CommandContext($CTX, "bash", "-c", $X, ...)
+      - pattern-not: exec.Command("sh", "-c", "...", ...)
+      - pattern-not: exec.Command("bash", "-c", "...", ...)
+      - pattern-not: exec.CommandContext($CTX, "sh", "-c", "...", ...)
+      - pattern-not: exec.CommandContext($CTX, "bash", "-c", "...", ...)
+
+  - id: css.go.file-path-from-request
+    languages: [go]
+    severity: ERROR
+    message: A value from the HTTP request is used as a file path. Check that it is cleaned, joined to a base directory and verified to stay inside it.
+    metadata:
+      cwe: ["CWE-22"]
+      category: path-traversal
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: "($C : *gin.Context).Query(...)"
+          - pattern: "($C : *gin.Context).Param(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.Open($SINK)
+              - pattern: os.ReadFile($SINK)
+              - pattern: os.OpenFile($SINK, ...)
+              - pattern: os.Remove($SINK)
+              - pattern: os.Create($SINK)
+              - pattern: ioutil.ReadFile($SINK)
+              - pattern: http.ServeFile($W, $REQ, $SINK)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+
+  - id: css.go.request-url-fetched
+    languages: [go]
+    severity: ERROR
+    message: A URL taken from the HTTP request is fetched by the server. Check for an allow list of hosts, blocked private address ranges and limited redirects.
+    metadata:
+      cwe: ["CWE-918"]
+      category: ssrf
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: "($C : *gin.Context).Query(...)"
+          - pattern: "($C : *gin.Context).PostForm(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($SINK)
+              - pattern: http.Post($SINK, ...)
+              - pattern: http.NewRequest($M, $SINK, ...)
+              - pattern: http.NewRequestWithContext($CTX, $M, $SINK, ...)
+          - focus-metavariable: $SINK
+
+  - id: css.go.redirect-to-request-value
+    languages: [go]
+    severity: WARNING
+    message: The redirect target comes from the HTTP request. Check that only relative paths or allow-listed hosts are accepted.
+    metadata:
+      cwe: ["CWE-601"]
+      category: open-redirect
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: "($C : *gin.Context).Query(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Redirect($W, $REQ, $SINK, ...)
+              - pattern: $C.Redirect($CODE, $SINK)
+          - focus-metavariable: $SINK
+
+  - id: css.go.unescaped-html-from-variable
+    languages: [go]
+    severity: WARNING
+    message: A value is marked as trusted HTML, JavaScript or URL for the template engine. Check that it is escaped or sanitised and cannot carry user input.
+    metadata:
+      cwe: ["CWE-79"]
+      category: xss
+    patterns:
+      - pattern-either:
+          - pattern: template.HTML($X)
+          - pattern: template.JS($X)
+          - pattern: template.URL($X)
+      - pattern-not: template.HTML("...")
+      - pattern-not: template.JS("...")
+      - pattern-not: template.URL("...")
+
+  - id: css.go.weak-hash
+    languages: [go]
+    severity: WARNING
+    message: A broken hash function or cipher is used. If it protects a password, a token or an integrity check, use a modern algorithm (SHA-256 or better, a password hash for passwords).
+    metadata:
+      cwe: ["CWE-328"]
+      category: crypto
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+      - pattern: des.NewCipher(...)
+      - pattern: rc4.NewCipher(...)
+
+  - id: css.go.predictable-random-for-secret
+    languages: [go]
+    severity: WARNING
+    message: A value named like a secret is derived from math/rand, which is predictable. Use crypto/rand.
+    metadata:
+      cwe: ["CWE-338"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: $VAR := rand.$F(...)
+          - pattern: $VAR = rand.$F(...)
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(token|secret|password|passwd|nonce|session|apikey|otp|reset).*
+
+  - id: css.go.tls-verification-disabled
+    languages: [go]
+    severity: ERROR
+    message: TLS certificate verification is switched off, so a network attacker can impersonate the peer.
+    metadata:
+      cwe: ["CWE-295"]
+      category: crypto
+    pattern-either:
+      - pattern: 'tls.Config{..., InsecureSkipVerify: true, ...}'
+      - pattern: $C.InsecureSkipVerify = true
+
+  - id: css.go.jwt-parsed-without-verification
+    languages: [go]
+    severity: ERROR
+    message: A JSON web token is parsed without verifying its signature. Never use the claims for an authorisation decision.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    pattern: $P.ParseUnverified(...)
+
+  - id: css.go.server-without-timeouts
+    languages: [go]
+    severity: INFO
+    message: The package-level ListenAndServe has no read, write or idle timeouts, so slow clients can hold connections open. Use an http.Server with timeouts.
+    metadata:
+      cwe: ["CWE-400"]
+      category: availability
+    pattern-either:
+      - pattern: http.ListenAndServe(...)
+      - pattern: http.ListenAndServeTLS(...)

@@ -18,7 +18,8 @@ agents. A company deploys it internally, connects its GitHub repositories, and t
 to scan them on a schedule or on demand, track the findings, and optionally verify them with real
 requests against a stage environment.
 
-**The tool cannot scan anything yet.** Only the foundation (stage 1) exists.
+**Stage 2 (scanning) is built but not yet validated on the benchmark.** Treat results as
+unverified until the benchmark run with real LLM connectors has passed (ADR 0031).
 
 ## Status
 
@@ -27,12 +28,14 @@ The plan has four stages (details in [`BRIEF.md`](BRIEF.md)).
 | stage | scope | status |
 |---|---|---|
 | 1 | Foundation: local accounts with password, TOTP and passkeys; roles and per-project access; projects and GitHub credentials; audit log; encrypted secrets; job queue; Docker Compose deployment; web UI in English and Czech | backend implemented and verified end to end; the React web UI covers every stage 1 screen (setup, sign-in flows, project list, project detail with members and settings, account and security, and for administrators users, GitHub credentials and the audit log), checked end to end against a real deployment |
-| 2 | Scanning: repository mapping, LLM agents, findings, LLM connectors, scan containers | NOT implemented |
+| 2 | Scanning: repository mapping, LLM agents, findings, LLM connectors, scan containers | implemented and integrated (worker pipeline, sandbox, agents, findings engine, API, web screens, benchmark runner and scorer); a dry run of the whole stack without an LLM provider passes; the exit criterion, the benchmark run with real connectors, is still open |
 | 3 | Pull request scans and live verification against a stage environment | NOT implemented |
 | 4 | SSO (OIDC) and further integrations | NOT implemented |
 
-There are no scans, no findings and no LLM connectors in the code today. The worker runs a job
-loop that has nothing to do yet.
+Scans need at least one LLM connector with priced models assigned to the agent groups (an
+administrator sets this up under Administration > LLM). Scan containers need the stage-2 services
+of `docker-compose.yml` (`scan-broker`, `css-egress`, `docker-socket-proxy`); see
+[`docs/deployment.md`](docs/deployment.md).
 
 ## Components
 
@@ -41,7 +44,8 @@ loop that has nothing to do yet.
 | `proxy` | Caddy: one public origin, TLS (also for localhost), security headers; `/api/*` -> `api`, the rest -> `frontend` |
 | `frontend` | static files of the web UI (React, TypeScript, Tailwind; built from `web/`) |
 | `api` | backend (Rust, axum): WebSocket API for the UI, REST only for sign-in/session flows, health and config |
-| `worker` | job queue consumer (Rust); will run scans from stage 2 |
+| `worker` | job queue consumer (Rust): scans (clone, sandboxed tools through the broker, LLM agents), schedules, maintenance |
+| `scan-broker`, `css-egress`, `docker-socket-proxy` | stage-2 scan sandbox: the only Docker API client, the egress allow-list proxy, the filtered Docker socket |
 | `postgres` | PostgreSQL 16: data and job queue |
 | `migrate` | one-shot job that applies database migrations |
 | `scanctl` | admin CLI, shipped in the backend image |

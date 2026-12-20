@@ -10,23 +10,32 @@ import { ErrorState } from "@/components/feedback/ErrorState";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { FindingDetail, FindingsTab } from "@/features/findings";
+import { ScanDetail, ScansTab } from "@/features/scans";
+import { ThreatModelTab } from "@/features/threat-model";
 import { useI18n } from "@/i18n";
 import { cn, repoShortName } from "@/lib/utils";
 import { MembersTab } from "./MembersTab";
 import { OverviewTab } from "./OverviewTab";
 import { AccessBadge, BranchPill, GitHubMark, ProjectIcon } from "./parts";
 import { SettingsTab } from "./SettingsTab";
+import { ScanningSettings, SchedulesSettings } from "./scanning";
 
 function Tabs({ project, memberCount }: { project: Project; memberCount?: number }) {
   const { t } = useI18n();
   const base = `/projects/${project.id}`;
   const tabs = [
     { to: base, end: true, label: t("project.tab_overview") },
+    // Stage 2 (docs/design/stage2.md § 22): stubs until WP9/WP10.
+    { to: `${base}/scans`, end: false, label: t("project.tab_scans") },
+    { to: `${base}/findings`, end: false, label: t("project.tab_findings") },
+    { to: `${base}/threat-model`, end: false, label: t("project.tab_threat_model") },
     { to: `${base}/members`, end: false, label: t("project.tab_members"), count: memberCount },
-    // Hidden for non-admins only as a convenience; `projects.update` is refused by the API anyway.
-    ...(project.my_access === "admin"
-      ? [{ to: `${base}/settings`, end: false, label: t("project.tab_settings") }]
-      : []),
+    // Non-admins reach the read-only scan configuration only; every write is refused by the
+    // API anyway (the UI hides, the backend decides).
+    project.my_access === "admin"
+      ? { to: `${base}/settings`, end: false, label: t("project.tab_settings") }
+      : { to: `${base}/settings/scanning`, end: false, label: t("project.tab_settings") },
   ];
   return (
     <nav
@@ -193,11 +202,28 @@ export function ProjectDetailPage() {
       <Routes>
         <Route index element={<OverviewTab project={p} members={members} />} />
         <Route path="members" element={<MembersTab project={p} members={members} />} />
+        <Route path="scans" element={<ScansTab project={p} />} />
+        <Route path="scans/:scanId" element={<ScanDetail project={p} />} />
+        <Route path="findings" element={<FindingsTab project={p} />} />
+        <Route path="findings/:number" element={<FindingDetail project={p} />} />
+        <Route path="threat-model" element={<ThreatModelTab project={p} />} />
         <Route
           path="settings"
           element={
             p.my_access === "admin" ? (
               <SettingsTab project={p} />
+            ) : (
+              <Navigate to={`/projects/${p.id}/settings/scanning`} replace />
+            )
+          }
+        />
+        {/* Readers see a read-only summary of the scan settings (§ 22); schedules are admin-only. */}
+        <Route path="settings/scanning" element={<ScanningSettings project={p} />} />
+        <Route
+          path="settings/schedules"
+          element={
+            p.my_access === "admin" ? (
+              <SchedulesSettings project={p} />
             ) : (
               <Navigate to={`/projects/${p.id}`} replace />
             )

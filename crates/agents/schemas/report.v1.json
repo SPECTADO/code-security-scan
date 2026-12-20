@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "impact": {
+      "type": "string"
+    },
+    "fix_proposal": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "description",
+    "impact",
+    "fix_proposal"
+  ],
+  "additionalProperties": false
+}

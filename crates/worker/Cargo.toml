@@ -27,6 +27,28 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 sqlx = { workspace = true }
+url = { workspace = true }
+# Anonymous repository visibility check (src/repo_visibility.rs, ADR 0039). Same versions and
+# features as crates/api (already in Cargo.lock through sqlx); no new packages (ADR 0010).
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+# Stage 2 scan orchestration (WP5, docs/design/stage2.md § 6): internal crates and workspace pins
+# already in Cargo.lock (no new packages, ADR 0010).
+llm = { workspace = true }
+agents = { workspace = true }
+broker = { workspace = true }
+analysers = { workspace = true }
+indexer = { workspace = true }
+tokio-util = { workspace = true }
+croner = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+tar = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+jsonschema = { workspace = true }
+getrandom = { workspace = true }
 
 [dev-dependencies]
 uuid = { workspace = true, features = ["v4"] }

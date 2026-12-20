@@ -1,51 +1,244 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import { ArrowRightIcon, CheckIcon, CircleIcon, ScanSearchIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type UseQueryResult, useQueries } from "@tanstack/react-query";
+import { ArrowRightIcon, CheckIcon, CircleIcon, PlayIcon, ScanSearchIcon } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
-import type { Project, ProjectMember } from "@/api/types";
+import { getWsClient } from "@/api/connection";
+import { rpcKey, useRpc } from "@/api/queries";
+import type {
+  FindingListQuery,
+  Project,
+  ProjectMember,
+  ScanListItem,
+  ScanListResponse,
+} from "@/api/types";
 import { useMe } from "@/app/session";
 import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Donut } from "@/components/viz/Donut";
 import { ProgressRing } from "@/components/viz/ProgressRing";
-import { SEVERITIES, type Severity, severityBg } from "@/components/viz/SeverityBar";
+import { SEVERITIES, type Severity, SeverityBar, severityBg } from "@/components/viz/SeverityBar";
+import { Sparkline } from "@/components/viz/Sparkline";
+import { openTrend, readDelta } from "@/features/scans/logic";
+import { BudgetBar, DeltaChips, DraftBadge, ScanStatusBadge } from "@/features/scans/parts";
+import { StartScanDialog } from "@/features/scans/ScansTab";
 import { type MessageKey, useI18n } from "@/i18n";
+import { errorText } from "@/lib/errors";
 import { cn, repoShortName } from "@/lib/utils";
+import { readinessSteps } from "./readiness";
 
-function FindingsCard() {
-  const { t } = useI18n();
+/** Open findings by severity: one cheap list call per severity (`total` of a one-item page). */
+function useOpenCounts(projectId: string) {
+  const results = useQueries({
+    queries: [...SEVERITIES, "protected" as const].map((s) => {
+      const params: FindingListQuery =
+        s === "protected"
+          ? {
+              project_id: projectId,
+              states: ["new", "confirmed"],
+              outcomes: ["protected"],
+              per_page: 1,
+            }
+          : {
+              project_id: projectId,
+              states: ["new", "confirmed"],
+              outcomes: ["exploitable", "needs_review"],
+              severities: [s],
+              per_page: 1,
+            };
+      return {
+        queryKey: rpcKey("findings.list", params),
+        queryFn: () => getWsClient().rpc("findings.list", params),
+      };
+    }),
+  });
+  const pending = results.some((r) => r.isPending);
+  const failed = results.find((r) => r.isError);
+  const counts: Partial<Record<Severity, number>> = {};
+  SEVERITIES.forEach((s, i) => {
+    counts[s] = results[i]?.data?.total ?? 0;
+  });
+  const protectedCount = results[SEVERITIES.length]?.data?.total ?? 0;
+  const total = SEVERITIES.reduce((n, s) => n + (counts[s] ?? 0), 0);
+  return { pending, error: failed?.error ?? null, counts, protectedCount, total };
+}
+
+function FindingsCard({ project, scans }: { project: Project; scans: ScanListItem[] | undefined }) {
+  const { t, formatNumber } = useI18n();
+  const open = useOpenCounts(project.id);
+  const labels = Object.fromEntries(
+    SEVERITIES.map((s) => [s, t(`project.severity.${s}` as MessageKey)]),
+  ) as Record<Severity, string>;
+  const trend = scans ? openTrend(scans.slice(0, 12)) : [];
+  const neverScanned = scans !== undefined && scans.length === 0;
   return (
     <Card>
-      <CardHeader className="border-b border-border pb-3">
-        <CardTitle>{t("project.findings_title")}</CardTitle>
+      <CardHeader className="items-center border-b border-border pb-3">
+        <div>
+          <CardTitle>{t("overview.open_title")}</CardTitle>
+          <CardDescription>{t("overview.open_text")}</CardDescription>
+        </div>
+        <Link
+          to={`/projects/${project.id}/findings`}
+          className="inline-flex shrink-0 items-center gap-1 rounded text-[0.8125rem] font-medium text-link hover:underline"
+        >
+          {t("overview.view_findings")} <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+        </Link>
       </CardHeader>
       <CardContent className="pt-0 pb-0">
         <div className="grid grid-cols-5 divide-x divide-border border-b border-border">
           {SEVERITIES.map((s: Severity) => (
-            <div key={s} className="flex min-w-0 flex-col gap-1 px-1.5 py-3 first:pl-0 sm:px-4">
+            <Link
+              key={s}
+              to={`/projects/${project.id}/findings?sev=${s}`}
+              className="flex min-w-0 flex-col gap-1 px-1.5 py-3 outline-offset-[-2px] first:pl-0 hover:bg-accent/40 sm:px-4"
+            >
               <span className="flex flex-col items-start gap-1.5 text-[0.6875rem] font-medium text-muted-foreground sm:flex-row sm:items-center sm:text-xs">
                 <span
                   className={cn("size-2 shrink-0 rounded-[3px]", severityBg[s])}
                   aria-hidden="true"
                 />
-                <span className="max-w-full truncate">
-                  {t(`project.severity.${s}` as MessageKey)}
-                </span>
+                <span className="max-w-full truncate">{labels[s]}</span>
               </span>
-              <span className="text-lg font-semibold text-subtle-foreground tabular-nums">—</span>
-            </div>
+              <span className="text-lg font-semibold tabular-nums">
+                {open.pending ? "—" : formatNumber(open.counts[s] ?? 0)}
+              </span>
+            </Link>
           ))}
         </div>
-        <div className="flex flex-col items-center px-4 py-10 text-center sm:py-12">
-          <FindingsArt />
-          <h3 className="mt-5 text-[0.9375rem] font-semibold">
-            {t("project.findings_empty_title")}
-          </h3>
-          <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
-            {t("project.findings_empty_text")}
+        {open.error ? (
+          <p className="px-1 py-6 text-center text-sm text-muted-foreground">
+            {errorText(t, open.error)}
           </p>
-        </div>
+        ) : open.pending ? (
+          <div className="flex flex-col gap-3 py-6" aria-hidden="true">
+            <Skeleton className="h-2 w-full" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+        ) : open.total === 0 ? (
+          <div className="flex flex-col items-center px-4 py-10 text-center sm:py-12">
+            <FindingsArt />
+            <h3 className="mt-5 text-[0.9375rem] font-semibold">
+              {neverScanned ? t("project.findings_empty_title") : t("overview.empty_title")}
+            </h3>
+            <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+              {neverScanned ? t("overview.never_scanned_text") : t("overview.empty_text")}
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 py-5">
+            <SeverityBar counts={open.counts} labels={labels} height={10} />
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              {trend.length >= 2 ? (
+                <div className="flex items-center gap-3">
+                  <Sparkline values={trend} label={t("overview.trend")} width={120} height={32} />
+                  <span className="text-xs text-muted-foreground">{t("overview.trend_title")}</span>
+                </div>
+              ) : (
+                <span />
+              )}
+              {open.protectedCount > 0 ? (
+                <Link
+                  to={`/projects/${project.id}/findings?tab=protected`}
+                  className="text-[0.8125rem] text-link hover:underline"
+                >
+                  {t("overview.protected_count", { n: formatNumber(open.protectedCount) })}
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function LastScanCard({
+  project,
+  scans,
+  onStart,
+}: {
+  project: Project;
+  scans: UseQueryResult<ScanListResponse>;
+  onStart: () => void;
+}) {
+  const { t, formatRelative, formatDateTime } = useI18n();
+  const last = scans.data?.items[0];
+  const canStart = project.my_access !== "reader";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t("overview.last_scan_title")}</CardTitle>
+        {canStart ? (
+          <Button size="sm" variant="secondary" onClick={onStart}>
+            <PlayIcon /> {t("overview.last_scan_start")}
+          </Button>
+        ) : null}
+      </CardHeader>
+      <CardContent>
+        {scans.isPending ? (
+          <Skeleton className="h-12" />
+        ) : !last ? (
+          <p className="text-sm text-muted-foreground">{t("overview.last_scan_none")}</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <ScanStatusBadge status={last.status} />
+              {last.threat_model_unapproved ? <DraftBadge /> : null}
+              <time
+                dateTime={last.created_at}
+                title={formatDateTime(last.created_at)}
+                className="text-[0.8125rem] text-muted-foreground"
+              >
+                {formatRelative(last.created_at)}
+              </time>
+            </div>
+            <BudgetBar budget={last.budget} />
+            <div className="flex items-center justify-between gap-3">
+              <DeltaChips delta={readDelta(last.findings_delta)} />
+              <Link
+                to={`/projects/${project.id}/scans/${last.id}`}
+                className="inline-flex items-center gap-1 rounded text-[0.8125rem] font-medium text-link hover:underline"
+              >
+                {t("overview.last_scan_open")}{" "}
+                <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Admins see what waits for them: a proposed threat model. */
+function ApprovalsCard({ project }: { project: Project }) {
+  const { t } = useI18n();
+  const versions = useRpc("threat_models.versions", { project_id: project.id });
+  const proposed = versions.data?.filter((v) => v.status === "proposed") ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t("overview.approvals_title")}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {versions.isPending ? (
+          <Skeleton className="h-8" />
+        ) : proposed.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t("overview.approvals_none")}</p>
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm">{t("overview.approvals_threat_model")}</p>
+            <Link
+              to={`/projects/${project.id}/threat-model`}
+              className="inline-flex shrink-0 items-center gap-1 rounded text-[0.8125rem] font-medium text-link hover:underline"
+            >
+              {t("overview.approvals_open")}{" "}
+              <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -158,15 +351,7 @@ function ReadinessCard({
 }) {
   const { t } = useI18n();
   const me = useMe();
-  // The credential is visible to admins only; others do not see that step at all.
-  const steps: { key: MessageKey; done: boolean }[] = [
-    { key: "project.ready.repo", done: !!project.repo_url },
-    ...(me.user.role === "admin"
-      ? [{ key: "project.ready.credential" as MessageKey, done: !!project.github_credential }]
-      : []),
-    { key: "project.ready.stage", done: !!project.stage_url },
-    { key: "project.ready.members", done: (memberCount ?? 0) > 0 },
-  ];
+  const steps = readinessSteps(project, me.user.role === "admin", memberCount);
   const done = steps.filter((s) => s.done).length;
   return (
     <Card>
@@ -311,16 +496,24 @@ export function OverviewTab({
   project: Project;
   members: UseQueryResult<ProjectMember[]>;
 }) {
+  const me = useMe();
+  const [starting, setStarting] = useState(false);
+  const scans = useRpc("scans.list", { project_id: project.id, limit: 12 });
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
-        <FindingsCard />
+        <FindingsCard project={project} scans={scans.data?.items} />
         <DetailsCard project={project} />
       </div>
       <div className="flex min-w-0 flex-col gap-4">
+        <LastScanCard project={project} scans={scans} onStart={() => setStarting(true)} />
+        {me.user.role === "admin" ? <ApprovalsCard project={project} /> : null}
         <ReadinessCard project={project} memberCount={members.data?.length} />
         <TeamCard project={project} members={members} />
       </div>
+      {project.my_access !== "reader" ? (
+        <StartScanDialog project={project} open={starting} onOpenChange={setStarting} />
+      ) : null}
     </div>
   );
 }

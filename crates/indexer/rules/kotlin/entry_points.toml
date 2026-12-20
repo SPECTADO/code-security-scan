@@ -1,0 +1,13 @@
+# Basic-tier entry-point rules for Kotlin: Spring `@*Mapping`, Ktor `routing { get(...) }`, `main`.
+spring_mappings = { GetMapping = "GET", PostMapping = "POST", PutMapping = "PUT", PatchMapping = "PATCH", DeleteMapping = "DELETE", RequestMapping = "" }
+ktor_methods = ["get", "post", "put", "patch", "delete", "head", "options"]
+
+[[rule]]
+id = "kotlin.main"
+kind = "main"
+[[rule]]
+id = "kotlin.spring.mapping"
+kind = "http_route"
+[[rule]]
+id = "kotlin.ktor.route"
+kind = "http_route"

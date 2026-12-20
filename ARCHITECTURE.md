@@ -9,8 +9,14 @@ encrypted secrets, job queue. The web UI is a React app in `web/` (ADR 0023) cov
 stage 1 screen (setup, sign-in flows, projects with members and settings, account and security,
 and for administrators users, GitHub credentials and the audit log). The browser talks to the
 API over one WebSocket (ADR 0024, `docs/api/ws-protocol.md`); REST is left only for session flows, health and config.
-TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). Scans, findings and LLM connectors
-(stage 2 and later) do not exist yet; the worker only runs the job loop.
+TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). **Stage 2** (`docs/design/stage2.md`)
+is built and integrated (work packages WP1-WP12, records in § 29.1; interfaces in
+`docs/design/stage2-interfaces.md`): LLM connectors and agent groups, the scan pipeline in the
+worker (clone, sandboxed install/index/analysers, Mapping and threat model, planner, hunters,
+Critic, isolated tests, Reporter, partial results), the findings engine, every stage-2 WebSocket
+method with its events, the scan, findings, administration and threat model screens, and the
+benchmark runner and scorer. A dry run of the whole stack without an LLM provider passes; the
+end-to-end run with real connectors on the benchmark (stage-2 exit criterion, ADR 0031) is next.
 
 ## Components
 
@@ -30,9 +36,9 @@ TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). Scans, findings and
                  └──────┬────────┘
                         │ SQL (sqlx)
                  ┌──────▼────────┐        ┌──────────────────┐
-                 │  PostgreSQL   │◄───────┤ worker           │  job queue consumer
-                 │  data + queue │  SQL   │ (scans, stage 2+)│──► Docker socket proxy ──► scan containers
-                 └──────▲────────┘        └──────────────────┘──► LLM providers, GitHub
+                 │  PostgreSQL   │◄───────┤ worker           │  job queue consumer, scans
+                 │  data + queue │  SQL,  │ (scanner_worker) │──► scan-broker ──► socket proxy ──► scan containers
+                 │  NOTIFY events│  NOTIFY└──────────────────┘──► LLM providers, github.com:443
                         │ SQL
                  ┌──────┴────────┐
                  │ scanctl (CLI) │  bootstrap admin, setup token, key rotation, maintenance
@@ -42,15 +48,27 @@ TLS is enforced unless `ALLOW_UNSECURE_WEB=true` (ADR 0025). Scans, findings and
 | component | binary / crate | responsibility |
 |---|---|---|
 | API | `api` (`crates/api`) | library (`lib.rs`: router, state; also used by the integration tests in `crates/api/tests/`) plus a thin binary (`main.rs`: config, serve). `ops/`: one transport-neutral function per operation with its own guards (session state, role, step-up, `rbac::require_project`), validation and audit. `ws/`: the `css.v1` WebSocket (`connection.rs`: handshake, per-message authorisation, limits, subscriptions, session end; `methods.rs`: the method table that dispatches to `ops/`). `routes/`: the remaining REST (health, config, setup, login/re-auth flows, logout, `GET /me`, password change, TOTP enrolment). Middleware: TLS guard, CSRF, request id, timeouts, body limit. Optional GitHub token live check (`github_check.rs`) |
-| Worker | `worker` (`crates/worker`) | claims jobs from `jobs`, runs handlers with leases/heartbeats; stage 2: scans |
-| CLI | `scanctl` (`crates/cli`) | migrations, bootstrap admin, setup token, MFA reset, unlock, session revocation, re-encryption |
+| Worker | `worker` (`crates/worker`) | claims jobs from `jobs` (queues `default`, `scan`, `agent`), runs handlers with leases/heartbeats; anonymous GitHub repository visibility check (`github.repo_visibility`, ADR 0039); stage 2 (WP5): one job per scan phase (`scan/`: state machine, clone and per-replica source copies, sandbox calls through the broker, index import, analysers, masking set, Mapping, planner, dispatcher of `scan.task` jobs, SQL budget, verdicts, isolated tests, Reporter, finalise, cleanup), scheduler tick, daily maintenance (trivy DB, prune), connector test and price import jobs. Never talks to Docker |
+| CLI | `scanctl` (`crates/cli`) | migrations, bootstrap admin, setup token, MFA reset, unlock, session revocation, re-encryption; stage 2: `bench run|score|lint` (benchmark runner, scorer and lint, `bench/`), `doctor` (broker, images, trivy DB, connectors) |
+| LLM layer (stage 2) | `crates/llm` | `ChatModel`, `DecisionModel`, `Budget`, `CallRecorder` traits and `LlmClient` (reservation, retries, fallback, schema validation with one repair turn, ensembles, cancellation); adapters for OpenAI-compatible, Anthropic, Ollama and System One endpoints; outbound HTTP under the SSRF policy at connect time (`http.rs`); connector test and price import job bodies (WP2) |
+| Agents (stage 2) | `crates/agents` | `Agents` trait and its implementation `LlmAgents` (WP6): embedded prompts and strict output schemas, per-block nonce fences around repository content, masking, read-only snapshot tools confined to the scan's source copy, the agent loop, one module per task kind (Mapping, planner, first pass and decision layer, hunters, Critic, test writer, Reporter), injection markers |
+| Sandbox broker (stage 2) | `scan-broker`, `css-egress` (`crates/broker`) | `scan-broker`: the only Docker API client (through `docker-socket-proxy`), fixed container templates with an invariant check (`templates.rs`), request validation, tar normalisation, per-scan volumes and internal networks, registry tokens for install steps only, output masking, sweeper, `/v1/doctor`. `css-egress`: CONNECT-only allow-list proxy on port 443 with per-step registrations and its control API. Worker side: `SandboxClient` and `HttpSandboxClient` (WP3) |
+| Analysers (stage 2) | `crates/analysers`, `analysers/semgrep/` | parsers of semgrep, gitleaks and trivy JSON (caps, path normalisation, fingerprints) and secret-masking helpers; the bundled semgrep rules (own rules, WP11) |
+| Indexer (stage 2) | `css-indexer` (`crates/indexer`) | `index.v1` NDJSON record types and JSON Schema (`schema/index.v1.json`); tree-sitter extraction for TS/JS and Go (full tier) and Rust, Kotlin, Swift (basic tier), entry points, sinks, call graph and distances; runs in the sandbox (WP4). No database, network or `app-core` dependency |
 | Shared DTOs | `crates/api-types` | wire types, WebSocket envelopes (`ws.rs`) + error codes, serde only; the web UI mirrors them in `web/src/api/types.ts` |
-| Core | `crates/core` (`app-core`) | config, DB pool + migrations, keyring/AEAD, secrets, audit, error model, job queue, repositories |
+| Core | `crates/core` (`app-core`) | config, DB pool + migrations, keyring/AEAD, secrets, audit, error model, job queue, repositories; stage 2: `domain/` (wire enums, severity helpers, `jobs.rs`: queues, job kinds and payloads), `events.rs` (`pg_notify` event specs), `net_policy.rs` (SSRF policy), `findings/` (findings engine, WP7: `severity`, `cvss`, `cwe`, `fingerprint`, `lifecycle`, `overrides`, `verdict`, `canonical` JSON hashing), `tree.rs` (working-tree hash shared by the worker and `scanctl bench run`), `NotImplemented` + `stub!` |
 | Auth | `crates/auth` | passwords, TOTP, recovery codes, passkeys, sessions, throttling, OIDC trait, `AuthService` |
 | Web UI | `web/` | Vite + React + TypeScript (strict) + Tailwind CSS, shadcn/ui components copied into `src/components/ui` (ADR 0023, `docs/frontend.md`). Built into static files by `deploy/frontend.Dockerfile` and served by its own Caddy container. One WebSocket client per tab (`src/api/ws/client.ts`: ids, timeouts, heartbeat, backoff, close codes, re-auth retry), a small REST client for the session flows, React Router, TanStack Query, own typed i18n (en, cs) |
 
 Dependency direction: `api-types` <- `app-core` <- `auth` <- `api`, `cli`; `worker` -> `app-core`.
-`api-types` depends on nothing internal.
+`api-types` depends on nothing internal. Stage 2: `llm` -> `app-core`; `agents` -> `llm`,
+`analysers`, `app-core`; `broker` -> `app-core`; `worker` -> `llm`, `agents`, `broker`,
+`analysers`, `indexer`; `analysers` and `indexer` depend on nothing internal.
+
+Database roles: `scanner_owner` (migrations, owns the tables), `scanner_app` (api, scanctl),
+`scanner_worker` (worker). Their privileges are granted table by table from one list kept
+identical in `deploy/postgres/db-roles.sh` and the latest roles migration; the expected result is
+`deploy/tests/expected_privileges.json` (ADR 0017, `docs/design/stage2.md` § 3.9).
 
 ## Domain model (stage 1)
 
@@ -62,7 +80,7 @@ Dependency direction: `api-types` <- `app-core` <- `auth` <- `api`, `cli`; `work
 | Session | `sessions` | SHA-256 of the cookie token; state `pending_*`/`full`; methods used; `reauthenticated_at` for step-up (ADR 0012; added by migration `20261218000002_stage1_integrity.sql`) |
 | Setup token | `setup_tokens` | one-time token for creating the first admin via the web |
 | Login attempt | `login_attempts` | per-IP throttling and forensics |
-| Project | `projects` | GitHub repo URL, default branch, stage URL, output language, optional GitHub credential; archived = soft delete |
+| Project | `projects` | GitHub repo URL, default branch, stage URL, output language, optional GitHub credential, repository visibility from the anonymous check (a public repository needs no credential, ADR 0039); archived = soft delete |
 | Membership | `project_members` | `reader` / `resolver`; only role `user` (admins have implicit access, promotion deletes memberships) |
 | GitHub credential | `github_credentials` | named fine-grained PAT; token in `secrets`; expiry; check status |
 | Secret | `secrets` | every encrypted value (XChaCha20-Poly1305, key id for rotation); deleted with its owning row, never orphaned |
@@ -72,7 +90,11 @@ Integrity rules live in the database as well (migration `20261218000002_stage1_i
 
 | Job | `jobs` | queue with priority, run_at, attempts, lease, dedupe key |
 
-Stage 2+ adds scans, findings, LLM connectors and agent configuration.
+Stage 2 adds LLM connectors and models, agent groups, scan settings, registries and schedules,
+scans with phases, tasks, coverage, LLM calls and the code index, analyser runs and hits,
+candidates and findings with events, evidence, controls, severity overrides and isolated tests,
+threat model versions and change requests, the verdict cache and benchmark runs. The domain
+model, schema, sandbox and pipeline are in `docs/design/stage2.md` (ADRs 0026-0040).
 
 ## Data flows
 
@@ -119,8 +141,19 @@ server-side (`secrets::read`). Rotation: `scanctl reencrypt-secrets`. See ADR 00
 for every event at delivery time. The session is re-checked by its id (so a cookie rotation does
 not drop the socket) on every request, every 60 s and immediately on the user's own access events;
 logout, revocation, expiry, idle timeout, a disabled account or a role change send
-`session.ended` and close the socket with `4001`. Stage 2 will feed events from Postgres
-`LISTEN/NOTIFY` so worker events reach all API replicas.
+`session.ended` and close the socket with `4001`.
+
+**Stage-2 events (LISTEN bridge, ADR 0036).** API operations and the worker publish stage-2
+events with `pg_notify('css_events', …)` inside their transaction (`app_core::events::publish`,
+closed schema per event: audience, fields, at most 1024 bytes). Every API replica holds one
+`LISTEN css_events` connection (`crates/api/src/events_listener.rs`) and validates every payload
+with `app_core::events::parse`; malformed or unknown payloads are dropped and logged by error kind
+only, so neither database role can push anything but a well-formed event of the closed list, and
+the audience always comes from the event's spec, never from the payload. An API replica delivers
+its own events to its sockets right after commit and drops their echo by `event_id`. After a lost
+LISTEN connection it reconnects (backoff 1-30 s) and sends `events.lagged` to every socket so
+clients refetch. Which topic carries which stage-2 event (`Topic::covers`, `project:<id>` and
+`admin`) is in `crates/api/src/ws/connection.rs`; that part is owned by WP8.
 
 ## Trust boundaries
 
@@ -135,7 +168,8 @@ logout, revocation, expiry, idle timeout, a disabled account or a role change se
 2. **API/worker -> PostgreSQL.** The database holds no plaintext secrets and no session tokens
    (hashes only). No service connects as a superuser (ADR 0017): `migrate` as the schema owner,
    API/CLI as `scanner_app` (DML only; `audit_log` is `INSERT, SELECT`, so it is append-only by
-   privilege as well as by trigger), the worker as `scanner_worker` (the `jobs` table only).
+   privilege as well as by trigger), the worker as `scanner_worker` (the tables of its role,
+   `docs/design/stage2.md` § 3.9; row-level security keeps TOTP seeds out of its reach).
 3. **Master key.** Supplied by env/file at deploy time, never stored in the database; losing it
    loses all secrets.
 4. **Worker -> scan container (stage 2).** Repository code is trusted to run but only inside a
@@ -159,20 +193,28 @@ logout, revocation, expiry, idle timeout, a disabled account or a role change se
 ├── migrations/              SQL migrations (embedded via sqlx::migrate!)
 ├── docs/
 │   ├── api/stage1.md        REST contract and DTOs of stage 1 (removed endpoints point to WS methods)
+│   ├── design/stage2.md     stage 2 design; design/stage2-interfaces.md: interface index
 │   ├── api/ws-protocol.md   the css.v1 WebSocket protocol and method table
 │   ├── deployment.md        Docker Compose deployment
 │   ├── frontend.md          structure of the web UI
 │   └── adr/                 architecture decision records
-├── deploy/                  Dockerfiles, Caddyfiles (proxy, frontend), db-roles.sh, tests/test_deploy.py
+├── deploy/                  Dockerfiles, Caddyfiles (proxy, frontend), db-roles.sh, scan/ (sandbox images.toml, indexer image), tests/test_deploy.py
+├── analysers/semgrep/       bundled semgrep rules and their tests (WP11)
+├── bench/                   benchmark apps, answer keys (outside the apps), suite and lint config (WP12)
 ├── crates/
 │   ├── api-types/           DTOs, WebSocket envelopes, error codes
-│   ├── core/                app-core: config, db, crypto, secrets, audit, jobs, repo/
-│   │   └── tests/db.rs      integration tests (TEST_DATABASE_URL)
+│   ├── core/                app-core: config, db, crypto, secrets, audit, jobs, repo/, domain/, events, net_policy, findings/
+│   │   └── tests/           integration tests (TEST_DATABASE_URL): db, repo, privileges, stage2_schema
 │   ├── auth/                password, totp, recovery, passkey, session, throttle, oidc, service
 │   │   └── tests/           session store integration test
 │   ├── api/                 lib, main, state, error, extract, middleware, rbac, validate, dto, github_check, ops/, ws/, routes/, tests/
-│   ├── worker/              main loop + handlers
-│   └── cli/                 scanctl
+│   ├── worker/              main loop, handlers, scan/ (one module per phase), scheduler, maintenance
+│   ├── cli/                 scanctl (bench.rs and bench/: benchmark runner, lint and scorer; doctor.rs)
+│   ├── llm/                 stage 2: LLM client, adapters, SSRF-checked HTTP
+│   ├── agents/              stage 2: agents, prompts/, schemas/
+│   ├── broker/              stage 2: scan-broker, css-egress, SandboxClient
+│   ├── analysers/           stage 2: analyser output parsers, masking helpers
+│   └── indexer/             stage 2: css-indexer, schema/index.v1.json, rules/
 └── web/                     React web UI (ADR 0023): src/, tests/ (Vitest), mock/ (dev mock API), scripts/ (headless-Chrome e2e)
 ```
 
@@ -187,7 +229,14 @@ logout, revocation, expiry, idle timeout, a disabled account or a role change se
   wire contract: `web/src/api/types.ts` against `web/tests/fixtures/wire-contract.json`, which
   `crates/api/tests/wire_contract.rs` writes from the real Rust DTOs and keeps current).
 - `python3 -I deploy/tests/test_deploy.py` — compose invariants, proxy/TLS/CSP and image checks,
-  database roles (needs Docker).
+  database roles and the privilege matrix after `db-roles.sh` (needs Docker).
+- Stage 2: `crates/api/tests/stage2_authz.rs` (every stage-2 method for admin, resolver, reader,
+  non-member and a stale step-up, served as `scanner_app`) and `stage2_ops.rs` (behaviour, events,
+  LISTEN bridge, caps incl. concurrency), `crates/worker/tests/scan_flow.rs` (whole scans with a
+  fake sandbox and scripted agents on a real database as `scanner_worker`),
+  `crates/agents/tests/agents.rs` (fencing, tool confinement, schemas, injection, masking),
+  `crates/core/tests/{privileges,findings_engine,stage2_schema}.rs`, `crates/llm/tests/`, the
+  broker's real-engine sandbox tests in `deploy/tests/test_deploy.py`.
 - `node web/scripts/e2e-stack.mjs` — headless Chrome against a fresh, throwaway deployment
   (setup, TOTP, sign-in, projects with members, settings and archiving, every admin screen,
   every account screen including passkeys through a virtual authenticator, re-auth prompts,

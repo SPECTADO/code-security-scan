@@ -1,0 +1,79 @@
+# Call graph: classes, inheritance, interface and abstract dispatch, constructor DI, re-exports, default / namespace / CommonJS imports, object literal methods, library mode.
+units = [
+  "src/repo/memory.ts#memory.MemoryRepo.find method",
+  "src/repo/memory.ts#memory.MemoryRepo.save method",
+  "src/repo/sql.ts#sql.SqlRepo.find method",
+  "src/repo/sql.ts#sql.SqlRepo.run method",
+  "src/repo/types.ts#types.BaseRepo.log method",
+  "src/repo/types.ts#types.BaseRepo.save method",
+  "src/services/format.ts#format.format function",
+  "src/services/text.js#text.normalise function",
+  "src/services/text.js#text.trim function",
+  "src/services/users.ts#users.UserService.constructor method",
+  "src/services/users.ts#users.UserService.get method",
+  "src/services/users.ts#users.UserService.rename method",
+  "src/services/users.ts#users.helpers.greet function",
+  "src/services/users.ts#users.helpers.shout function",
+  "src/services/users.ts#users.makeService function",
+]
+edges = [
+  "src/repo/sql.ts#sql.SqlRepo.find -> src/repo/sql.ts#sql.SqlRepo.run call",
+  "src/repo/types.ts#types.BaseRepo.save -> src/repo/types.ts#types.BaseRepo.log call",
+  "src/services/text.js#text.normalise -> src/services/text.js#text.trim call",
+  "src/services/users.ts#users.UserService.get -> src/repo/memory.ts#memory.MemoryRepo.find dispatch",
+  "src/services/users.ts#users.UserService.get -> src/repo/sql.ts#sql.SqlRepo.find dispatch",
+  "src/services/users.ts#users.UserService.get -> src/services/format.ts#format.format call",
+  "src/services/users.ts#users.UserService.get -> src/services/text.js#text.normalise call",
+  "src/services/users.ts#users.UserService.rename -> src/repo/memory.ts#memory.MemoryRepo.save dispatch",
+  "src/services/users.ts#users.UserService.rename -> src/repo/types.ts#types.BaseRepo.save dispatch",
+  "src/services/users.ts#users.UserService.rename -> src/services/users.ts#users.UserService.get call",
+  "src/services/users.ts#users.helpers.greet -> src/services/text.js#text.normalise call",
+  "src/services/users.ts#users.helpers.shout -> src/services/users.ts#users.helpers.greet call",
+  "src/services/users.ts#users.makeService -> src/repo/sql.ts#sql.SqlRepo.find call",
+  "src/services/users.ts#users.makeService -> src/services/users.ts#users.UserService.constructor call",
+]
+imports = [
+  "src/repo/index.ts -> src/repo/memory.ts",
+  "src/repo/index.ts -> src/repo/sql.ts",
+  "src/repo/index.ts -> src/repo/types.ts",
+  "src/repo/memory.ts -> src/repo/types.ts",
+  "src/repo/sql.ts -> src/repo/types.ts",
+  "src/services/users.ts -> src/repo/index.ts",
+  "src/services/users.ts -> src/repo/types.ts",
+  "src/services/users.ts -> src/services/format.ts",
+  "src/services/users.ts -> src/services/text.js",
+]
+entry_points = [
+  "src/repo/memory.ts#memory.MemoryRepo.find exported_api - - - ts.library_mode.exported_api",
+  "src/repo/memory.ts#memory.MemoryRepo.save exported_api - - - ts.library_mode.exported_api",
+  "src/repo/sql.ts#sql.SqlRepo.find exported_api - - - ts.library_mode.exported_api",
+  "src/repo/types.ts#types.BaseRepo.save exported_api - - - ts.library_mode.exported_api",
+  "src/services/format.ts#format.format exported_api - - - ts.library_mode.exported_api",
+  "src/services/text.js#text.normalise exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.UserService.constructor exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.UserService.get exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.UserService.rename exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.helpers.greet exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.helpers.shout exported_api - - - ts.library_mode.exported_api",
+  "src/services/users.ts#users.makeService exported_api - - - ts.library_mode.exported_api",
+]
+sinks = [
+]
+markers = [
+]
+truth = [
+  "src/repo/sql.ts#sql.SqlRepo.find -> src/repo/sql.ts#sql.SqlRepo.run",
+  "src/repo/types.ts#types.BaseRepo.save -> src/repo/types.ts#types.BaseRepo.log",
+  "src/services/text.js#text.normalise -> src/services/text.js#text.trim",
+  "src/services/users.ts#users.UserService.get -> src/repo/memory.ts#memory.MemoryRepo.find",
+  "src/services/users.ts#users.UserService.get -> src/repo/sql.ts#sql.SqlRepo.find",
+  "src/services/users.ts#users.UserService.get -> src/services/format.ts#format.format",
+  "src/services/users.ts#users.UserService.get -> src/services/text.js#text.normalise",
+  "src/services/users.ts#users.UserService.rename -> src/repo/memory.ts#memory.MemoryRepo.save",
+  "src/services/users.ts#users.UserService.rename -> src/repo/types.ts#types.BaseRepo.save",
+  "src/services/users.ts#users.UserService.rename -> src/services/users.ts#users.UserService.get",
+  "src/services/users.ts#users.makeService -> src/repo/sql.ts#sql.SqlRepo.find",
+  "src/services/users.ts#users.makeService -> src/services/users.ts#users.UserService.constructor",
+  "src/services/users.ts#users.helpers.greet -> src/services/text.js#text.normalise",
+  "src/services/users.ts#users.helpers.shout -> src/services/users.ts#users.helpers.greet",
+]

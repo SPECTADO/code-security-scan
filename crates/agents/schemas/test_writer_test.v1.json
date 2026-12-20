@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "properties": {
+    "framework": {
+      "type": "string",
+      "enum": [
+        "vitest",
+        "jest",
+        "mocha",
+        "node_test",
+        "go_test"
+      ]
+    },
+    "extension": {
+      "type": "string",
+      "enum": [
+        "ts",
+        "mts",
+        "js",
+        "mjs",
+        "go"
+      ]
+    },
+    "relative_dir": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "explanation": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "framework",
+    "extension",
+    "relative_dir",
+    "code",
+    "explanation"
+  ],
+  "additionalProperties": false
+}

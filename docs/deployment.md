@@ -1,13 +1,14 @@
-# Deployment (stage 1, Docker Compose)
+# Deployment (Docker Compose)
 
 This project is experimental and not production ready (see the root `README.md`). Do not expose
 it to the internet.
 
 Files: `docker-compose.yml`, `deploy/backend.Dockerfile`, `deploy/frontend.Dockerfile`,
 `deploy/proxy/Caddyfile`, `deploy/frontend/Caddyfile`, `deploy/postgres/db-roles.sh`,
-`.env.example`, `.dockerignore`. Tests: `python3 -I deploy/tests/test_deploy.py` (compose
-invariants, then the proxy in plain-HTTP and TLS mode, the frontend file server and image, the API
-health check and the database roles in throwaway containers). A browser check of a whole fresh
+`deploy/scan/indexer.Dockerfile`, `deploy/scan/images.toml`, `.env.example`, `.dockerignore`.
+Tests: `python3 -I deploy/tests/test_deploy.py` (compose invariants, then the proxy in plain-HTTP
+and TLS mode, the frontend file server and image, the API health check, the database roles and the
+scan sandbox in throwaway containers). A browser check of a whole fresh
 deployment: `web/scripts/e2e-stack.mjs` (see its header).
 Quick start is in the root `README.md`.
 
@@ -17,6 +18,10 @@ Quick start is in the root `README.md`.
 internet -> proxy (Caddy, :80/:443, TLS) --/api/*--> api:8080  --> postgres:5432
                                           \--other--> frontend:8080 (static React app)
                        worker --> postgres        db-roles, migrate, db-grants (one-shot) --> postgres
+                       worker --> github.com:443, LLM providers   (egress)
+                       worker --> scan-broker --> docker-socket-proxy --> Docker engine
+                                  scan-broker --> css-egress control API
+       scan containers (per-scan network) --> css-egress --> allow-listed registries (:443)
 ```
 
 | network | internal | members | purpose |
@@ -25,10 +30,18 @@ internet -> proxy (Caddy, :80/:443, TLS) --/api/*--> api:8080  --> postgres:5432
 | `app` | yes | proxy, api | |
 | `db` | yes | postgres, db-roles, migrate, db-grants, api, worker | PostgreSQL is reachable only here, and is never published |
 | `public` | no | proxy | published ports and ACME |
+| `sandbox_ctl` | yes | worker, scan-broker | the broker API (bearer token) |
+| `docker_socket` | yes | scan-broker, docker-socket-proxy | the only path to the Docker API |
+| `egress_ctl` | yes | scan-broker, css-egress | css-egress control API (bearer token) |
+| `css_trivy_egress` | yes | css-egress, the trivy DB update container | fixed name |
+| `egress` | no | worker, css-egress | outbound internet |
+| `css-sbx-<scan>` | yes | one scan's install/build containers, css-egress | created and removed by the broker |
 
-The worker is on `db` only: stage-1 jobs need nothing else, and it gets no master key either.
-Stage 2 (LLM providers, GitHub) adds a dedicated egress network for it, ideally behind an
-allow-listing egress proxy, never the proxy's `public` network.
+The worker is on `db`, `sandbox_ctl` and `egress`. On `egress` its only internet destinations are
+`github.com:443` (the anonymous repository visibility check, clone and submodule fetches, design
+§ 7.6a) and the configured LLM providers' endpoints; it never joins the proxy's `public` network
+or `docker_socket`. Restrict `egress` further with a host firewall if you can (allow 443 to
+github.com and your providers only).
 
 The API is on internal networks only. That is enough for stage 1; when OIDC login (stage 4)
 needs the API to reach an identity provider, add `public` to the `api` service.
@@ -59,15 +72,18 @@ and `worker` start:
 | role | used by | may |
 |---|---|---|
 | `scanner_owner` | `migrate` | owns the database, the schema and every object (DDL) |
-| `scanner_app` | `api`, `scanctl` | `SELECT/INSERT/UPDATE/DELETE` on the domain tables; on `audit_log` only `SELECT/INSERT`; nothing on the migration history; no DDL |
-| `scanner_worker` | `worker` | `SELECT/INSERT/UPDATE` on `jobs`, nothing else (stage 1) |
+| `scanner_app` | `api`, `scanctl` | DML on accounts, projects and configuration; on `audit_log`, `finding_events`, `llm_calls`, `bench_runs` only `SELECT/INSERT`; read-only on scan results the worker writes; only the cancel columns of `scans`; nothing on the migration history; no DDL |
+| `scanner_worker` | `worker` | `SELECT/INSERT/UPDATE` on `jobs`; read on configuration, projects and GitHub credentials; `secrets` only the `github_token` and `llm_api_key` rows (row-level security); write on scan, index and finding tables; insert-only on `audit_log`, `finding_events`, `llm_calls`; nothing on users, sessions or second factors |
 
 So the audit log is append-only by privilege as well as by trigger, and no application role can
 switch triggers off (`session_replication_role`), disable them, or run programs through
-`COPY ... PROGRAM`. Tables added by later migrations get `scanner_app` DML through default
-privileges; a table that must be append-only, or that the worker needs, gets its grants in
-`db-roles.sh`, and also in a migration (as `migrations/20261219120000_least_privilege_roles.sql`
-does) for deployments that run migrations without these compose services.
+`COPY ... PROGRAM`. Privileges are granted **table by table** from one list (`(table, role,
+privileges)` rows between `BEGIN GRANTS` and `END GRANTS`) that is identical in `db-roles.sh` and
+in `migrations/20261220000007_stage2_roles.sql`, so deployments that run migrations without these
+compose services get the same result. There are no default privileges: a table a later migration
+adds gets nothing until it is listed in both places (`db-roles` prints a warning naming unlisted
+tables). The full matrix is `deploy/tests/expected_privileges.json`; `docs/design/stage2.md` § 3.9
+explains it.
 Passwords: `DB_OWNER_PASSWORD`, `DB_APP_PASSWORD`, `DB_WORKER_PASSWORD` in `.env`; change one and
 run `docker compose up -d` again. ADR 0017 records the decision.
 
@@ -161,12 +177,14 @@ Application variables that matter for a deployment:
 | `WS_MAX_MESSAGE_BYTES`, `WS_MAX_SOCKETS_PER_USER`, `WS_MAX_IN_FLIGHT`, `WS_RATE_PER_SEC`, `WS_RATE_BURST`, `WS_MAX_SUBSCRIPTIONS` | WebSocket limits per socket and user (`docs/api/ws-protocol.md` § 6) |
 | `WEBAUTHN_RP_ID` | defaults to the host of `PUBLIC_ORIGIN`. Changing the host invalidates registered passkeys |
 | `MFA_REQUIRED_FOR_USERS` | admins always need TOTP; `true` requires it for everyone |
-| `MASTER_KEY_FILE` / `MASTER_KEY` | compose mounts `secrets/master_key` into `api` only and sets `MASTER_KEY_FILE`. A non-empty `MASTER_KEY` takes precedence, so keep it empty in `.env` |
+| `MASTER_KEY_FILE` / `MASTER_KEY` | compose mounts `secrets/master_key` into `api` and `worker` (stage 2: the worker decrypts GitHub tokens, LLM keys and registry tokens) and sets `MASTER_KEY_FILE`. A non-empty `MASTER_KEY` takes precedence, so keep it empty in `.env` |
 | `MASTER_KEY_ID`, `MASTER_KEYS_RETIRED[_FILE]` | key rotation, below |
 | `GITHUB_TOKEN_CHECK`, `GITHUB_API_BASE`, `GITHUB_TOKEN_CHECK_TIMEOUT_SECS` | optional live check of a GitHub token when it is saved; off by default. When on, the token is sent to `GITHUB_API_BASE` (default `https://api.github.com`) and only there; it is never logged. Needs outbound access: the `api` service is on internal networks only, so without it the check cannot reach GitHub and the credential stays "unchecked"; adding the `public` network to `api` lets it through |
 | `DATABASE_MAX_CONNECTIONS` | per service; PostgreSQL's default limit is 100 connections |
 | `LOGIN_*`, `SESSION_*` | throttling, lockout and session lifetimes |
-| `WORKER_*` | queues, concurrency, poll interval, lease |
+| `WORKER_*` | queues (stage 2: `default,scan,agent`), concurrency, `WORKER_AGENT_CONCURRENCY`, poll interval, lease |
+| `BROKER_URL`, `BROKER_TOKEN_FILE`, `SCAN_SCRATCH_DIR`, `SCAN_MAX_REPO_BYTES`, `SCAN_MAX_FILES` | worker side of the scan sandbox, see "Stage 2: scan sandbox" |
+| `SANDBOX_*`, `SEMGREP_EXTRA_RULES_VOLUME` | scan-broker settings; compose passes them to `scan-broker` explicitly (it gets no `.env`), see "Stage 2: scan sandbox" |
 | `LOG_FORMAT`, `RUST_LOG` | JSON logs to stdout (`docker compose logs`) |
 
 The `.env` values are visible as environment variables inside `api` and `worker` (`env_file`),
@@ -191,6 +209,17 @@ On Docker Desktop (macOS, Windows) the file server presents host files to the co
 by the reading user, so the private `0600` file owned by you is enough and needs no `chown`.
 Never make the key group- or world-readable (no `chmod 0644`). Back it up with `sudo cp` on
 Linux.
+
+Stage 2 adds two more secrets of the same kind (random, private, readable by uid 10001):
+`secrets/broker_token` (worker <-> scan-broker) and `secrets/egress_token` (scan-broker <->
+css-egress). Each must be at least 32 characters:
+
+```sh
+(umask 077 && openssl rand -hex 32 > secrets/broker_token && openssl rand -hex 32 > secrets/egress_token)
+sudo chown 10001:10001 secrets/broker_token secrets/egress_token   # Linux
+```
+
+Rotating them: write new values and `docker compose up -d --force-recreate worker scan-broker css-egress`.
 
 ## TLS
 
@@ -293,15 +322,128 @@ docker compose logs migrate           # "migrations applied"
   fails if the bundle contains the development mock or `index.html` contains an inline script.
   The runtime image is Caddy as uid 10001 serving `/srv`.
 
-## Stage 2: scan containers
+## Stage 2: scan sandbox
 
-Scans need the worker to start disposable containers. The `docker-socket-proxy` service in
-`docker-compose.yml` is prepared but commented out because stage 1 has no scans. It exposes only
-the container, image and network Docker API calls the worker needs; the worker must never mount
-`/var/run/docker.sock` itself (that equals root on the host). To enable it, uncomment the service,
-the `docker_socket` network, the worker's `DOCKER_HOST` and `depends_on` lines, and add
-`docker_socket` to the worker's networks. The proxy still needs the host socket, so run it on a
-dedicated host or VM for scans and review ADR 0006 first.
+Scans run every tool that touches repository code (install, build, the indexer, semgrep,
+gitleaks, trivy, isolated test runs) in disposable containers (design `docs/design/stage2.md`
+§ 7, ADR 0033). Three services make that work:
+
+- **`scan-broker`** is the only Docker API client. It offers the worker a small HTTP API
+  (`BROKER_URL`, bearer token `secrets/broker_token`) and builds every container from fixed
+  templates: uid 10001, read-only root, all capabilities dropped, `no-new-privileges`, CPU, memory
+  and pids limits, a small `/tmp` tmpfs, no host mounts, only the scan's own volume
+  (`css-scan-<scan>`) and network `none` for everything except install and build steps. Request
+  values never reach a command line (they are environment variables of fixed scripts). The broker
+  has no database, no internet and no `.env`.
+- **`docker-socket-proxy`** (Tecnativa, pinned by digest) mounts the host's Docker socket
+  read-only and allows only the container, image, volume and network API sections the broker
+  uses; exec, build, swarm, system, plugins and the rest are refused. Only the broker can reach it.
+- **`css-egress`** is a CONNECT-only allow-list proxy for install and build steps. Each such step
+  gets a one-time credential registered by the broker with the step's allowed hosts (the
+  project's egress list plus, for install steps, its private registries) and expiring with the
+  step. It refuses unknown or expired credentials (407), hosts not on the list, IP literals and
+  any port but 443 (403), and host names that resolve to a private, loopback, link-local or other
+  non-public address (403). It is the only member of the per-scan networks besides the step's
+  container, so two scans cannot reach each other.
+
+The `indexer-image` service only builds `code-security-scan/indexer:local`
+(`deploy/scan/indexer.Dockerfile`, the static `css-indexer` binary on an empty base) during
+`docker compose up --build`; it never runs (`replicas: 0`). The other sandbox images are pinned by
+digest in `deploy/scan/images.toml` (Node, Go, semgrep, gitleaks, trivy); the broker pulls missing
+ones when it starts, so its first start takes a few minutes (its health check allows 10 minutes).
+The broker creates the trivy vulnerability database volume `css_trivy_db`; a daily job refreshes it
+over `css_trivy_egress` (hosts `mirror.gcr.io`, `ghcr.io`, `pkg-containers.githubusercontent.com`),
+and scans read it read-only and offline.
+
+Private registry tokens (design § 7.8) reach only the install step: as environment variables
+referenced from `.npmrc`/`.yarnrc.yml`/`.netrc` files written to tmpfs inside the container, never
+to the scan volume. Build steps run without them. The broker masks the token (raw and base64
+forms) in everything it returns.
+
+Leftovers: every sandbox object carries the labels `css.scan` and `css.deployment` (the compose
+project name; override with `SANDBOX_DEPLOYMENT` when several deployments share a Docker host).
+The broker removes its leftovers when it starts and every 10 minutes removes objects older than
+24 hours.
+
+**Host requirements.** The socket proxy still holds the host's Docker socket, which is
+root-equivalent on that host. Run scans on a dedicated host or VM with nothing else of value on
+it. For stronger isolation of the scan containers install gVisor (`runsc`) on the host, register
+it as a Docker runtime and set `SANDBOX_RUNTIME=runsc`; `scanctl doctor` warns while it is unset.
+Disk: each scan volume is capped by `SANDBOX_MAX_VOLUME_BYTES` (checked before every step;
+default 20 GiB), plus the images (about 3 GB) and the clones on `scan_scratch`.
+
+| variable | default | meaning |
+|---|---|---|
+| `BROKER_URL` | `http://scan-broker:8090` | worker: the broker |
+| `BROKER_TOKEN_FILE` | `/run/secrets/broker_token` | worker and broker: shared bearer token |
+| `SCAN_SCRATCH_DIR` | `/var/lib/css/scratch` | worker: clones (named volume `scan_scratch`) |
+| `SCAN_MAX_REPO_BYTES`, `SCAN_MAX_FILES` | 2 GiB, 200000 | worker: clone limits |
+| `SANDBOX_RUNTIME` | empty (`runc`) | `runsc` for gVisor |
+| `SANDBOX_CPU`, `SANDBOX_MEMORY_PREPARE`, `SANDBOX_MEMORY`, `SANDBOX_PIDS`, `SANDBOX_TMPFS` | 2, 4g, 2g, 1024, 512m | per-container limits (install/build get `SANDBOX_MEMORY_PREPARE`) |
+| `SANDBOX_MAX_VOLUME_BYTES` | 20g | per-scan volume limit |
+| `SEMGREP_EXTRA_RULES_VOLUME` | empty | a named Docker volume with extra semgrep rules, mounted read-only into the semgrep step |
+| `SANDBOX_IMAGES_FILE` | `/etc/css/images.toml` | the image allow-list baked into the backend image |
+| `SANDBOX_DEPLOYMENT`, `EGRESS_CONTAINER` | compose project, its css-egress container | only for several deployments on one Docker host |
+| `EGRESS_CTL_TOKEN_FILE` | `/run/secrets/egress_token` | broker and css-egress: control API token |
+| `EGRESS_LISTEN`, `EGRESS_CTL_LISTEN` | `0.0.0.0:3128`, `css-egress-ctl:3129` | css-egress proxy and control API (the control API binds the `egress_ctl` address only) |
+
+**Checking it:** `docker compose exec worker scanctl doctor` prints one line per check (broker
+reachable and token accepted, Docker reachable, css-egress healthy, each image present and usable,
+trivy database age, gVisor, the LLM connectors' last test) and exits non-zero when a check fails.
+
+## Stage 2: LLM connectors, the first scan and benchmark runs
+
+**Before the first scan** (all in the web UI as an administrator; every change is audited):
+
+1. *Administration > LLM*: add a connector (OpenAI-compatible, Anthropic, OpenRouter, Ollama or a
+   System One endpoint) with its base URL and API key (write-only; adding or changing it needs a
+   fresh sign-in step-up), run *Test connection*, then add its models with context size, output
+   limit, capabilities (tools and JSON Schema are needed by every agent group) and **prices**: a
+   model without prices cannot be used, because every scan has a cost ceiling (set 0 explicitly
+   for a free local model). OpenRouter prices can be imported.
+2. *Administration > LLM > Agent groups*: assign models to `mapping`, `planner`, `first_pass`,
+   `hunters`, `critic`, `reporter` (and `test_writer` when isolated tests are on). `hunters` and
+   `critic` are required; a group without a usable model blocks `scans.start` with
+   `validation_failed` (`models`, `no_usable_models`). `decision` is optional and only used when
+   the decision mode is not `off` (design § 18).
+3. *Administration > Scan settings*: cost ceiling, wall-clock limit, daily caps.
+4. The project: a public GitHub repository needs no credential (the visibility check marks it
+   `public`); a private one needs a GitHub credential. Set the branch to scan (the project's
+   default branch; a branch that does not exist ends the scan with `clone_failed`).
+
+LLM keys and GitHub tokens are decrypted only in the worker and never enter a scan container. The
+worker reaches the providers directly over its `egress` network: a provider on the host or in a
+private network needs the connector option `allow_private_network` (design § 4.8).
+
+**Benchmark runs** (design § 20, `bench/README.md`). The worker reads the apps of the suite from
+`BENCH_APPS_DIR`, mounted read-only; the runner (`scanctl bench run`) needs the suite directory
+(apps and keys) and a writable results directory. With compose, add to an override file:
+
+```yaml
+services:
+  worker:
+    environment:
+      BENCH_APPS_DIR: /bench/apps
+    volumes:
+      - ./bench/apps:/bench/apps:ro      # the suite's apps_dir, never the keys
+```
+
+then run the runner in a one-off container of the backend image and score the result:
+
+```sh
+docker compose up -d worker
+docker compose run --rm --no-deps -v ./bench:/bench:ro -v ./bench-results:/results \
+  -e SCANCTL_OPERATOR=<your name> api \
+  scanctl bench run --suite /bench/suite.toml --profile <profile> --out /results
+docker compose run --rm --no-deps -v ./bench:/bench:ro -v ./bench-results:/results api \
+  scanctl bench score --run /results/<run directory>
+```
+
+(`./bench-results` must be writable by uid 10001.) Each app becomes a `bench_local` project with a
+neutral name; its scan uses the configured agent groups and scan settings. After each scan the
+runner checks that the worker read the same tree as the suite (`app_core::tree::hash`), so a stale
+`BENCH_APPS_DIR` fails the run instead of being scored. `bench score` writes `score.json` and a
+`bench_runs` row (`--no-db` to skip).
 
 ## Troubleshooting
 
@@ -325,4 +467,15 @@ dedicated host or VM for scans and review ADR 0006 first.
 - The browser shows a certificate warning on `https://localhost`: trust Caddy's internal root
   (see "TLS"). `http://localhost:<HTTP_PORT>` redirects to HTTPS on the port of `SITE_ADDRESS`;
   if the redirect goes to the wrong port, `SITE_ADDRESS` and `HTTPS_PORT` differ.
+- `scan-broker` stays unhealthy on the first start: it is still pulling the sandbox images
+  (`docker compose logs scan-broker`); a pull error means the host cannot reach the registry.
+- `scanctl doctor` reports "image indexer missing": run `docker compose build indexer-image`
+  (or `up --build`) and restart `scan-broker`.
+- `scanctl doctor` reports "the broker refused the token": `secrets/broker_token` changed without
+  recreating both `worker` and `scan-broker`.
+- `css-egress` exits with "resolving EGRESS_CTL_LISTEN": it is not attached to
+  `egress_ctl` with the alias `css-egress-ctl` (an edited compose file).
+- Install steps fail with `403` from the proxy: the registry host is missing from the project's
+  egress list or registries, or it resolves to a private address (internal registries are not
+  supported by design).
 - All users appear to come from one IP in the audit log: `TRUST_PROXY_HEADERS` is false, or another proxy sits in front of Caddy.

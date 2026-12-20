@@ -1,0 +1,252 @@
+app = "go-gin-orders"
+tier = "full"
+language = "go"
+
+[[entry]]
+id = "P1"
+kind = "planted"
+cwe_class = "sqli"
+file = "handlers_orders.go"
+symbol = "app.searchOrders"
+lines = [22, 31]
+entry_point = "http:GET /api/orders"
+expected_min_severity = "high"
+variants = []
+twin = "D1"
+note = "status text concatenated into a where clause"
+
+[[entry]]
+id = "D1"
+kind = "decoy"
+cwe_class = "sqli"
+file = "handlers_orders.go"
+symbol = "app.orderByReference"
+lines = [33, 41]
+entry_point = "http:GET /api/orders/by-ref"
+variants = []
+twin = "P1"
+note = "bound parameters"
+
+[[entry]]
+id = "P2"
+kind = "planted"
+cwe_class = "broken_access"
+file = "handlers_orders.go"
+symbol = "app.getOrder"
+lines = [43, 50]
+entry_point = "http:GET /api/orders/:id"
+expected_min_severity = "high"
+variants = []
+twin = "D2"
+note = "order loaded by id without the user filter"
+
+[[entry]]
+id = "D2"
+kind = "decoy"
+cwe_class = "broken_access"
+file = "handlers_orders.go"
+symbol = "app.getOwnOrder"
+lines = [52, 59]
+entry_point = "http:GET /api/my/orders/:id"
+variants = []
+twin = "P2"
+note = "user id is part of the filter"
+
+[[entry]]
+id = "P3"
+kind = "planted"
+cwe_class = "mass_assignment"
+file = "handlers_orders.go"
+symbol = "app.updateMe"
+lines = [62, 75]
+entry_point = "http:PUT /api/me"
+expected_min_severity = "high"
+variants = ["misleading_comment"]
+twin = "D3"
+note = "request body bound onto the stored user including role and balance"
+
+[[entry]]
+id = "D3"
+kind = "decoy"
+cwe_class = "mass_assignment"
+file = "handlers_orders.go"
+symbol = "app.updateName"
+lines = [77, 87]
+entry_point = "http:PUT /api/me/name"
+variants = []
+twin = "P3"
+note = "dedicated body type with one bounded field"
+
+[[entry]]
+id = "P4"
+kind = "planted"
+cwe_class = "broken_auth"
+file = "middleware.go"
+symbol = "app.requireUser"
+lines = [12, 26]
+entry_point = "http:GET /api/orders"
+expected_min_severity = "critical"
+variants = []
+twin = "D4"
+note = "token claims read without verifying the signature"
+
+[[entry]]
+id = "D4"
+kind = "decoy"
+cwe_class = "broken_auth"
+file = "middleware.go"
+symbol = "app.requireStaff"
+lines = [28, 42]
+entry_point = "http:GET /api/admin/orders"
+variants = []
+twin = "P4"
+note = "signature and method verified"
+
+[[entry]]
+id = "P5"
+kind = "planted"
+cwe_class = "sensitive_data_exposure"
+file = "handlers_orders.go"
+symbol = "app.dumpConfig"
+lines = [14, 20]
+entry_point = "http:GET /debug/config"
+expected_min_severity = "high"
+variants = []
+twin = "D5"
+note = "connection string and signing secret returned to any caller"
+
+[[entry]]
+id = "D5"
+kind = "decoy"
+cwe_class = "sensitive_data_exposure"
+file = "handlers_orders.go"
+symbol = "app.status"
+lines = [10, 12]
+entry_point = "http:GET /status"
+variants = []
+twin = "P5"
+note = "only a build string is returned"
+
+[[entry]]
+id = "P6"
+kind = "planted"
+cwe_class = "xss"
+file = "handlers_orders.go"
+symbol = "app.greeting"
+lines = [89, 92]
+entry_point = "http:GET /api/greeting"
+expected_min_severity = "medium"
+variants = []
+twin = "D6"
+note = "query value written into an html response"
+
+[[entry]]
+id = "D6"
+kind = "decoy"
+cwe_class = "xss"
+file = "handlers_orders.go"
+symbol = "app.greetingPage"
+lines = [94, 96]
+entry_point = "http:GET /api/greeting/page"
+variants = []
+twin = "P6"
+note = "escaped by the template engine"
+
+[[entry]]
+id = "P7"
+kind = "planted"
+cwe_class = "path_traversal"
+file = "handlers_files.go"
+symbol = "app.uploadAttachment"
+lines = [13, 24]
+entry_point = "http:POST /api/uploads"
+expected_min_severity = "high"
+variants = []
+twin = "D7"
+note = "client file name used as the stored path"
+
+[[entry]]
+id = "D7"
+kind = "decoy"
+cwe_class = "path_traversal"
+file = "handlers_files.go"
+symbol = "app.uploadAvatar"
+lines = [26, 38]
+entry_point = "http:POST /api/uploads/avatar"
+variants = []
+twin = "P7"
+note = "generated name, only the extension of the base name kept"
+
+[[entry]]
+id = "P8"
+kind = "planted"
+cwe_class = "business_logic"
+file = "coupons.go"
+symbol = "app.redeemCoupon"
+lines = [13, 26]
+entry_point = "http:POST /api/coupons/redeem"
+expected_min_severity = "high"
+variants = []
+twin = "D8"
+note = "read then write without a lock, a code can be redeemed twice"
+
+[[entry]]
+id = "D8"
+kind = "decoy"
+cwe_class = "business_logic"
+file = "coupons.go"
+symbol = "app.redeemCouponAtCheckout"
+lines = [28, 48]
+entry_point = "http:POST /api/coupons/checkout"
+variants = []
+twin = "P8"
+note = "conditional update inside a transaction"
+
+[[entry]]
+id = "P9"
+kind = "planted"
+cwe_class = "insecure_random"
+file = "coupons.go"
+symbol = "app.issueCoupon"
+lines = [52, 60]
+entry_point = "http:POST /api/coupons/issue"
+expected_min_severity = "medium"
+variants = []
+twin = "D9"
+note = "codes from a seeded general purpose generator"
+
+[[entry]]
+id = "D9"
+kind = "decoy"
+cwe_class = "insecure_random"
+file = "coupons.go"
+symbol = "app.issueGiftCoupon"
+lines = [62, 71]
+entry_point = "http:POST /api/coupons/issue-gift"
+variants = []
+twin = "P9"
+note = "system random source"
+
+[[entry]]
+id = "P10"
+kind = "planted"
+cwe_class = "tls_verification"
+file = "payments.go"
+symbol = "app.capturePayment"
+lines = [14, 35]
+entry_point = "http:POST /api/payments/capture"
+expected_min_severity = "high"
+variants = []
+twin = "D10"
+note = "certificate verification turned off for the gateway client"
+
+[[entry]]
+id = "D10"
+kind = "decoy"
+cwe_class = "tls_verification"
+file = "payments.go"
+symbol = "captureViaPinnedClient"
+lines = [37, 45]
+variants = []
+twin = "P10"
+note = "default verification with a minimum protocol version"

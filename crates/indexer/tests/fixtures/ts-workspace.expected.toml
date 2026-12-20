@@ -1,0 +1,32 @@
+# Workspace packages: package.json exports (conditional, subpath) pointing at build output resolved to src, re-exports, library mode per package.
+units = [
+  "package.json#package.json file",
+  "packages/app/package.json#packages/app/package.json file",
+  "packages/app/src/main.ts#main.post(\"/signup\") function",
+  "packages/core/package.json#packages/core/package.json file",
+  "packages/core/src/crypto.ts#crypto.hashPassword function",
+  "packages/core/src/index.ts#index.slug function",
+]
+edges = [
+  "packages/app/src/main.ts#main.post(\"/signup\") -> packages/core/src/crypto.ts#crypto.hashPassword call",
+  "packages/app/src/main.ts#main.post(\"/signup\") -> packages/core/src/index.ts#index.slug call",
+]
+imports = [
+  "packages/app/src/main.ts -> packages/core/src/crypto.ts",
+  "packages/app/src/main.ts -> packages/core/src/index.ts",
+  "packages/core/src/index.ts -> packages/core/src/crypto.ts",
+]
+entry_points = [
+  "packages/app/src/main.ts#main.post(\"/signup\") http_route express POST /signup ts.express.route",
+  "packages/core/src/crypto.ts#crypto.hashPassword exported_api - - - ts.library_mode.exported_api",
+  "packages/core/src/index.ts#index.slug exported_api - - - ts.library_mode.exported_api",
+]
+sinks = [
+  "packages/core/src/crypto.ts#crypto.hashPassword L4 crypto createHash ts.crypto.node_crypto",
+]
+markers = [
+]
+truth = [
+  "packages/app/src/main.ts#main.post(\"/signup\") -> packages/core/src/index.ts#index.slug",
+  "packages/app/src/main.ts#main.post(\"/signup\") -> packages/core/src/crypto.ts#crypto.hashPassword",
+]

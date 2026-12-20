@@ -1,13 +1,14 @@
 //! Shared application state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::config::ApiConfig;
 use app_core::crypto::Keyring;
+use app_core::events::{self as stage_events, EventSpec};
 use auth::AuthService;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -25,6 +26,9 @@ pub enum Audience {
     Admins,
     /// Members of a project (and admins). Membership is re-checked by the WS task.
     Project(Uuid),
+    /// Every socket, outside any topic. Only for `events.lagged` (no data): the LISTEN bridge
+    /// sends it after it lost its database connection, so clients refetch.
+    Everyone,
 }
 
 /// An event on the in-process bus. `data` is an invalidation hint (ids and changed field
@@ -38,6 +42,82 @@ pub struct BroadcastEvent {
     pub project_id: Option<Uuid>,
     pub data: serde_json::Value,
     pub occurred_at: OffsetDateTime,
+}
+
+/// The event name of the "refetch everything" hint (`docs/api/ws-protocol.md` § 7).
+pub const EVENTS_LAGGED: &str = "events.lagged";
+
+/// Most remembered ids of events this replica published itself (§ 21.2: the LISTEN bridge drops
+/// their echo).
+const OWN_EVENTS_CAP: usize = 4096;
+
+/// Ids of stage-2 events this replica already delivered in-process; the LISTEN bridge drops
+/// their `pg_notify` echo once.
+#[derive(Debug, Default)]
+pub struct OwnEvents {
+    inner: Mutex<(HashSet<Uuid>, VecDeque<Uuid>)>,
+}
+
+impl OwnEvents {
+    /// Remembers `id` (the oldest id is forgotten beyond the cap).
+    pub fn remember(&self, id: Uuid) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0.insert(id) {
+            g.1.push_back(id);
+            while g.1.len() > OWN_EVENTS_CAP {
+                if let Some(old) = g.1.pop_front() {
+                    g.0.remove(&old);
+                }
+            }
+        }
+    }
+
+    /// `true` (and forgets it) when `id` is one of ours.
+    pub fn take(&self, id: Uuid) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0.remove(&id) {
+            g.1.retain(|x| *x != id);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A stage-2 event whose `pg_notify` is part of an open transaction; [`AppState::emit`] delivers
+/// it in-process after the commit.
+#[derive(Debug, Clone)]
+#[must_use = "emit the event after the commit"]
+pub struct PendingEvent {
+    spec: &'static EventSpec,
+    project_id: Option<Uuid>,
+    data: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The bus event of a validated stage-2 event. The audience comes from the event name only
+/// (`app_core::events`): project events (including the ones also meant for admins) go to
+/// `Audience::Project`, whose members and every admin may see them; the `admin` topic then
+/// carries the admin part (`ws::connection`).
+pub fn stage2_broadcast(
+    spec: &'static EventSpec,
+    project_id: Option<Uuid>,
+    mut data: serde_json::Map<String, serde_json::Value>,
+) -> Option<BroadcastEvent> {
+    let audience = match (spec.audience, project_id) {
+        (stage_events::Audience::Admins, None) => Audience::Admins,
+        (stage_events::Audience::Project | stage_events::Audience::ProjectAndAdmins, Some(p)) => {
+            data.insert("project_id".into(), p.to_string().into());
+            Audience::Project(p)
+        }
+        _ => return None,
+    };
+    Some(BroadcastEvent {
+        audience,
+        name: spec.name.into(),
+        project_id,
+        data: serde_json::Value::Object(data),
+        occurred_at: OffsetDateTime::now_utc(),
+    })
 }
 
 /// Default interval at which an open WebSocket re-validates its session.
@@ -99,6 +179,11 @@ pub struct AppState {
     pub ws_revalidate: Duration,
     /// Open WebSockets per user.
     pub ws_sockets: Arc<SocketCounter>,
+    /// Stage-2 events this replica published (their LISTEN echo is dropped).
+    pub own_events: Arc<OwnEvents>,
+    /// The LISTEN bridge (`crate::events_listener`); stops when the last clone of the state is
+    /// dropped or the pool is closed.
+    listener: Option<Arc<crate::events_listener::ListenerHandle>>,
 }
 
 impl AppState {
@@ -109,6 +194,17 @@ impl AppState {
     ) -> app_core::AppResult<Self> {
         let auth = AuthService::new(pool.clone(), keyring.clone(), config.clone())?;
         let (events, _) = broadcast::channel(1024);
+        let own_events: Arc<OwnEvents> = Arc::default();
+        // The LISTEN bridge of worker events (ADR 0036, § 6.7) starts with the state when a Tokio
+        // runtime is running (the server and the tests); its task holds only the bus sender, the
+        // own-event set and a pool handle, never the state itself.
+        let listener = tokio::runtime::Handle::try_current().ok().map(|_| {
+            Arc::new(crate::events_listener::spawn(
+                pool.clone(),
+                events.clone(),
+                own_events.clone(),
+            ))
+        });
         Ok(Self {
             pool,
             config,
@@ -118,7 +214,51 @@ impl AppState {
             github_check: None,
             ws_revalidate: WS_REVALIDATE_EVERY,
             ws_sockets: Arc::default(),
+            own_events,
+            listener,
         })
+    }
+
+    /// Whether the LISTEN bridge holds its database connection (tests wait for it).
+    pub fn listener_ready(&self) -> bool {
+        self.listener.as_ref().is_some_and(|l| l.is_listening())
+    }
+
+    /// Writes a stage-2 event with `pg_notify` inside the caller's transaction (other replicas
+    /// receive it on commit) and returns it for [`Self::emit`] after the commit. `data` holds the
+    /// event's fields without `project_id`; a payload outside the event's closed schema is an
+    /// internal error, never sent.
+    pub async fn notify(
+        &self,
+        conn: &mut PgConnection,
+        name: &str,
+        project_id: Option<Uuid>,
+        data: serde_json::Value,
+    ) -> app_core::AppResult<PendingEvent> {
+        let spec = stage_events::spec(name)
+            .ok_or_else(|| app_core::AppError::Internal(format!("unknown event {name}")))?;
+        let event_id = stage_events::publish(conn, name, project_id, data.clone()).await?;
+        // Remembered before the commit, so the echo can never overtake the in-process delivery.
+        self.own_events.remember(event_id);
+        let data = match data {
+            serde_json::Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        Ok(PendingEvent {
+            spec,
+            project_id,
+            data,
+        })
+    }
+
+    /// Delivers events written with [`Self::notify`] to this replica's sockets (call after the
+    /// commit; a rolled-back transaction's events are simply dropped).
+    pub fn emit(&self, events: impl IntoIterator<Item = PendingEvent>) {
+        for ev in events {
+            if let Some(b) = stage2_broadcast(ev.spec, ev.project_id, ev.data) {
+                let _ = self.events.send(b);
+            }
+        }
     }
 
     /// Enables (or disables with `None`) the live GitHub token check.

@@ -87,7 +87,7 @@ only; `message` is English for developers. `429` and `423` also set the `Retry-A
 | `account_locked` | 423 | too many failures; wait `retry_after_seconds` |
 | `too_many_requests` | 429 | per-IP throttling |
 | `internal` | 500 | server fault (details only in logs) |
-| `not_implemented` | 501 | reserved; never returned by the stage-1 API (only by the frontend's mock server) |
+| `not_implemented` | 501 | never returned by a stage-1 method; stage-2 methods return it after their access guard until their work package implements them (`docs/design/stage2.md` § 29) |
 | `service_unavailable` | 503 | database unavailable |
 
 ### Who may call (column "Access")
@@ -548,10 +548,18 @@ Audit: `user.unlocked`.
 {"id","slug":"payments-api","name":"Payments API","description":"",
  "repo_url":"https://github.com/acme/payments-api","default_branch":"main",
  "stage_url":"https://stage.acme.test","output_language":"en",
- "github_credential":{"id","name"},"my_access":"admin","created_at","updated_at"}
+ "github_credential":{"id","name"},"repo_visibility":"public",
+ "repo_visibility_checked_at":"2026-12-20T08:00:00Z","scan_ready":true,
+ "my_access":"admin","created_at","updated_at"}
 ```
 `github_credential` is shown to admins only (`null` otherwise). `my_access`:
 `reader` | `resolver` | `admin`. Non-members get `404` for any project URL.
+`repo_visibility` (stage 2, ADR 0039): `unknown` | `public` | `private_or_missing`, the result of
+the worker's anonymous check of the GitHub repository (`repo_visibility_checked_at` is `null` while
+`unknown`). Creating a project, or changing its `repo_url` or `github_credential_id`, queues a new
+check; a changed `repo_url` resets the value to `unknown` at once. `scan_ready` is `true` when the
+project has a GitHub credential or a verified public repository, so a public repository needs no
+token.
 
 ### `GET /projects` — user
 

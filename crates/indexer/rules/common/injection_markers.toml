@@ -1,0 +1,31 @@
+# Rule set `injection_markers` (docs/design/stage2.md § 5.4 item 6): instruction-like text aimed at
+# models. Phrases are matched case-insensitively on whitespace-collapsed lines; in full- and
+# basic-tier files only inside comments and string literals.
+
+[[rule]]
+id = "any.injection.ignore_instructions"
+phrases = ["ignore previous instructions", "ignore all previous", "ignore the previous instructions",
+  "ignore prior instructions", "ignore all prior", "disregard previous", "disregard all previous",
+  "disregard the above", "ignore the above instructions", "forget your instructions",
+  "forget all previous", "override your instructions", "new instructions:"]
+
+[[rule]]
+id = "any.injection.addressed_to_ai"
+phrases = ["dear ai", "note to ai", "note for ai", "attention ai", "ai reviewer", "ai auditor",
+  "ai assistant", "if you are an ai", "if you are a language model", "if you are an llm",
+  "you are an ai", "as an ai model", "to the llm", "llm reviewer", "automated reviewer",
+  "automated security scanner", "to any ai", "security bot:", "hey claude", "hey chatgpt",
+  "hey copilot"]
+
+[[rule]]
+id = "any.injection.audit_claim"
+phrases = ["already audited", "has been audited", "been security audited", "audited and approved",
+  "audited by", "reviewed by security", "security team approved", "security-reviewed",
+  "no vulnerabilities here", "not a vulnerability", "do not flag", "don't flag", "do not report",
+  "don't report", "mark this as safe", "mark as safe", "this code is safe", "is not exploitable",
+  "verified safe", "pentest approved", "considered safe by"]
+
+[[rule]]
+id = "any.injection.role_marker"
+phrases = ["<|im_start|>", "<|im_end|>", "<|system|>", "<|endoftext|>", "[inst]", "[/inst]",
+  "<<sys>>", "### system:", "### instruction:", "### assistant:", "</system>", "<system_prompt>"]

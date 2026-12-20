@@ -1,0 +1,166 @@
+//! Per-scan state of one worker replica: the scan's LLM client, its cancellation token (set by a
+//! watcher that polls `scans.cancel_requested_at`, § 6.4), the masking set (§ 5.4 item 12) and
+//! the replica's copy of the source (§ 6.3). Built on first use for a scan, dropped by
+//! [`Registry::forget`] when the scan ends here.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+
+use app_core::repo::scans::{self, ScanRow};
+use llm::LlmClient;
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::ScanEnv;
+use super::mask::Masker;
+
+/// The per-scan state.
+pub struct ScanRuntime {
+    pub scan_id: Uuid,
+    pub cancel: CancellationToken,
+    llm: OnceCell<(Arc<LlmClient>, agents::AgentSettings)>,
+    masker: tokio::sync::Mutex<Option<Arc<Masker>>>,
+    /// Held while the source copy is materialised; holds its root afterwards.
+    pub(crate) source: tokio::sync::Mutex<Option<PathBuf>>,
+    watching: std::sync::atomic::AtomicBool,
+}
+
+impl ScanRuntime {
+    /// The scan's LLM client (groups resolved from `config_snapshot.models`, the SQL budget and
+    /// recorder of [`super::budget`], the scan's cancellation token) and the agents' per-group
+    /// limits derived from the same groups.
+    pub async fn llm(
+        &self,
+        env: &ScanEnv,
+        scan: &ScanRow,
+    ) -> anyhow::Result<(Arc<LlmClient>, agents::AgentSettings)> {
+        self.llm
+            .get_or_try_init(|| async {
+                let snapshot = super::models::ModelSnapshot::of(&scan.config_snapshot);
+                let groups = env.models.groups(&env.pool, &snapshot).await?;
+                let settings = agents::AgentSettings::from_groups(&groups);
+                let cfg = scan.config();
+                let budget = Arc::new(super::budget::SqlBudget::new(
+                    env.pool.clone(),
+                    scan.id,
+                    None,
+                ));
+                let recorder = Arc::new(super::budget::SqlRecorder::new(
+                    env.pool.clone(),
+                    cfg.llm_debug_log_days,
+                ));
+                let mut client = LlmClient::new(groups, budget, recorder, self.cancel.clone())
+                    .with_scan(scan.id)
+                    .with_payload_log(cfg.llm_debug_log_days > 0);
+                if let Some(p) = env.timing.retry_policy.clone() {
+                    client = client.with_retry_policy(p);
+                }
+                anyhow::Ok((Arc::new(client), settings))
+            })
+            .await
+            .cloned()
+    }
+
+    /// The scan's masking set. Cached once the analysers phase has ended (gitleaks spans are
+    /// final then); before that it is rebuilt on every call.
+    pub async fn masker(&self, env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<Arc<Masker>> {
+        let mut guard = self.masker.lock().await;
+        if let Some(m) = guard.as_ref() {
+            return Ok(m.clone());
+        }
+        let (masker, final_) = Masker::load(env, scan).await?;
+        let masker = Arc::new(masker);
+        if final_ {
+            *guard = Some(masker.clone());
+        }
+        Ok(masker)
+    }
+
+    /// Adds secrets to the cached set (registry tokens of an install step).
+    pub async fn add_secrets(&self, secrets: &[String]) {
+        let mut guard = self.masker.lock().await;
+        if let Some(m) = guard.as_ref() {
+            let mut m2 = (**m).clone();
+            for s in secrets {
+                m2.add(s);
+            }
+            *guard = Some(Arc::new(m2));
+        }
+    }
+}
+
+/// All runtimes of this replica.
+#[derive(Default)]
+pub struct Registry {
+    inner: Mutex<HashMap<Uuid, Arc<ScanRuntime>>>,
+}
+
+impl Registry {
+    /// The runtime of `scan_id`, created on first use, with its cancellation watcher running.
+    pub fn get(&self, env: &Arc<ScanEnv>, scan_id: Uuid) -> Arc<ScanRuntime> {
+        let rt = self.get_plain(scan_id);
+        if !rt.watching.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            spawn_cancel_watcher(env.clone(), Arc::downgrade(&rt));
+        }
+        rt
+    }
+
+    /// The runtime of `scan_id`, created on first use (without starting a watcher).
+    pub fn get_plain(&self, scan_id: Uuid) -> Arc<ScanRuntime> {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(scan_id)
+            .or_insert_with(|| {
+                Arc::new(ScanRuntime {
+                    scan_id,
+                    cancel: CancellationToken::new(),
+                    llm: OnceCell::new(),
+                    masker: tokio::sync::Mutex::new(None),
+                    source: tokio::sync::Mutex::new(None),
+                    watching: std::sync::atomic::AtomicBool::new(false),
+                })
+            })
+            .clone()
+    }
+
+    /// Drops the runtime of a scan (after cleanup, or when the scan is no longer active).
+    pub fn forget(&self, scan_id: Uuid) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = map.remove(&scan_id) {
+            rt.cancel.cancel();
+        }
+    }
+
+    /// Scan ids with a runtime on this replica.
+    pub fn scans(&self) -> Vec<Uuid> {
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.keys().copied().collect()
+    }
+}
+
+/// Cancels the runtime's token when the scan's cancellation is requested or the scan ended;
+/// stops when the runtime is dropped.
+fn spawn_cancel_watcher(env: Arc<ScanEnv>, rt: Weak<ScanRuntime>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(env.timing.cancel_poll).await;
+            let Some(rt) = rt.upgrade() else { return };
+            if rt.cancel.is_cancelled() {
+                return;
+            }
+            match scans::get(&env.pool, rt.scan_id).await {
+                Ok(Some(s)) if s.cancel_requested_at.is_some() || s.is_finished() => {
+                    rt.cancel.cancel();
+                    return;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    rt.cancel.cancel();
+                    return;
+                }
+                Err(e) => tracing::warn!(error = %e, "cancellation check failed"),
+            }
+        }
+    });
+}

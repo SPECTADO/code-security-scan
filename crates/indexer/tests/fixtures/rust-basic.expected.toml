@@ -1,0 +1,34 @@
+# Rust (basic tier): modules (mod.rs, use paths relative to the crate root), impl methods, axum .route(get(h)) and route attributes, fn main, Command sink; calls are name_only.
+units = [
+  "Cargo.toml#Cargo.toml file",
+  "src/handlers/users.rs#handlers::users::Repo::find method",
+  "src/handlers/users.rs#handlers::users::create_user function",
+  "src/handlers/users.rs#handlers::users::get_user function",
+  "src/handlers/users.rs#handlers::users::legacy function",
+  "src/main.rs#crate::main function",
+  "src/main.rs#crate::serve function",
+]
+edges = [
+  "src/handlers/users.rs#handlers::users::get_user -> src/handlers/users.rs#handlers::users::Repo::find name_only",
+  "src/main.rs#crate::main -> src/main.rs#crate::serve name_only",
+]
+imports = [
+  "src/handlers/mod.rs -> src/handlers/users.rs",
+  "src/main.rs -> src/handlers/mod.rs",
+  "src/main.rs -> src/handlers/users.rs",
+]
+entry_points = [
+  "src/handlers/users.rs#handlers::users::create_user http_route axum POST /users rust.axum.route",
+  "src/handlers/users.rs#handlers::users::get_user http_route axum GET /users/:id rust.axum.route",
+  "src/handlers/users.rs#handlers::users::legacy http_route actix-web/rocket GET /legacy rust.attribute.route",
+  "src/main.rs#crate::main main - - - rust.main",
+]
+sinks = [
+  "src/handlers/users.rs#handlers::users::create_user L17 command_exec Command.new rust.exec.command",
+]
+markers = [
+]
+truth = [
+  "src/main.rs#crate::main -> src/main.rs#crate::serve",
+  "src/handlers/users.rs#handlers::users::get_user -> src/handlers/users.rs#handlers::users::Repo::find",
+]

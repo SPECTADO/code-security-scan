@@ -1,0 +1,139 @@
+# Sink rules for Go (docs/design/stage2.md § 8.2). Matching:
+# - `packages` + `names`: `alias.Name(...)` where `alias` is the file's import of one of the
+#   package paths;
+# - `methods`: `anything.Name(...)`; with `requires_import`, only in files importing one of those
+#   paths; `arg = "dynamic"`: the argument at `arg_index` is not a string literal (both
+#   interpreted and raw);
+# - `composite` + `packages` + `fields`: a composite literal `alias.Composite{Field: ...}`.
+
+[[sink]]
+id = "go.exec.command"
+kind = "command_exec"
+packages = ["os/exec"]
+names = ["Command", "CommandContext"]
+
+[[sink]]
+id = "go.exec.syscall"
+kind = "command_exec"
+packages = ["syscall", "os", "golang.org/x/sys/unix"]
+names = ["Exec", "ForkExec", "StartProcess"]
+
+[[sink]]
+id = "go.sql.string_building"
+kind = "sql"
+methods = ["Query", "QueryRow", "Exec", "Prepare", "Raw", "Select", "Get", "NamedExec",
+  "NamedQuery", "Queryx", "QueryRowx", "MustExec"]
+arg = "dynamic"
+requires_import = ["database/sql", "github.com/jmoiron/sqlx", "gorm.io/gorm", "github.com/jackc/pgx/v5",
+  "github.com/jackc/pgx/v4", "github.com/jackc/pgx/v5/pgxpool", "github.com/lib/pq",
+  "github.com/go-sql-driver/mysql", "github.com/mattn/go-sqlite3", "modernc.org/sqlite"]
+
+[[sink]]
+id = "go.sql.string_building_ctx"
+kind = "sql"
+methods = ["QueryContext", "QueryRowContext", "ExecContext", "PrepareContext", "SelectContext",
+  "GetContext", "NamedExecContext", "QueryxContext"]
+arg = "dynamic"
+arg_index = 1
+requires_import = ["database/sql", "github.com/jmoiron/sqlx", "github.com/jackc/pgx/v5",
+  "github.com/jackc/pgx/v4", "github.com/jackc/pgx/v5/pgxpool", "context"]
+
+[[sink]]
+id = "go.sql.gorm_where"
+kind = "sql"
+methods = ["Where", "Order", "Having", "Joins", "Group"]
+arg = "dynamic"
+requires_import = ["gorm.io/gorm", "github.com/jinzhu/gorm"]
+
+[[sink]]
+id = "go.fs.os"
+kind = "filesystem"
+packages = ["os", "io/ioutil"]
+names = ["Open", "OpenFile", "Create", "ReadFile", "WriteFile", "Remove", "RemoveAll", "Mkdir",
+  "MkdirAll", "Rename", "ReadDir", "Chmod", "Symlink", "Link", "Truncate"]
+
+[[sink]]
+id = "go.fs.serve_file"
+kind = "filesystem"
+packages = ["net/http"]
+names = ["ServeFile", "ServeContent", "FileServer", "Dir"]
+
+[[sink]]
+id = "go.fs.framework_file"
+kind = "filesystem"
+methods = ["File", "FileAttachment", "SendFile", "Attachment", "SaveUploadedFile", "Download"]
+requires_import = ["github.com/gin-gonic/gin", "github.com/labstack/echo/v4",
+  "github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3"]
+
+[[sink]]
+id = "go.template.unescaped"
+kind = "template"
+packages = ["html/template"]
+names = ["HTML", "JS", "URL", "CSS", "HTMLAttr", "JSStr", "Srcset"]
+
+[[sink]]
+id = "go.template.text_template"
+kind = "template"
+methods = ["Execute", "ExecuteTemplate"]
+requires_import = ["text/template"]
+
+[[sink]]
+id = "go.redirect"
+kind = "redirect"
+packages = ["net/http"]
+names = ["Redirect"]
+
+[[sink]]
+id = "go.redirect.framework"
+kind = "redirect"
+methods = ["Redirect"]
+requires_import = ["github.com/gin-gonic/gin", "github.com/labstack/echo/v4",
+  "github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3"]
+
+[[sink]]
+id = "go.deserialize"
+kind = "deserialization"
+packages = ["encoding/gob", "gopkg.in/yaml.v2", "gopkg.in/yaml.v3", "encoding/xml"]
+names = ["NewDecoder", "Unmarshal"]
+
+[[sink]]
+id = "go.crypto.weak"
+kind = "crypto"
+packages = ["crypto/md5", "crypto/sha1", "crypto/des", "crypto/rc4", "math/rand", "math/rand/v2"]
+names = ["New", "Sum", "NewCipher", "NewTripleDESCipher", "Int", "Intn", "Int63", "Int31", "Read",
+  "Float64", "Perm", "IntN", "N"]
+
+[[sink]]
+id = "go.crypto.primitives"
+kind = "crypto"
+packages = ["crypto/aes", "crypto/cipher", "crypto/rsa", "crypto/ecdsa", "crypto/hmac",
+  "golang.org/x/crypto/bcrypt", "github.com/golang-jwt/jwt/v5", "github.com/golang-jwt/jwt/v4"]
+names = ["NewCipher", "NewGCM", "NewCBCEncrypter", "NewCBCDecrypter", "NewCTR", "NewOFB",
+  "EncryptPKCS1v15", "DecryptPKCS1v15", "SignPKCS1v15", "GenerateKey", "New", "Equal",
+  "GenerateFromPassword", "CompareHashAndPassword", "Parse", "ParseWithClaims", "NewWithClaims"]
+
+[[sink]]
+id = "go.crypto.insecure_tls"
+kind = "crypto"
+packages = ["crypto/tls"]
+composite = "Config"
+fields = ["InsecureSkipVerify", "MinVersion", "CipherSuites"]
+
+[[sink]]
+id = "go.outbound.http"
+kind = "outbound_http"
+packages = ["net/http", "net"]
+names = ["Get", "Post", "PostForm", "Head", "NewRequest", "NewRequestWithContext", "Dial",
+  "DialTimeout"]
+
+[[sink]]
+id = "go.outbound.client_do"
+kind = "outbound_http"
+methods = ["Do"]
+requires_import = ["net/http"]
+
+[[sink]]
+id = "go.eval.plugin"
+kind = "eval"
+packages = ["plugin"]
+names = ["Open"]

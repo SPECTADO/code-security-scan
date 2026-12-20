@@ -1,0 +1,59 @@
+# Node: tRPC procedures, GraphQL resolver map passed to Apollo (imported, with a shorthand member), Lambda handler, http.createServer, commander, node-cron, bull, package.json bin.
+units = [
+  "bin/cli.js#cli.action(\"import <file>\") function",
+  "package.json#package.json file",
+  "src/jobs.ts#jobs.process() function",
+  "src/jobs.ts#jobs.runImport function",
+  "src/jobs.ts#jobs.schedule() function",
+  "src/jobs.ts#jobs.sendEmail function",
+  "src/lambda.ts#lambda.handler function",
+  "src/resolvers.ts#resolvers.findUser function",
+  "src/resolvers.ts#resolvers.resolvers.Query.hello function",
+  "src/resolvers.ts#resolvers.resolvers.Query.user function",
+  "src/server.js#server.onRequest function",
+  "src/trpc.ts#trpc.ping function",
+  "src/trpc.ts#trpc.userById function",
+]
+edges = [
+  "bin/cli.js#cli.action(\"import <file>\") -> src/jobs.ts#jobs.runImport call",
+  "src/jobs.ts#jobs.process() -> src/jobs.ts#jobs.sendEmail call",
+  "src/jobs.ts#jobs.schedule() -> src/jobs.ts#jobs.runImport call",
+  "src/lambda.ts#lambda.handler -> src/resolvers.ts#resolvers.findUser call",
+  "src/resolvers.ts#resolvers.resolvers.Query.user -> src/resolvers.ts#resolvers.findUser call",
+  "src/server.js#server.onRequest -> src/resolvers.ts#resolvers.findUser call",
+  "src/server.js#src/server.js -> src/server.js#server.onRequest call",
+  "src/trpc.ts#trpc.userById -> src/resolvers.ts#resolvers.findUser call",
+]
+imports = [
+  "bin/cli.js -> src/jobs.ts",
+  "src/graphql.ts -> src/resolvers.ts",
+  "src/lambda.ts -> src/resolvers.ts",
+  "src/server.js -> src/resolvers.ts",
+  "src/trpc.ts -> src/resolvers.ts",
+]
+entry_points = [
+  "bin/cli.js#bin/cli.js cli - - ./bin/cli.js ts.package.bin",
+  "bin/cli.js#cli.action(\"import <file>\") cli commander - import <file> ts.commander.action",
+  "src/jobs.ts#jobs.process() message_handler bull - - ts.queue.consumer",
+  "src/jobs.ts#jobs.schedule() scheduled node-cron - */5 * * * * ts.cron.schedule",
+  "src/lambda.ts#lambda.handler serverless aws-lambda - - ts.lambda.handler",
+  "src/resolvers.ts#resolvers.findUser rpc graphql - Mutation.findUser ts.graphql.resolver",
+  "src/resolvers.ts#resolvers.resolvers.Query.hello rpc graphql - Query.hello ts.graphql.resolver",
+  "src/resolvers.ts#resolvers.resolvers.Query.user rpc graphql - Query.user ts.graphql.resolver",
+  "src/server.js#server.onRequest http_route node-http - - ts.node.create_server",
+  "src/trpc.ts#trpc.ping rpc trpc - ping ts.trpc.procedure",
+  "src/trpc.ts#trpc.userById rpc trpc - userById ts.trpc.procedure",
+]
+sinks = [
+]
+markers = [
+]
+truth = [
+  "bin/cli.js#cli.action(\"import <file>\") -> src/jobs.ts#jobs.runImport",
+  "src/jobs.ts#jobs.schedule() -> src/jobs.ts#jobs.runImport",
+  "src/jobs.ts#jobs.process() -> src/jobs.ts#jobs.sendEmail",
+  "src/trpc.ts#trpc.userById -> src/resolvers.ts#resolvers.findUser",
+  "src/resolvers.ts#resolvers.resolvers.Query.user -> src/resolvers.ts#resolvers.findUser",
+  "src/lambda.ts#lambda.handler -> src/resolvers.ts#resolvers.findUser",
+  "src/server.js#server.onRequest -> src/resolvers.ts#resolvers.findUser",
+]

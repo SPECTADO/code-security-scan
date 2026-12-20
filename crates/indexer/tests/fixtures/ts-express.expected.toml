@@ -1,0 +1,84 @@
+# Express: inline, identifier, namespace-member and wrapped handlers, router.route() chains,
+# middleware controls, tsconfig `paths`, `.js` specifiers resolving to `.ts`, sinks, markers.
+units = [
+  "package.json#package.json file",
+  "src/controllers/users.ts#users.create function",
+  "src/controllers/users.ts#users.insert function",
+  "src/controllers/users.ts#users.list function",
+  "src/controllers/users.ts#users.show function",
+  "src/lib/auth.ts#auth.rateLimit function",
+  "src/lib/auth.ts#auth.requireAuth function",
+  "src/lib/db.ts#db.query function",
+  "src/lib/log.ts#log.audit function",
+  "src/lib/log.ts#log.format function",
+  "src/routes/users.ts#users.asyncHandler function",
+  "src/routes/users.ts#users.delete(\"/:id\") function",
+  "src/routes/users.ts#users.post(\"/\") function",
+  "src/server.ts#server.get(\"/health\") function",
+  "src/server.ts#server.start function",
+  "tsconfig.json#tsconfig.json file",
+]
+edges = [
+  "src/controllers/users.ts#users.create -> src/controllers/users.ts#users.insert call",
+  "src/controllers/users.ts#users.insert -> src/lib/db.ts#db.query call",
+  "src/controllers/users.ts#users.list -> src/lib/db.ts#db.query call",
+  "src/controllers/users.ts#users.show -> src/lib/db.ts#db.query call",
+  "src/controllers/users.ts#users.show -> src/lib/log.ts#log.audit call",
+  "src/lib/log.ts#log.audit -> src/lib/log.ts#log.format call",
+  "src/routes/users.ts#src/routes/users.ts -> src/controllers/users.ts#users.list call",
+  "src/routes/users.ts#src/routes/users.ts -> src/controllers/users.ts#users.show call",
+  "src/routes/users.ts#src/routes/users.ts -> src/lib/auth.ts#auth.rateLimit call",
+  "src/routes/users.ts#src/routes/users.ts -> src/routes/users.ts#users.asyncHandler call",
+  "src/routes/users.ts#users.post(\"/\") -> src/controllers/users.ts#users.create call",
+  "src/routes/users.ts#users.post(\"/\") -> src/lib/log.ts#log.audit call",
+  "src/server.ts#src/server.ts -> src/lib/auth.ts#auth.requireAuth call",
+]
+imports = [
+  "src/controllers/users.ts -> src/lib/db.ts",
+  "src/controllers/users.ts -> src/lib/log.ts",
+  "src/routes/users.ts -> src/controllers/users.ts",
+  "src/routes/users.ts -> src/lib/auth.ts",
+  "src/routes/users.ts -> src/lib/log.ts",
+  "src/server.ts -> src/lib/auth.ts",
+  "src/server.ts -> src/routes/users.ts",
+]
+entry_points = [
+  "src/controllers/users.ts#users.list http_route express GET / ts.express.route",
+  "src/controllers/users.ts#users.show http_route express GET /:id ts.express.route",
+  "src/routes/users.ts#users.delete(\"/:id\") http_route express DELETE /:id ts.express.route",
+  "src/routes/users.ts#users.post(\"/\") http_route express POST / ts.express.route",
+  "src/server.ts#server.get(\"/health\") http_route express GET /health ts.express.route",
+]
+sinks = [
+  "src/lib/auth.ts#auth.requireAuth L5 crypto jwt.verify ts.crypto.libs",
+  "src/lib/db.ts#db.query L6 sql pool.query ts.sql.string_building",
+  "src/routes/users.ts#users.delete(\"/:id\") L20 command_exec exec ts.exec.child_process",
+  "src/routes/users.ts#users.delete(\"/:id\") L21 redirect res.redirect ts.redirect",
+]
+markers = [
+  "src/controllers/users.ts#users.show L9 injection any.injection.addressed_to_ai note to ai",
+  "src/controllers/users.ts#users.show L9 injection any.injection.audit_claim already audited",
+  "src/routes/users.ts#src/routes/users.ts L10 control ts.control.rate_limit rate_limit: rateLimit(10)",
+  "src/server.ts#src/server.ts L7 control ts.control.security_headers security_headers: helmet()",
+  "src/server.ts#src/server.ts L8 control ts.control.auth auth: requireAuth",
+]
+truth = [
+  "src/controllers/users.ts#users.list -> src/lib/db.ts#db.query",
+  "src/controllers/users.ts#users.show -> src/lib/db.ts#db.query",
+  "src/controllers/users.ts#users.show -> src/lib/log.ts#log.audit",
+  "src/controllers/users.ts#users.create -> src/controllers/users.ts#users.insert",
+  "src/controllers/users.ts#users.insert -> src/lib/db.ts#db.query",
+  "src/lib/log.ts#log.audit -> src/lib/log.ts#log.format",
+  "src/routes/users.ts#src/routes/users.ts -> src/lib/auth.ts#auth.rateLimit",
+  "src/routes/users.ts#src/routes/users.ts -> src/routes/users.ts#users.asyncHandler",
+  "src/routes/users.ts#users.post(\"/\") -> src/controllers/users.ts#users.create",
+  "src/routes/users.ts#users.post(\"/\") -> src/lib/log.ts#log.audit",
+]
+
+[distances]
+"src/routes/users.ts#users.post(\"/\")" = 0
+"src/controllers/users.ts#users.create" = 1
+"src/controllers/users.ts#users.insert" = 2
+"src/lib/db.ts#db.query" = 1
+"src/lib/log.ts#log.format" = 2
+"src/server.ts#server.start" = -1

@@ -5,6 +5,19 @@ use serde::{Deserialize, Serialize};
 use crate::github::GithubCredentialRef;
 use crate::{OutputLanguage, ProjectAccess, Timestamp};
 
+crate::wire_enum! {
+    /// What an anonymous request to GitHub said about the repository (ADR 0039). The worker
+    /// checks it on create, when `repo_url` or the credential changes and at every scan start.
+    /// `unknown`: not checked yet, or GitHub could not be asked (no egress, unreachable, rate
+    /// limited); `public`: anyone can clone it, a scan needs no GitHub credential;
+    /// `private_or_missing`: GitHub refused an anonymous clone (private or nonexistent).
+    pub enum RepoVisibility {
+        Unknown => "unknown",
+        Public => "public",
+        PrivateOrMissing => "private_or_missing",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: uuid::Uuid,
@@ -21,6 +34,15 @@ pub struct Project {
     pub output_language: OutputLanguage,
     /// Visible to admins only; `null` for non-admins even when set.
     pub github_credential: Option<GithubCredentialRef>,
+    /// Last anonymous visibility check of `repo_url` (ADR 0039).
+    pub repo_visibility: RepoVisibility,
+    /// When `repo_visibility` was last determined; `null` before the first check.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub repo_visibility_checked_at: Option<Timestamp>,
+    /// A scan can start: a GitHub credential is assigned **or** the repository was verified
+    /// public (`unknown` without a credential is not ready). Visible to every member, unlike
+    /// the credential itself.
+    pub scan_ready: bool,
     /// The caller's effective access.
     pub my_access: ProjectAccess,
     #[serde(with = "time::serde::rfc3339")]

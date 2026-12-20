@@ -1,0 +1,482 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:code-security-scan:index.v1",
+  "title": "index.v1 record",
+  "description": "One NDJSON line written by css-indexer (docs/design/stage2.md \u00a7 8.1). Snapshot-local ids; the worker also checks that referenced ids exist and paths stay inside the snapshot.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "path",
+        "language",
+        "tier",
+        "sha256",
+        "bytes",
+        "lines",
+        "flags",
+        "parse_status"
+      ],
+      "properties": {
+        "type": {
+          "const": "file"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "tier": {
+          "enum": [
+            "full",
+            "basic",
+            "text"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "test",
+              "vendored",
+              "generated",
+              "config",
+              "minified"
+            ]
+          }
+        },
+        "parse_status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "file_id",
+        "kind",
+        "name",
+        "qualified_name",
+        "start_line",
+        "end_line",
+        "start_byte",
+        "end_byte",
+        "body_hash",
+        "exported",
+        "entry_distance",
+        "context_hash"
+      ],
+      "properties": {
+        "type": {
+          "const": "unit"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "file_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "function",
+            "method",
+            "class",
+            "module",
+            "file"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "qualified_name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1500
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_line": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_byte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_byte": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "exported": {
+          "type": "boolean"
+        },
+        "entry_distance": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "caller_id",
+        "callee_id",
+        "kind"
+      ],
+      "properties": {
+        "type": {
+          "const": "edge"
+        },
+        "caller_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "callee_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "call",
+            "dispatch",
+            "import",
+            "name_only"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id",
+        "unit_id",
+        "kind",
+        "framework",
+        "http_method",
+        "route",
+        "rule_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "entry_point"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "http_route",
+            "rpc",
+            "cli",
+            "message_handler",
+            "scheduled",
+            "main",
+            "serverless",
+            "exported_api",
+            "server_action"
+          ]
+        },
+        "framework": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "http_method": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "unit_id",
+        "line",
+        "sink_kind",
+        "callee",
+        "rule_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "sink"
+        },
+        "unit_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sink_kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "callee": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "file_id",
+        "unit_id",
+        "line",
+        "kind",
+        "rule_id",
+        "detail"
+      ],
+      "properties": {
+        "type": {
+          "const": "marker"
+        },
+        "file_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "injection",
+            "control"
+          ]
+        },
+        "rule_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schema",
+        "indexer_version",
+        "files",
+        "units",
+        "edges",
+        "entry_points",
+        "sinks",
+        "markers",
+        "parse_failures",
+        "duration_ms"
+      ],
+      "properties": {
+        "type": {
+          "const": "stats"
+        },
+        "schema": {
+          "const": "index.v1"
+        },
+        "indexer_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "units": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "entry_points": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sinks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "markers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  ]
+}

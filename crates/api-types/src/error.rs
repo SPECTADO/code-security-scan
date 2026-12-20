@@ -108,8 +108,9 @@ pub enum ErrorCode {
     // 500
     Internal,
     // 501
-    /// Reserved: an endpoint in the contract that a build does not implement. The stage-1 API
-    /// never returns it (only the frontend's mock server does).
+    /// An operation in the contract that this build does not implement yet. The stage-1 API never
+    /// returns it; the stage-2 skeletons (`docs/design/stage2.md` § 29, WP1) return it from every
+    /// stage-2 method after the access guard, until the owning work package fills it in.
     NotImplemented,
     // 503
     /// Database or another dependency unavailable.

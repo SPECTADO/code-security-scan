@@ -127,4 +127,58 @@ pub mod actions {
     pub const GITHUB_CREDENTIAL_DELETED: &str = "github_credential.deleted";
     // maintenance
     pub const SECRETS_REENCRYPTED: &str = "secrets.reencrypted";
+    // stage 2 (docs/design/stage2.md § 23): LLM configuration
+    pub const LLM_CONNECTOR_CREATE: &str = "llm_connector.create";
+    pub const LLM_CONNECTOR_UPDATE: &str = "llm_connector.update";
+    pub const LLM_CONNECTOR_DELETE: &str = "llm_connector.delete";
+    pub const LLM_CONNECTOR_TEST: &str = "llm_connector.test";
+    pub const LLM_MODEL_CREATE: &str = "llm_model.create";
+    pub const LLM_MODEL_UPDATE: &str = "llm_model.update";
+    pub const LLM_MODEL_DELETE: &str = "llm_model.delete";
+    pub const LLM_MODEL_IMPORT_PRICES: &str = "llm_model.import_prices";
+    pub const AGENT_CONFIG_UPDATE: &str = "agent_config.update";
+    pub const AGENT_CONFIG_DELETE: &str = "agent_config.delete";
+    // stage 2: scan configuration
+    pub const SCAN_SETTINGS_UPDATE: &str = "scan_settings.update";
+    pub const PROJECT_SCAN_CONFIG_UPDATE: &str = "project.scan_config.update";
+    // private package registries (ADR 0038 D9; summaries: kind, url host, scope, whether a token
+    // is set; never the token)
+    pub const PROJECT_REGISTRY_CREATE: &str = "project.registry.create";
+    pub const PROJECT_REGISTRY_UPDATE: &str = "project.registry.update";
+    pub const PROJECT_REGISTRY_DELETE: &str = "project.registry.delete";
+    // repository visibility changed (system, ADR 0039; summary: before, after)
+    pub const PROJECT_REPO_VISIBILITY_CHANGE: &str = "project.repo_visibility_change";
+    pub const SCAN_SCHEDULE_CREATE: &str = "scan_schedule.create";
+    pub const SCAN_SCHEDULE_UPDATE: &str = "scan_schedule.update";
+    pub const SCAN_SCHEDULE_DELETE: &str = "scan_schedule.delete";
+    // stage 2: scans (user: start, cancel; system: finish, schedule_skipped)
+    pub const SCAN_START: &str = "scan.start";
+    pub const SCAN_CANCEL: &str = "scan.cancel";
+    pub const SCAN_FINISH: &str = "scan.finish";
+    pub const SCAN_SCHEDULE_SKIPPED: &str = "scan.schedule_skipped";
+    // stage 2: findings (system: created, fixed, regression)
+    pub const FINDING_STATE_CHANGE: &str = "finding.state_change";
+    pub const FINDING_ASSIGN: &str = "finding.assign";
+    pub const FINDING_COMMENT: &str = "finding.comment";
+    pub const FINDING_REVERIFY: &str = "finding.reverify";
+    pub const FINDING_RESOLVE_REVIEW: &str = "finding.resolve_review";
+    pub const FINDING_SEVERITY_PROPOSE: &str = "finding.severity_propose";
+    pub const FINDING_SEVERITY_DECIDE: &str = "finding.severity_decide";
+    pub const FINDING_SEVERITY_WITHDRAW: &str = "finding.severity_withdraw";
+    pub const FINDING_CREATED: &str = "finding.created";
+    pub const FINDING_FIXED: &str = "finding.fixed";
+    pub const FINDING_REGRESSION: &str = "finding.regression";
+    // stage 2: threat model (system: propose)
+    pub const THREAT_MODEL_PROPOSE: &str = "threat_model.propose";
+    pub const THREAT_MODEL_APPROVE: &str = "threat_model.approve";
+    pub const THREAT_MODEL_REJECT: &str = "threat_model.reject";
+    pub const THREAT_MODEL_EDIT: &str = "threat_model.edit";
+    pub const THREAT_MODEL_CHANGE_REQUEST_CREATE: &str = "threat_model.change_request.create";
+    pub const THREAT_MODEL_CHANGE_REQUEST_DECIDE: &str = "threat_model.change_request.decide";
+    // stage 2: other (system: sandbox.*; cli: bench.run)
+    pub const VERDICT_CACHE_INVALIDATE: &str = "verdict_cache.invalidate";
+    pub const LLM_PAYLOAD_VIEW: &str = "llm_payload.view";
+    pub const SANDBOX_CREATE: &str = "sandbox.create";
+    pub const SANDBOX_DESTROY: &str = "sandbox.destroy";
+    pub const BENCH_RUN: &str = "bench.run";
 }

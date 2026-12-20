@@ -38,7 +38,52 @@
     "github_credential.updated",
     "github_credential.token_replaced",
     "github_credential.deleted",
-    "secrets.reencrypted"
+    "secrets.reencrypted",
+    "llm_connector.create",
+    "llm_connector.update",
+    "llm_connector.delete",
+    "llm_connector.test",
+    "llm_model.create",
+    "llm_model.update",
+    "llm_model.delete",
+    "llm_model.import_prices",
+    "agent_config.update",
+    "agent_config.delete",
+    "scan_settings.update",
+    "project.scan_config.update",
+    "project.registry.create",
+    "project.registry.update",
+    "project.registry.delete",
+    "project.repo_visibility_change",
+    "scan_schedule.create",
+    "scan_schedule.update",
+    "scan_schedule.delete",
+    "scan.start",
+    "scan.cancel",
+    "scan.finish",
+    "scan.schedule_skipped",
+    "finding.state_change",
+    "finding.assign",
+    "finding.comment",
+    "finding.reverify",
+    "finding.resolve_review",
+    "finding.severity_propose",
+    "finding.severity_decide",
+    "finding.severity_withdraw",
+    "finding.created",
+    "finding.fixed",
+    "finding.regression",
+    "threat_model.propose",
+    "threat_model.approve",
+    "threat_model.reject",
+    "threat_model.edit",
+    "threat_model.change_request.create",
+    "threat_model.change_request.decide",
+    "verdict_cache.invalidate",
+    "llm_payload.view",
+    "sandbox.create",
+    "sandbox.destroy",
+    "bench.run"
   ],
   "enums": {
     "ActorKind": [
@@ -46,6 +91,49 @@
       "system",
       "cli",
       "anonymous"
+    ],
+    "AgentClass": [
+      "injection",
+      "authz",
+      "secrets_crypto",
+      "dependencies",
+      "configuration",
+      "business_logic"
+    ],
+    "AgentGroup": [
+      "mapping",
+      "planner",
+      "first_pass",
+      "hunters",
+      "critic",
+      "reporter",
+      "test_writer",
+      "decision"
+    ],
+    "AnalyserRunStatus": [
+      "running",
+      "done",
+      "failed",
+      "timeout",
+      "skipped"
+    ],
+    "AnalyserTool": [
+      "semgrep",
+      "gitleaks",
+      "trivy"
+    ],
+    "AttackComplexity": [
+      "low",
+      "high"
+    ],
+    "AttackRequirements": [
+      "none",
+      "present"
+    ],
+    "AttackerControl": [
+      "full",
+      "partial",
+      "none"
     ],
     "AuditOutcome": [
       "success",
@@ -64,12 +152,70 @@
       "local",
       "oidc"
     ],
+    "CandidateStatus": [
+      "pending",
+      "merged",
+      "verified",
+      "rejected",
+      "unverified_budget",
+      "unverified_time"
+    ],
+    "ChangeRequestStatus": [
+      "pending",
+      "approved",
+      "rejected",
+      "stale"
+    ],
+    "CommandMode": [
+      "auto",
+      "skip",
+      "custom"
+    ],
+    "ConnectorTestStatus": [
+      "untested",
+      "ok",
+      "failed"
+    ],
+    "ControlKind": [
+      "input_validation",
+      "authorization",
+      "authentication",
+      "framework_protection",
+      "configuration",
+      "network",
+      "other"
+    ],
+    "ControlStatus": [
+      "present",
+      "gone"
+    ],
+    "CostSource": [
+      "computed",
+      "provider",
+      "unpriced"
+    ],
+    "CoverageReason": [
+      "budget",
+      "time_limit",
+      "task_failed",
+      "cancelled",
+      "too_large"
+    ],
     "CredentialCheckStatus": [
       "unchecked",
       "ok",
       "insufficient_permissions",
       "invalid",
       "expired"
+    ],
+    "DecisionEngine": [
+      "systemone",
+      "structured_llm"
+    ],
+    "DecisionMode": [
+      "off",
+      "shadow",
+      "active"
     ],
     "ErrorCode": [
       "bad_request",
@@ -102,9 +248,89 @@
       "not_implemented",
       "service_unavailable"
     ],
+    "EventActorKind": [
+      "user",
+      "system"
+    ],
+    "EvidenceRole": [
+      "source",
+      "step",
+      "sink",
+      "control",
+      "config",
+      "test"
+    ],
+    "FindingEventKind": [
+      "created",
+      "seen",
+      "state_changed",
+      "outcome_changed",
+      "level_changed",
+      "severity_changed",
+      "override_proposed",
+      "override_approved",
+      "override_rejected",
+      "override_expired",
+      "override_withdrawn",
+      "reopened",
+      "regression",
+      "moved",
+      "control_gone",
+      "comment",
+      "assigned",
+      "reverify_requested",
+      "test_attached",
+      "fix_contradicted"
+    ],
+    "FindingOutcome": [
+      "exploitable",
+      "protected",
+      "needs_review"
+    ],
+    "FindingSort": [
+      "severity",
+      "newest",
+      "oldest",
+      "path",
+      "number"
+    ],
+    "FindingState": [
+      "new",
+      "confirmed",
+      "fixed",
+      "false_positive",
+      "accepted_risk"
+    ],
     "GlobalRole": [
       "admin",
       "user"
+    ],
+    "HitDisposition": [
+      "pending",
+      "used_in_candidate",
+      "dismissed_by_hunter",
+      "not_reviewed"
+    ],
+    "ImpactLevel": [
+      "none",
+      "low",
+      "high"
+    ],
+    "LlmCallOutcome": [
+      "ok",
+      "retryable_error",
+      "error",
+      "schema_invalid",
+      "refused",
+      "context_overflow",
+      "budget_denied",
+      "cancelled"
+    ],
+    "LlmConnectorKind": [
+      "openai_compat",
+      "anthropic",
+      "ollama",
+      "systemone"
     ],
     "Locale": [
       "en",
@@ -114,24 +340,259 @@
       "reader",
       "resolver"
     ],
+    "NeedsReviewReason": [
+      "critic_undecided",
+      "iteration_limit",
+      "conflicting_ensemble",
+      "verification_failed",
+      "context_too_large"
+    ],
+    "OverrideStatus": [
+      "pending",
+      "approved",
+      "rejected",
+      "expired",
+      "withdrawn"
+    ],
+    "PartialReason": [
+      "budget_exhausted",
+      "token_limit",
+      "time_limit",
+      "tasks_failed"
+    ],
+    "PhaseStatus": [
+      "pending",
+      "running",
+      "done",
+      "failed",
+      "skipped"
+    ],
+    "PriceSource": [
+      "manual",
+      "openrouter"
+    ],
+    "PrivilegesRequired": [
+      "none",
+      "user",
+      "privileged"
+    ],
     "ProjectAccess": [
       "reader",
       "resolver",
       "admin"
+    ],
+    "ProjectDecisionMode": [
+      "inherit",
+      "off",
+      "shadow",
+      "active"
+    ],
+    "Reachability": [
+      "network",
+      "adjacent",
+      "local",
+      "physical"
+    ],
+    "RegistryKind": [
+      "npm",
+      "go_proxy"
+    ],
+    "RepoVisibility": [
+      "unknown",
+      "public",
+      "private_or_missing"
+    ],
+    "ReviewAction": [
+      "confirm",
+      "false_positive",
+      "reverify"
+    ],
+    "ScanErrorCode": [
+      "repository_not_public",
+      "repository_visibility_unknown",
+      "repository_not_accessible",
+      "repository_too_large",
+      "clone_failed",
+      "index_failed",
+      "no_usable_models",
+      "internal"
+    ],
+    "ScanKind": [
+      "full",
+      "reverify"
+    ],
+    "ScanPhase": [
+      "queued",
+      "source",
+      "sandbox",
+      "prepare",
+      "index",
+      "analysers",
+      "mapping",
+      "plan",
+      "hunt",
+      "isotest",
+      "report",
+      "finalise",
+      "cleanup",
+      "done"
+    ],
+    "ScanStatus": [
+      "queued",
+      "running",
+      "completed",
+      "partial",
+      "failed",
+      "cancelled"
+    ],
+    "ScanTrigger": [
+      "manual",
+      "schedule",
+      "bench",
+      "reverify"
     ],
     "SecondFactorMethod": [
       "totp",
       "recovery_code",
       "passkey"
     ],
+    "SensitiveData": [
+      "none",
+      "sensitive",
+      "highly_sensitive"
+    ],
     "SessionState": [
       "pending_second_factor",
       "pending_totp_enrolment",
       "pending_password_change",
       "full"
+    ],
+    "Severity": [
+      "info",
+      "low",
+      "medium",
+      "high",
+      "critical"
+    ],
+    "SubmoduleMode": [
+      "list",
+      "fetch_github"
+    ],
+    "SubmoduleStatus": [
+      "fetched",
+      "not_fetched",
+      "other_host",
+      "not_accessible",
+      "fetch_failed",
+      "nested",
+      "too_large"
+    ],
+    "TaskKind": [
+      "mapping",
+      "planner",
+      "first_pass",
+      "hunt",
+      "critic",
+      "reexamine",
+      "control_recheck",
+      "test_write",
+      "test_run",
+      "report"
+    ],
+    "TaskStatus": [
+      "queued",
+      "running",
+      "done",
+      "failed",
+      "skipped_budget",
+      "skipped_time",
+      "cancelled"
+    ],
+    "TestFramework": [
+      "vitest",
+      "jest",
+      "mocha",
+      "node_test",
+      "go_test"
+    ],
+    "TestRunPurpose": [
+      "confirm",
+      "fix_check"
+    ],
+    "TestRunResult": [
+      "demonstrated",
+      "not_demonstrated",
+      "error",
+      "timeout",
+      "build_failed"
+    ],
+    "ThreatModelOrigin": [
+      "mapping",
+      "admin_edit",
+      "change_request"
+    ],
+    "ThreatModelStatus": [
+      "draft",
+      "proposed",
+      "approved",
+      "rejected",
+      "superseded"
+    ],
+    "TmChangeKind": [
+      "added",
+      "removed",
+      "changed"
+    ],
+    "TmExposure": [
+      "internet",
+      "internal",
+      "local"
+    ],
+    "TmPatchKind": [
+      "add",
+      "update",
+      "remove"
+    ],
+    "TmSection": [
+      "application",
+      "assets",
+      "trust_boundaries",
+      "entry_surfaces",
+      "roles",
+      "attacker_profiles",
+      "security_controls",
+      "not_a_vulnerability",
+      "assumptions"
+    ],
+    "TmSensitivity": [
+      "sensitive",
+      "highly_sensitive"
+    ],
+    "UserInteraction": [
+      "none",
+      "passive",
+      "active"
+    ],
+    "VerificationLevel": [
+      "code_only",
+      "critic",
+      "isolated_test",
+      "live"
     ]
   },
   "methods": {
+    "agent_configs.delete_override": {
+      "params": "DeleteAgentOverrideParams",
+      "result": "OkResponse"
+    },
+    "agent_configs.get": {
+      "params": "AgentConfigsQuery",
+      "result": "AgentConfigsResponse"
+    },
+    "agent_configs.put": {
+      "params": "PutAgentConfigParams",
+      "result": "AgentGroupConfig"
+    },
     "audit_log.list": {
       "params": "AuditListQuery",
       "result": "AuditListResponse"
@@ -143,6 +604,58 @@
     "events.unsubscribe": {
       "params": "UnsubscribeParams",
       "result": "OkResponse"
+    },
+    "findings.assign": {
+      "params": "AssignFindingParams",
+      "result": "Finding"
+    },
+    "findings.comments.create": {
+      "params": "CreateFindingCommentParams",
+      "result": "FindingComment"
+    },
+    "findings.comments.list": {
+      "params": "IdParams",
+      "result": "FindingComment[]"
+    },
+    "findings.get": {
+      "params": "FindingGetParams",
+      "result": "Finding"
+    },
+    "findings.history": {
+      "params": "FindingHistoryQuery",
+      "result": "FindingHistoryResponse"
+    },
+    "findings.list": {
+      "params": "FindingListQuery",
+      "result": "Page<FindingListItem>"
+    },
+    "findings.resolve_review": {
+      "params": "ResolveReviewParams",
+      "result": "Finding"
+    },
+    "findings.reverify": {
+      "params": "ReverifyParams",
+      "result": "Scan"
+    },
+    "findings.set_state": {
+      "params": "SetFindingStateParams",
+      "result": "Finding"
+    },
+    "findings.severity.decide": {
+      "params": "DecideSeverityParams",
+      "result": "SeverityOverride"
+    },
+    "findings.severity.propose": {
+      "params": "ProposeSeverityParams",
+      "result": "SeverityOverride"
+    },
+    "findings.severity.withdraw": {
+      "params": "IdParams",
+      "result": "SeverityOverride"
+    },
+    "findings.test.get": {
+      "params": "IdParams",
+      "result": "FindingTestResponse"
     },
     "github_credentials.create": {
       "params": "CreateGithubCredentialRequest",
@@ -163,6 +676,50 @@
     "github_credentials.update": {
       "params": "UpdateGithubCredentialParams",
       "result": "GithubCredential"
+    },
+    "llm_connectors.create": {
+      "params": "CreateLlmConnectorRequest",
+      "result": "LlmConnector"
+    },
+    "llm_connectors.delete": {
+      "params": "IdParams",
+      "result": "OkResponse"
+    },
+    "llm_connectors.get": {
+      "params": "IdParams",
+      "result": "LlmConnector"
+    },
+    "llm_connectors.list": {
+      "params": "NoParams",
+      "result": "LlmConnector[]"
+    },
+    "llm_connectors.test": {
+      "params": "IdParams",
+      "result": "JobAccepted"
+    },
+    "llm_connectors.update": {
+      "params": "UpdateLlmConnectorParams",
+      "result": "LlmConnector"
+    },
+    "llm_models.create": {
+      "params": "CreateLlmModelRequest",
+      "result": "LlmModel"
+    },
+    "llm_models.delete": {
+      "params": "IdParams",
+      "result": "OkResponse"
+    },
+    "llm_models.import_prices": {
+      "params": "ConnectorIdParams",
+      "result": "JobAccepted"
+    },
+    "llm_models.list": {
+      "params": "LlmModelListQuery",
+      "result": "LlmModel[]"
+    },
+    "llm_models.update": {
+      "params": "UpdateLlmModelParams",
+      "result": "LlmModel"
     },
     "me.get": {
       "params": "NoParams",
@@ -240,13 +797,129 @@
       "params": "MemberRefParams",
       "result": "OkResponse"
     },
+    "projects.registries.delete": {
+      "params": "IdParams",
+      "result": "OkResponse"
+    },
+    "projects.registries.list": {
+      "params": "ProjectIdParams",
+      "result": "ProjectRegistry[]"
+    },
+    "projects.registries.put": {
+      "params": "PutRegistryParams",
+      "result": "ProjectRegistry"
+    },
+    "projects.scan_config.get": {
+      "params": "ProjectIdParams",
+      "result": "ProjectScanConfig"
+    },
+    "projects.scan_config.put": {
+      "params": "UpdateProjectScanConfigParams",
+      "result": "ProjectScanConfig"
+    },
+    "projects.schedules.delete": {
+      "params": "IdParams",
+      "result": "OkResponse"
+    },
+    "projects.schedules.list": {
+      "params": "ProjectIdParams",
+      "result": "ScanSchedule[]"
+    },
+    "projects.schedules.put": {
+      "params": "PutScheduleParams",
+      "result": "ScanSchedule"
+    },
     "projects.update": {
       "params": "UpdateProjectParams",
       "result": "Project"
     },
+    "scan_settings.get": {
+      "params": "NoParams",
+      "result": "ScanSettings"
+    },
+    "scan_settings.put": {
+      "params": "UpdateScanSettingsRequest",
+      "result": "ScanSettings"
+    },
+    "scans.analyser_hits": {
+      "params": "AnalyserHitsQuery",
+      "result": "Page<AnalyserHitInfo>"
+    },
+    "scans.cancel": {
+      "params": "IdParams",
+      "result": "Scan"
+    },
+    "scans.candidates": {
+      "params": "ScanItemsQuery",
+      "result": "Page<Candidate>"
+    },
+    "scans.coverage": {
+      "params": "ScanCoverageQuery",
+      "result": "ScanCoverageResponse"
+    },
+    "scans.get": {
+      "params": "IdParams",
+      "result": "Scan"
+    },
+    "scans.list": {
+      "params": "ScanListQuery",
+      "result": "ScanListResponse"
+    },
+    "scans.llm_calls": {
+      "params": "LlmCallsQuery",
+      "result": "LlmCallsResponse"
+    },
+    "scans.llm_payload.get": {
+      "params": "LlmPayloadParams",
+      "result": "LlmPayload"
+    },
+    "scans.start": {
+      "params": "StartScanParams",
+      "result": "Scan"
+    },
+    "scans.usage": {
+      "params": "IdParams",
+      "result": "ScanUsage"
+    },
     "system.ping": {
       "params": "PingParams",
       "result": "PongResult"
+    },
+    "threat_models.approve": {
+      "params": "ApproveThreatModelParams",
+      "result": "ThreatModelVersion"
+    },
+    "threat_models.change_requests.create": {
+      "params": "CreateChangeRequestParams",
+      "result": "ThreatModelChangeRequest"
+    },
+    "threat_models.change_requests.decide": {
+      "params": "DecideChangeRequestParams",
+      "result": "ThreatModelChangeRequest"
+    },
+    "threat_models.change_requests.list": {
+      "params": "ChangeRequestListQuery",
+      "result": "ThreatModelChangeRequest[]"
+    },
+    "threat_models.diff": {
+      "params": "ThreatModelDiffParams",
+      "result": "ThreatModelDiff"
+    },
+    "threat_models.edit": {
+      "params": "EditThreatModelParams",
+      "result": "ThreatModelVersion"
+    },
+    "threat_models.get": {
+      "params": "ThreatModelGetParams",
+      "result": "ThreatModelVersion"
+    },
+    "threat_models.reject": {
+      "params": "RejectThreatModelParams",
+      "result": "ThreatModelVersion"
+    },
+    "threat_models.versions": {
+      "params": "ProjectIdParams",
+      "result": "ThreatModelVersionSummary[]"
     },
     "users.create": {
       "params": "CreateUserRequest",
@@ -279,8 +952,35 @@
     "users.update": {
       "params": "UpdateUserParams",
       "result": "User"
+    },
+    "verdict_cache.invalidate": {
+      "params": "ProjectIdParams",
+      "result": "VerdictCacheInvalidated"
     }
   },
+  "stage2_events": [
+    "scan.created",
+    "scan.updated",
+    "scan.progress",
+    "scan.finished",
+    "finding.created",
+    "finding.updated",
+    "finding.commented",
+    "threat_model.proposed",
+    "threat_model.updated",
+    "threat_model.change_request.updated",
+    "severity_override.updated",
+    "project.scan_config.updated",
+    "project.schedule.updated",
+    "project.repo_visibility.updated",
+    "llm_connector.created",
+    "llm_connector.updated",
+    "llm_connector.deleted",
+    "llm_connector.tested",
+    "llm_model.updated",
+    "agent_config.updated",
+    "scan_settings.updated"
+  ],
   "types": {
     "AdminResetPasswordParams": {
       "direction": "request",
@@ -294,6 +994,421 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "AgentConfigsQuery": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": null
+      },
+      "nullable": [
+        "project_id"
+      ],
+      "omittable": [
+        "project_id"
+      ]
+    },
+    "AgentConfigsResponse": {
+      "direction": "response",
+      "full": {
+        "global": [
+          {
+            "agent_group": "mapping",
+            "decision_engine": "systemone",
+            "ensemble_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "fallback_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "id": "09090909-0909-0909-0909-090909090909",
+            "max_iterations": 1,
+            "max_output_tokens": 1,
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "updated_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ],
+        "project_overrides": [
+          {
+            "agent_group": "mapping",
+            "decision_engine": "systemone",
+            "ensemble_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "fallback_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "id": "09090909-0909-0909-0909-090909090909",
+            "max_iterations": 1,
+            "max_output_tokens": 1,
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "updated_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ],
+        "resolved": [
+          {
+            "agent_group": "mapping",
+            "config": {
+              "agent_group": "mapping",
+              "decision_engine": "systemone",
+              "ensemble_models": [
+                {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                }
+              ],
+              "fallback_models": [
+                {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                }
+              ],
+              "id": "09090909-0909-0909-0909-090909090909",
+              "max_iterations": 1,
+              "max_output_tokens": 1,
+              "project_id": "09090909-0909-0909-0909-090909090909",
+              "updated_at": "2026-12-18T10:00:00Z",
+              "updated_by": {
+                "display_name": "Alice",
+                "id": "01010101-0101-0101-0101-010101010101",
+                "username": "alice"
+              }
+            },
+            "problems": [
+              "x"
+            ],
+            "source": "x"
+          }
+        ]
+      },
+      "minimal": {
+        "global": [
+          {
+            "agent_group": "mapping",
+            "decision_engine": "systemone",
+            "ensemble_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "fallback_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "id": "09090909-0909-0909-0909-090909090909",
+            "max_iterations": 1,
+            "max_output_tokens": 1,
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "updated_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ],
+        "project_overrides": [
+          {
+            "agent_group": "mapping",
+            "decision_engine": "systemone",
+            "ensemble_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "fallback_models": [
+              {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              }
+            ],
+            "id": "09090909-0909-0909-0909-090909090909",
+            "max_iterations": 1,
+            "max_output_tokens": 1,
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "updated_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ],
+        "resolved": [
+          {
+            "agent_group": "mapping",
+            "config": {
+              "agent_group": "mapping",
+              "decision_engine": "systemone",
+              "ensemble_models": [
+                {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                }
+              ],
+              "fallback_models": [
+                {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                }
+              ],
+              "id": "09090909-0909-0909-0909-090909090909",
+              "max_iterations": 1,
+              "max_output_tokens": 1,
+              "project_id": "09090909-0909-0909-0909-090909090909",
+              "updated_at": "2026-12-18T10:00:00Z",
+              "updated_by": {
+                "display_name": "Alice",
+                "id": "01010101-0101-0101-0101-010101010101",
+                "username": "alice"
+              }
+            },
+            "problems": [
+              "x"
+            ],
+            "source": "x"
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "AgentGroupConfig": {
+      "direction": "response",
+      "full": {
+        "agent_group": "mapping",
+        "decision_engine": "systemone",
+        "ensemble_models": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          }
+        ],
+        "fallback_models": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          }
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "max_iterations": 1,
+        "max_output_tokens": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        }
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "decision_engine": null,
+        "ensemble_models": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          }
+        ],
+        "fallback_models": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          }
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "max_iterations": 1,
+        "max_output_tokens": null,
+        "project_id": null,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": null
+      },
+      "nullable": [
+        "decision_engine",
+        "max_output_tokens",
+        "project_id",
+        "updated_by"
+      ],
+      "omittable": [
+        "decision_engine",
+        "max_output_tokens",
+        "project_id",
+        "updated_by"
+      ]
+    },
+    "AnalyserHitInfo": {
+      "direction": "response",
+      "full": {
+        "advisory_id": "x",
+        "cwe": [
+          "x"
+        ],
+        "disposition": "pending",
+        "end_line": 1,
+        "file_path": "x",
+        "id": 1,
+        "message": "x",
+        "package": "x",
+        "package_version": "x",
+        "rule_id": "x",
+        "start_line": 1,
+        "tool": "semgrep",
+        "tool_severity": "x"
+      },
+      "minimal": {
+        "advisory_id": null,
+        "cwe": [
+          "x"
+        ],
+        "disposition": "pending",
+        "end_line": null,
+        "file_path": "x",
+        "id": 1,
+        "message": "x",
+        "package": null,
+        "package_version": null,
+        "rule_id": "x",
+        "start_line": null,
+        "tool": "semgrep",
+        "tool_severity": null
+      },
+      "nullable": [
+        "advisory_id",
+        "end_line",
+        "package",
+        "package_version",
+        "start_line",
+        "tool_severity"
+      ],
+      "omittable": [
+        "advisory_id",
+        "end_line",
+        "package",
+        "package_version",
+        "start_line",
+        "tool_severity"
+      ]
+    },
+    "AnalyserHitsQuery": {
+      "direction": "request",
+      "full": {
+        "disposition": "pending",
+        "page": 1,
+        "per_page": 1,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "tool": "semgrep"
+      },
+      "minimal": {
+        "disposition": null,
+        "page": null,
+        "per_page": null,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "tool": null
+      },
+      "nullable": [
+        "disposition",
+        "page",
+        "per_page",
+        "tool"
+      ],
+      "omittable": [
+        "disposition",
+        "page",
+        "per_page",
+        "tool"
+      ]
     },
     "ApiErrorBody": {
       "direction": "response",
@@ -321,6 +1436,116 @@
         "fields",
         "request_id",
         "retry_after_seconds"
+      ]
+    },
+    "ApproveThreatModelParams": {
+      "direction": "request",
+      "full": {
+        "content": {
+          "application": {
+            "purpose": "x",
+            "type": "x"
+          },
+          "assets": [
+            {
+              "data_classes": [
+                "x"
+              ],
+              "id": "x",
+              "name": "x",
+              "sensitivity": "sensitive"
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "x",
+              "statement": "x"
+            }
+          ],
+          "attacker_profiles": [
+            {
+              "cannot": [
+                "x"
+              ],
+              "capabilities": [
+                "x"
+              ],
+              "entry_via": [
+                "x"
+              ],
+              "id": "x",
+              "position": "x"
+            }
+          ],
+          "entry_surfaces": [
+            {
+              "description": "x",
+              "exposure": "internet",
+              "id": "x",
+              "kind": "x"
+            }
+          ],
+          "not_a_vulnerability": [
+            {
+              "id": "x",
+              "scope": "x",
+              "statement": "x"
+            }
+          ],
+          "roles": [
+            {
+              "id": "x",
+              "name": "x",
+              "privileged": true
+            }
+          ],
+          "security_controls": [
+            {
+              "description": "x",
+              "id": "x",
+              "kind": "x",
+              "where": "x"
+            }
+          ],
+          "trust_boundaries": [
+            {
+              "description": "x",
+              "id": "x"
+            }
+          ]
+        },
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "minimal": {
+        "content": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": null
+      },
+      "nullable": [
+        "content",
+        "note"
+      ],
+      "omittable": [
+        "content",
+        "note"
+      ]
+    },
+    "AssignFindingParams": {
+      "direction": "request",
+      "full": {
+        "assignee_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "assignee_id": null,
+        "id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "assignee_id"
+      ],
+      "omittable": [
+        "assignee_id"
       ]
     },
     "AuditActor": {
@@ -504,6 +1729,51 @@
         "next_before_id"
       ]
     },
+    "Candidate": {
+      "direction": "response",
+      "full": {
+        "agent_class": "injection",
+        "claim": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "cwe": "x",
+        "end_line": 1,
+        "file_path": "x",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "start_line": 1,
+        "status": "pending",
+        "symbol": "x",
+        "title": "x"
+      },
+      "minimal": {
+        "agent_class": "injection",
+        "claim": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "cwe": "x",
+        "end_line": null,
+        "file_path": "x",
+        "finding_id": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "start_line": null,
+        "status": "pending",
+        "symbol": null,
+        "title": "x"
+      },
+      "nullable": [
+        "end_line",
+        "finding_id",
+        "start_line",
+        "symbol"
+      ],
+      "omittable": [
+        "end_line",
+        "finding_id",
+        "start_line",
+        "symbol"
+      ]
+    },
     "ChangePasswordRequest": {
       "direction": "request",
       "full": {
@@ -513,6 +1783,117 @@
       "minimal": {
         "current_password": "a",
         "new_password": "b"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ChangeRequestListQuery": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": "pending"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": null
+      },
+      "nullable": [
+        "status"
+      ],
+      "omittable": [
+        "status"
+      ]
+    },
+    "ConnectorIdParams": {
+      "direction": "request",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "CoverageNode": {
+      "direction": "response",
+      "full": {
+        "gaps": 1,
+        "kind": "x",
+        "path": "x",
+        "reasons": [
+          "budget"
+        ],
+        "tier": 1,
+        "units": 1,
+        "units_complete": 1
+      },
+      "minimal": {
+        "gaps": 1,
+        "kind": "x",
+        "path": "x",
+        "reasons": [
+          "budget"
+        ],
+        "tier": null,
+        "units": 1,
+        "units_complete": 1
+      },
+      "nullable": [
+        "tier"
+      ],
+      "omittable": [
+        "tier"
+      ]
+    },
+    "CreateChangeRequestParams": {
+      "direction": "request",
+      "full": {
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "patch": [
+          {
+            "item": {
+              "k": 1
+            },
+            "item_id": "x",
+            "op": "add",
+            "section": "application"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x"
+      },
+      "minimal": {
+        "finding_id": null,
+        "patch": [
+          {
+            "item": {
+              "k": 1
+            },
+            "item_id": "x",
+            "op": "add",
+            "section": "application"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x"
+      },
+      "nullable": [
+        "finding_id"
+      ],
+      "omittable": [
+        "finding_id"
+      ]
+    },
+    "CreateFindingCommentParams": {
+      "direction": "request",
+      "full": {
+        "body": "x",
+        "id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "body": "x",
+        "id": "09090909-0909-0909-0909-090909090909"
       },
       "nullable": [],
       "omittable": []
@@ -538,6 +1919,103 @@
       "omittable": [
         "description",
         "expires_at"
+      ]
+    },
+    "CreateLlmConnectorRequest": {
+      "direction": "request",
+      "full": {
+        "allow_private_network": true,
+        "anthropic_version": "x",
+        "base_url": "x",
+        "enabled": true,
+        "key": "x",
+        "kind": "openai_compat",
+        "max_concurrency": 1,
+        "name": "x",
+        "systemone_path": "x",
+        "timeout_secs": 1
+      },
+      "minimal": {
+        "allow_private_network": false,
+        "anthropic_version": null,
+        "base_url": "x",
+        "enabled": false,
+        "key": null,
+        "kind": "openai_compat",
+        "max_concurrency": null,
+        "name": "x",
+        "systemone_path": null,
+        "timeout_secs": null
+      },
+      "nullable": [
+        "anthropic_version",
+        "key",
+        "max_concurrency",
+        "systemone_path",
+        "timeout_secs"
+      ],
+      "omittable": [
+        "allow_private_network",
+        "anthropic_version",
+        "enabled",
+        "key",
+        "max_concurrency",
+        "systemone_path",
+        "timeout_secs"
+      ]
+    },
+    "CreateLlmModelRequest": {
+      "direction": "request",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "context_tokens": 1,
+        "display_name": "x",
+        "enabled": true,
+        "max_output_tokens": 1,
+        "model_name": "x",
+        "price_cache_read": 1,
+        "price_cache_write": 1,
+        "price_input": 1,
+        "price_output": 1,
+        "supports_json_schema": true,
+        "supports_sampling_params": true,
+        "supports_seed": true,
+        "supports_tools": true,
+        "weights_digest": "x"
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "context_tokens": 1,
+        "display_name": null,
+        "enabled": false,
+        "max_output_tokens": 1,
+        "model_name": "x",
+        "price_cache_read": null,
+        "price_cache_write": null,
+        "price_input": null,
+        "price_output": null,
+        "supports_json_schema": true,
+        "supports_sampling_params": true,
+        "supports_seed": true,
+        "supports_tools": true,
+        "weights_digest": null
+      },
+      "nullable": [
+        "display_name",
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "weights_digest"
+      ],
+      "omittable": [
+        "display_name",
+        "enabled",
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "weights_digest"
       ]
     },
     "CreateProjectRequest": {
@@ -642,6 +2120,253 @@
         "email"
       ]
     },
+    "DecideChangeRequestParams": {
+      "direction": "request",
+      "full": {
+        "approve": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "minimal": {
+        "approve": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": null
+      },
+      "nullable": [
+        "note"
+      ],
+      "omittable": [
+        "note"
+      ]
+    },
+    "DecideSeverityParams": {
+      "direction": "request",
+      "full": {
+        "approve": true,
+        "note": "x",
+        "request_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "approve": true,
+        "note": null,
+        "request_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "note"
+      ],
+      "omittable": [
+        "note"
+      ]
+    },
+    "DeleteAgentOverrideParams": {
+      "direction": "request",
+      "full": {
+        "agent_group": "mapping",
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EditThreatModelParams": {
+      "direction": "request",
+      "full": {
+        "base_version_id": "09090909-0909-0909-0909-090909090909",
+        "content": {
+          "application": {
+            "purpose": "x",
+            "type": "x"
+          },
+          "assets": [
+            {
+              "data_classes": [
+                "x"
+              ],
+              "id": "x",
+              "name": "x",
+              "sensitivity": "sensitive"
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "x",
+              "statement": "x"
+            }
+          ],
+          "attacker_profiles": [
+            {
+              "cannot": [
+                "x"
+              ],
+              "capabilities": [
+                "x"
+              ],
+              "entry_via": [
+                "x"
+              ],
+              "id": "x",
+              "position": "x"
+            }
+          ],
+          "entry_surfaces": [
+            {
+              "description": "x",
+              "exposure": "internet",
+              "id": "x",
+              "kind": "x"
+            }
+          ],
+          "not_a_vulnerability": [
+            {
+              "id": "x",
+              "scope": "x",
+              "statement": "x"
+            }
+          ],
+          "roles": [
+            {
+              "id": "x",
+              "name": "x",
+              "privileged": true
+            }
+          ],
+          "security_controls": [
+            {
+              "description": "x",
+              "id": "x",
+              "kind": "x",
+              "where": "x"
+            }
+          ],
+          "trust_boundaries": [
+            {
+              "description": "x",
+              "id": "x"
+            }
+          ]
+        },
+        "note": "x",
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "base_version_id": null,
+        "content": {
+          "application": {
+            "purpose": "x",
+            "type": "x"
+          },
+          "assets": [
+            {
+              "data_classes": [
+                "x"
+              ],
+              "id": "x",
+              "name": "x",
+              "sensitivity": "sensitive"
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "x",
+              "statement": "x"
+            }
+          ],
+          "attacker_profiles": [
+            {
+              "cannot": [
+                "x"
+              ],
+              "capabilities": [
+                "x"
+              ],
+              "entry_via": [
+                "x"
+              ],
+              "id": "x",
+              "position": "x"
+            }
+          ],
+          "entry_surfaces": [
+            {
+              "description": "x",
+              "exposure": "internet",
+              "id": "x",
+              "kind": "x"
+            }
+          ],
+          "not_a_vulnerability": [
+            {
+              "id": "x",
+              "scope": "x",
+              "statement": "x"
+            }
+          ],
+          "roles": [
+            {
+              "id": "x",
+              "name": "x",
+              "privileged": true
+            }
+          ],
+          "security_controls": [
+            {
+              "description": "x",
+              "id": "x",
+              "kind": "x",
+              "where": "x"
+            }
+          ],
+          "trust_boundaries": [
+            {
+              "description": "x",
+              "id": "x"
+            }
+          ]
+        },
+        "note": null,
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "base_version_id",
+        "note"
+      ],
+      "omittable": [
+        "base_version_id",
+        "note"
+      ]
+    },
+    "EffectiveScanConfig": {
+      "direction": "response",
+      "full": {
+        "branch": "x",
+        "cost_ceiling_micros": 1,
+        "decision_mode": "off",
+        "isolated_tests": true,
+        "manual_scans_per_day": 1,
+        "reverify_per_day": 1,
+        "token_ceiling": 1,
+        "wall_clock_limit_secs": 1
+      },
+      "minimal": {
+        "branch": "x",
+        "cost_ceiling_micros": 1,
+        "decision_mode": "off",
+        "isolated_tests": true,
+        "manual_scans_per_day": 1,
+        "reverify_per_day": 1,
+        "token_ceiling": null,
+        "wall_clock_limit_secs": 1
+      },
+      "nullable": [
+        "token_ceiling"
+      ],
+      "omittable": [
+        "token_ceiling"
+      ]
+    },
     "ErrorEnvelope": {
       "direction": "response",
       "full": {
@@ -703,6 +2428,150 @@
         "topic"
       ]
     },
+    "ExploitPath": {
+      "direction": "response",
+      "full": {
+        "attacker_control": "full",
+        "entry_point": "x",
+        "path_broken_at": {
+          "file": "x",
+          "line": 1,
+          "why": "x"
+        },
+        "sink": {
+          "file": "x",
+          "line": 1,
+          "note": "x"
+        },
+        "steps": [
+          {
+            "file": "x",
+            "line": 1,
+            "note": "x"
+          }
+        ]
+      },
+      "minimal": {
+        "attacker_control": "full",
+        "entry_point": null,
+        "path_broken_at": null,
+        "sink": null,
+        "steps": [
+          {
+            "file": "x",
+            "line": 1,
+            "note": "x"
+          }
+        ]
+      },
+      "nullable": [
+        "entry_point",
+        "path_broken_at",
+        "sink"
+      ],
+      "omittable": [
+        "entry_point",
+        "path_broken_at",
+        "sink"
+      ]
+    },
+    "FactAttackComplexity": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "low"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "low"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FactAttackRequirements": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "none"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "none"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FactImpact": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "none"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "none"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FactPrivilegesRequired": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "none"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "none"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FactReachability": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "network"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "network"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FactSensitiveData": {
+      "direction": "response",
+      "full": {
+        "asset_id": "x",
+        "reason": "x",
+        "value": "none"
+      },
+      "minimal": {
+        "asset_id": null,
+        "reason": "x",
+        "value": "none"
+      },
+      "nullable": [
+        "asset_id"
+      ],
+      "omittable": [
+        "asset_id"
+      ]
+    },
+    "FactUserInteraction": {
+      "direction": "response",
+      "full": {
+        "reason": "x",
+        "value": "none"
+      },
+      "minimal": {
+        "reason": "x",
+        "value": "none"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "FieldError": {
       "direction": "response",
       "full": {
@@ -715,6 +2584,907 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "Finding": {
+      "direction": "response",
+      "full": {
+        "accepted_risk_reason": "x",
+        "active_override": {
+          "created_at": "2026-12-18T10:00:00Z",
+          "decided_at": "2026-12-18T10:00:00Z",
+          "decided_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "decision_note": "x",
+          "finding_id": "09090909-0909-0909-0909-090909090909",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "proposed_severity": "info",
+          "reason": "x",
+          "requested_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "status": "pending"
+        },
+        "agent_class": "injection",
+        "assignee": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "changed_since_decision": true,
+        "computed_severity": "info",
+        "controls": [
+          {
+            "description": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "kind": "input_validation",
+            "status": "present",
+            "symbol": "x"
+          }
+        ],
+        "created_at": "2026-12-18T10:00:00Z",
+        "cvss_score": 7.5,
+        "cvss_vector": "x",
+        "cwe": "x",
+        "cwe_class": "x",
+        "description": "x",
+        "end_line": 1,
+        "entry_points": [
+          "x"
+        ],
+        "evidence": [
+          {
+            "commit_sha": "x",
+            "end_line": 1,
+            "excerpt": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "note": "x",
+            "position": 1,
+            "role": "source",
+            "start_line": 1
+          }
+        ],
+        "exploit_path": {
+          "attacker_control": "full",
+          "entry_point": "x",
+          "path_broken_at": {
+            "file": "x",
+            "line": 1,
+            "why": "x"
+          },
+          "sink": {
+            "file": "x",
+            "line": 1,
+            "note": "x"
+          },
+          "steps": [
+            {
+              "file": "x",
+              "line": 1,
+              "note": "x"
+            }
+          ]
+        },
+        "facts": {
+          "attack_complexity": {
+            "reason": "x",
+            "value": "low"
+          },
+          "attack_requirements": {
+            "reason": "x",
+            "value": "none"
+          },
+          "availability": {
+            "reason": "x",
+            "value": "none"
+          },
+          "confidentiality": {
+            "reason": "x",
+            "value": "none"
+          },
+          "integrity": {
+            "reason": "x",
+            "value": "none"
+          },
+          "privileges_required": {
+            "reason": "x",
+            "value": "none"
+          },
+          "reachability": {
+            "reason": "x",
+            "value": "network"
+          },
+          "sensitive_data": {
+            "asset_id": "x",
+            "reason": "x",
+            "value": "none"
+          },
+          "subsequent_availability": {
+            "reason": "x",
+            "value": "none"
+          },
+          "subsequent_confidentiality": {
+            "reason": "x",
+            "value": "none"
+          },
+          "subsequent_integrity": {
+            "reason": "x",
+            "value": "none"
+          },
+          "user_interaction": {
+            "reason": "x",
+            "value": "none"
+          }
+        },
+        "false_positive_reason": "x",
+        "file_path": "x",
+        "fingerprint": "x",
+        "first_seen_scan_id": "09090909-0909-0909-0909-090909090909",
+        "fix_proposal": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "impact": "x",
+        "is_regression": true,
+        "last_seen_scan_id": "09090909-0909-0909-0909-090909090909",
+        "last_verified_scan_id": "09090909-0909-0909-0909-090909090909",
+        "level": "code_only",
+        "needs_review_note": "x",
+        "needs_review_reason": "critic_undecided",
+        "number": 1,
+        "outcome": "exploitable",
+        "pending_override": {
+          "created_at": "2026-12-18T10:00:00Z",
+          "decided_at": "2026-12-18T10:00:00Z",
+          "decided_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "decision_note": "x",
+          "finding_id": "09090909-0909-0909-0909-090909090909",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "proposed_severity": "info",
+          "reason": "x",
+          "requested_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "status": "pending"
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "report_language": "x",
+        "review_date": "x",
+        "severity": "info",
+        "severity_rule_version": 1,
+        "start_line": 1,
+        "state": "new",
+        "state_changed_at": "2026-12-18T10:00:00Z",
+        "state_changed_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "submodule_path": "x",
+        "symbol": "x",
+        "test": {
+          "framework": "vitest",
+          "last_result": "demonstrated",
+          "runs": 1
+        },
+        "threat_model_unapproved": true,
+        "title": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "accepted_risk_reason": null,
+        "active_override": null,
+        "agent_class": "injection",
+        "assignee": null,
+        "changed_since_decision": true,
+        "computed_severity": "info",
+        "controls": [
+          {
+            "description": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "kind": "input_validation",
+            "status": "present",
+            "symbol": "x"
+          }
+        ],
+        "created_at": "2026-12-18T10:00:00Z",
+        "cvss_score": null,
+        "cvss_vector": null,
+        "cwe": "x",
+        "cwe_class": "x",
+        "description": null,
+        "end_line": null,
+        "entry_points": [
+          "x"
+        ],
+        "evidence": [
+          {
+            "commit_sha": "x",
+            "end_line": 1,
+            "excerpt": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "note": "x",
+            "position": 1,
+            "role": "source",
+            "start_line": 1
+          }
+        ],
+        "exploit_path": null,
+        "facts": null,
+        "false_positive_reason": null,
+        "file_path": "x",
+        "fingerprint": "x",
+        "first_seen_scan_id": "09090909-0909-0909-0909-090909090909",
+        "fix_proposal": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "impact": null,
+        "is_regression": true,
+        "last_seen_scan_id": "09090909-0909-0909-0909-090909090909",
+        "last_verified_scan_id": null,
+        "level": "code_only",
+        "needs_review_note": null,
+        "needs_review_reason": null,
+        "number": 1,
+        "outcome": "exploitable",
+        "pending_override": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "report_language": null,
+        "review_date": null,
+        "severity": "info",
+        "severity_rule_version": 1,
+        "start_line": null,
+        "state": "new",
+        "state_changed_at": "2026-12-18T10:00:00Z",
+        "state_changed_by": null,
+        "submodule_path": null,
+        "symbol": null,
+        "test": null,
+        "threat_model_unapproved": true,
+        "title": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "nullable": [
+        "accepted_risk_reason",
+        "active_override",
+        "assignee",
+        "cvss_score",
+        "cvss_vector",
+        "description",
+        "end_line",
+        "exploit_path",
+        "facts",
+        "false_positive_reason",
+        "fix_proposal",
+        "impact",
+        "last_verified_scan_id",
+        "needs_review_note",
+        "needs_review_reason",
+        "pending_override",
+        "report_language",
+        "review_date",
+        "start_line",
+        "state_changed_by",
+        "submodule_path",
+        "symbol",
+        "test"
+      ],
+      "omittable": [
+        "accepted_risk_reason",
+        "active_override",
+        "assignee",
+        "cvss_score",
+        "cvss_vector",
+        "description",
+        "end_line",
+        "exploit_path",
+        "facts",
+        "false_positive_reason",
+        "fix_proposal",
+        "impact",
+        "last_verified_scan_id",
+        "needs_review_note",
+        "needs_review_reason",
+        "pending_override",
+        "report_language",
+        "review_date",
+        "start_line",
+        "state_changed_by",
+        "submodule_path",
+        "symbol",
+        "test"
+      ]
+    },
+    "FindingComment": {
+      "direction": "response",
+      "full": {
+        "author": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "body": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "edited_at": "2026-12-18T10:00:00Z",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "author": null,
+        "body": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "edited_at": null,
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "author",
+        "edited_at"
+      ],
+      "omittable": [
+        "author"
+      ]
+    },
+    "FindingEvent": {
+      "direction": "response",
+      "full": {
+        "actor": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "actor_kind": "user",
+        "data": {
+          "k": 1
+        },
+        "id": 1,
+        "kind": "created",
+        "occurred_at": "2026-12-18T10:00:00Z",
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "actor": null,
+        "actor_kind": "user",
+        "data": null,
+        "id": 1,
+        "kind": "created",
+        "occurred_at": "2026-12-18T10:00:00Z",
+        "scan_id": null
+      },
+      "nullable": [
+        "actor",
+        "data",
+        "scan_id"
+      ],
+      "omittable": [
+        "actor",
+        "scan_id"
+      ]
+    },
+    "FindingEvidence": {
+      "direction": "response",
+      "full": {
+        "commit_sha": "x",
+        "end_line": 1,
+        "excerpt": "x",
+        "file_path": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x",
+        "position": 1,
+        "role": "source",
+        "start_line": 1
+      },
+      "minimal": {
+        "commit_sha": null,
+        "end_line": null,
+        "excerpt": "x",
+        "file_path": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": null,
+        "position": 1,
+        "role": "source",
+        "start_line": null
+      },
+      "nullable": [
+        "commit_sha",
+        "end_line",
+        "file_path",
+        "note",
+        "start_line"
+      ],
+      "omittable": [
+        "commit_sha",
+        "end_line",
+        "file_path",
+        "note",
+        "start_line"
+      ]
+    },
+    "FindingFacts": {
+      "direction": "response",
+      "full": {
+        "attack_complexity": {
+          "reason": "x",
+          "value": "low"
+        },
+        "attack_requirements": {
+          "reason": "x",
+          "value": "none"
+        },
+        "availability": {
+          "reason": "x",
+          "value": "none"
+        },
+        "confidentiality": {
+          "reason": "x",
+          "value": "none"
+        },
+        "integrity": {
+          "reason": "x",
+          "value": "none"
+        },
+        "privileges_required": {
+          "reason": "x",
+          "value": "none"
+        },
+        "reachability": {
+          "reason": "x",
+          "value": "network"
+        },
+        "sensitive_data": {
+          "asset_id": "x",
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_availability": {
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_confidentiality": {
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_integrity": {
+          "reason": "x",
+          "value": "none"
+        },
+        "user_interaction": {
+          "reason": "x",
+          "value": "none"
+        }
+      },
+      "minimal": {
+        "attack_complexity": {
+          "reason": "x",
+          "value": "low"
+        },
+        "attack_requirements": {
+          "reason": "x",
+          "value": "none"
+        },
+        "availability": {
+          "reason": "x",
+          "value": "none"
+        },
+        "confidentiality": {
+          "reason": "x",
+          "value": "none"
+        },
+        "integrity": {
+          "reason": "x",
+          "value": "none"
+        },
+        "privileges_required": {
+          "reason": "x",
+          "value": "none"
+        },
+        "reachability": {
+          "reason": "x",
+          "value": "network"
+        },
+        "sensitive_data": {
+          "asset_id": "x",
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_availability": {
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_confidentiality": {
+          "reason": "x",
+          "value": "none"
+        },
+        "subsequent_integrity": {
+          "reason": "x",
+          "value": "none"
+        },
+        "user_interaction": {
+          "reason": "x",
+          "value": "none"
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "FindingGetParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "number": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "id": null,
+        "number": null,
+        "project_id": null
+      },
+      "nullable": [
+        "id",
+        "number",
+        "project_id"
+      ],
+      "omittable": [
+        "id",
+        "number",
+        "project_id"
+      ]
+    },
+    "FindingHistoryQuery": {
+      "direction": "request",
+      "full": {
+        "before_id": 1,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "limit": 1
+      },
+      "minimal": {
+        "before_id": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "limit": null
+      },
+      "nullable": [
+        "before_id",
+        "limit"
+      ],
+      "omittable": [
+        "before_id",
+        "limit"
+      ]
+    },
+    "FindingHistoryResponse": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "actor": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "actor_kind": "user",
+            "data": {
+              "k": 1
+            },
+            "id": 1,
+            "kind": "created",
+            "occurred_at": "2026-12-18T10:00:00Z",
+            "scan_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "next_before_id": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "actor": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "actor_kind": "user",
+            "data": {
+              "k": 1
+            },
+            "id": 1,
+            "kind": "created",
+            "occurred_at": "2026-12-18T10:00:00Z",
+            "scan_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "next_before_id": null
+      },
+      "nullable": [
+        "next_before_id"
+      ],
+      "omittable": [
+        "next_before_id"
+      ]
+    },
+    "FindingListItem": {
+      "direction": "response",
+      "full": {
+        "agent_class": "injection",
+        "assignee": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "changed_since_decision": true,
+        "computed_severity": "info",
+        "cwe": "x",
+        "file_path": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "is_regression": true,
+        "level": "code_only",
+        "needs_review_reason": "critic_undecided",
+        "number": 1,
+        "outcome": "exploitable",
+        "override_active": true,
+        "review_date": "x",
+        "severity": "info",
+        "state": "new",
+        "submodule_path": "x",
+        "symbol": "x",
+        "threat_model_unapproved": true,
+        "title": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "agent_class": "injection",
+        "assignee": null,
+        "changed_since_decision": true,
+        "computed_severity": "info",
+        "cwe": "x",
+        "file_path": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "is_regression": true,
+        "level": "code_only",
+        "needs_review_reason": null,
+        "number": 1,
+        "outcome": "exploitable",
+        "override_active": true,
+        "review_date": null,
+        "severity": "info",
+        "state": "new",
+        "submodule_path": null,
+        "symbol": null,
+        "threat_model_unapproved": true,
+        "title": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "nullable": [
+        "assignee",
+        "needs_review_reason",
+        "review_date",
+        "submodule_path",
+        "symbol"
+      ],
+      "omittable": [
+        "assignee",
+        "needs_review_reason",
+        "review_date",
+        "submodule_path",
+        "symbol"
+      ]
+    },
+    "FindingListQuery": {
+      "direction": "request",
+      "full": {
+        "assignee_id": "09090909-0909-0909-0909-090909090909",
+        "changed_since_decision": true,
+        "classes": [
+          "injection"
+        ],
+        "levels": [
+          "code_only"
+        ],
+        "outcomes": [
+          "exploitable"
+        ],
+        "page": 1,
+        "path_prefix": "x",
+        "per_page": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "q": "x",
+        "regression": true,
+        "review_due": true,
+        "severities": [
+          "info"
+        ],
+        "sort": "severity",
+        "states": [
+          "new"
+        ]
+      },
+      "minimal": {
+        "assignee_id": null,
+        "changed_since_decision": null,
+        "classes": [],
+        "levels": [],
+        "outcomes": [],
+        "page": null,
+        "path_prefix": null,
+        "per_page": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "q": null,
+        "regression": null,
+        "review_due": null,
+        "severities": [],
+        "sort": null,
+        "states": []
+      },
+      "nullable": [
+        "assignee_id",
+        "changed_since_decision",
+        "page",
+        "path_prefix",
+        "per_page",
+        "q",
+        "regression",
+        "review_due",
+        "sort"
+      ],
+      "omittable": [
+        "assignee_id",
+        "changed_since_decision",
+        "classes",
+        "levels",
+        "outcomes",
+        "page",
+        "path_prefix",
+        "per_page",
+        "q",
+        "regression",
+        "review_due",
+        "severities",
+        "sort",
+        "states"
+      ]
+    },
+    "FindingTest": {
+      "direction": "response",
+      "full": {
+        "code": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_scan_id": "09090909-0909-0909-0909-090909090909",
+        "file_path": "x",
+        "framework": "vitest",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "review": {
+          "k": 1
+        },
+        "target_package": "x"
+      },
+      "minimal": {
+        "code": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_scan_id": "09090909-0909-0909-0909-090909090909",
+        "file_path": "x",
+        "framework": "vitest",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "review": null,
+        "target_package": null
+      },
+      "nullable": [
+        "review",
+        "target_package"
+      ],
+      "omittable": [
+        "target_package"
+      ]
+    },
+    "FindingTestResponse": {
+      "direction": "response",
+      "full": {
+        "runs": [
+          {
+            "created_at": "2026-12-18T10:00:00Z",
+            "duration_ms": 1,
+            "exit_code": 1,
+            "id": "09090909-0909-0909-0909-090909090909",
+            "output_tail": "x",
+            "purpose": "confirm",
+            "result": "demonstrated",
+            "scan_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "test": {
+          "code": "x",
+          "created_at": "2026-12-18T10:00:00Z",
+          "created_scan_id": "09090909-0909-0909-0909-090909090909",
+          "file_path": "x",
+          "framework": "vitest",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "review": {
+            "k": 1
+          },
+          "target_package": "x"
+        }
+      },
+      "minimal": {
+        "runs": [
+          {
+            "created_at": "2026-12-18T10:00:00Z",
+            "duration_ms": 1,
+            "exit_code": 1,
+            "id": "09090909-0909-0909-0909-090909090909",
+            "output_tail": "x",
+            "purpose": "confirm",
+            "result": "demonstrated",
+            "scan_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "test": null
+      },
+      "nullable": [
+        "test"
+      ],
+      "omittable": [
+        "test"
+      ]
+    },
+    "FindingTestRun": {
+      "direction": "response",
+      "full": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "duration_ms": 1,
+        "exit_code": 1,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "output_tail": "x",
+        "purpose": "confirm",
+        "result": "demonstrated",
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "duration_ms": null,
+        "exit_code": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "output_tail": null,
+        "purpose": "confirm",
+        "result": "demonstrated",
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "duration_ms",
+        "exit_code",
+        "output_tail"
+      ],
+      "omittable": [
+        "duration_ms",
+        "exit_code",
+        "output_tail"
+      ]
+    },
+    "FindingTestSummary": {
+      "direction": "response",
+      "full": {
+        "framework": "vitest",
+        "last_result": "demonstrated",
+        "runs": 1
+      },
+      "minimal": {
+        "framework": "vitest",
+        "last_result": null,
+        "runs": 1
+      },
+      "nullable": [
+        "last_result"
+      ],
+      "omittable": [
+        "last_result"
+      ]
     },
     "GithubCredential": {
       "direction": "response",
@@ -835,6 +3605,321 @@
       "nullable": [],
       "omittable": []
     },
+    "JobAccepted": {
+      "direction": "response",
+      "full": {
+        "job_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "job_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "LlmCallInfo": {
+      "direction": "response",
+      "full": {
+        "agent_group": "mapping",
+        "attempt": 1,
+        "cost_micros": 1,
+        "cost_source": "computed",
+        "created_at": "2026-12-18T10:00:00Z",
+        "has_payload": true,
+        "id": 1,
+        "input_tokens": 1,
+        "latency_ms": 1,
+        "model_name": "x",
+        "outcome": "ok",
+        "output_tokens": 1,
+        "prompt_id": "x",
+        "prompt_version": "x",
+        "seed_applied": true,
+        "task_id": "09090909-0909-0909-0909-090909090909",
+        "temperature_applied": true
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "attempt": 1,
+        "cost_micros": 1,
+        "cost_source": "computed",
+        "created_at": "2026-12-18T10:00:00Z",
+        "has_payload": true,
+        "id": 1,
+        "input_tokens": null,
+        "latency_ms": 1,
+        "model_name": "x",
+        "outcome": "ok",
+        "output_tokens": null,
+        "prompt_id": "x",
+        "prompt_version": "x",
+        "seed_applied": true,
+        "task_id": null,
+        "temperature_applied": true
+      },
+      "nullable": [
+        "input_tokens",
+        "output_tokens",
+        "task_id"
+      ],
+      "omittable": [
+        "input_tokens",
+        "output_tokens",
+        "task_id"
+      ]
+    },
+    "LlmCallsQuery": {
+      "direction": "request",
+      "full": {
+        "before_id": 1,
+        "limit": 1,
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "before_id": null,
+        "limit": null,
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "before_id",
+        "limit"
+      ],
+      "omittable": [
+        "before_id",
+        "limit"
+      ]
+    },
+    "LlmCallsResponse": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "agent_group": "mapping",
+            "attempt": 1,
+            "cost_micros": 1,
+            "cost_source": "computed",
+            "created_at": "2026-12-18T10:00:00Z",
+            "has_payload": true,
+            "id": 1,
+            "input_tokens": 1,
+            "latency_ms": 1,
+            "model_name": "x",
+            "outcome": "ok",
+            "output_tokens": 1,
+            "prompt_id": "x",
+            "prompt_version": "x",
+            "seed_applied": true,
+            "task_id": "09090909-0909-0909-0909-090909090909",
+            "temperature_applied": true
+          }
+        ],
+        "next_before_id": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "agent_group": "mapping",
+            "attempt": 1,
+            "cost_micros": 1,
+            "cost_source": "computed",
+            "created_at": "2026-12-18T10:00:00Z",
+            "has_payload": true,
+            "id": 1,
+            "input_tokens": 1,
+            "latency_ms": 1,
+            "model_name": "x",
+            "outcome": "ok",
+            "output_tokens": 1,
+            "prompt_id": "x",
+            "prompt_version": "x",
+            "seed_applied": true,
+            "task_id": "09090909-0909-0909-0909-090909090909",
+            "temperature_applied": true
+          }
+        ],
+        "next_before_id": null
+      },
+      "nullable": [
+        "next_before_id"
+      ],
+      "omittable": [
+        "next_before_id"
+      ]
+    },
+    "LlmConnector": {
+      "direction": "response",
+      "full": {
+        "allow_private_network": true,
+        "anthropic_version": "x",
+        "base_url": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "key_hint": "x",
+        "kind": "openai_compat",
+        "last_test_details": {
+          "k": 1
+        },
+        "last_test_status": "untested",
+        "last_tested_at": "2026-12-18T10:00:00Z",
+        "max_concurrency": 1,
+        "model_count": 1,
+        "name": "x",
+        "systemone_path": "x",
+        "timeout_secs": 1,
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "allow_private_network": true,
+        "anthropic_version": null,
+        "base_url": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_by": null,
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "key_hint": null,
+        "kind": "openai_compat",
+        "last_test_details": null,
+        "last_test_status": "untested",
+        "last_tested_at": null,
+        "max_concurrency": 1,
+        "model_count": 1,
+        "name": "x",
+        "systemone_path": null,
+        "timeout_secs": 1,
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "nullable": [
+        "anthropic_version",
+        "created_by",
+        "key_hint",
+        "last_test_details",
+        "last_tested_at",
+        "systemone_path"
+      ],
+      "omittable": [
+        "anthropic_version",
+        "created_by",
+        "key_hint",
+        "last_test_details",
+        "systemone_path"
+      ]
+    },
+    "LlmModel": {
+      "direction": "response",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "context_tokens": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "display_name": "x",
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "max_output_tokens": 1,
+        "model_name": "x",
+        "price_cache_read": 1,
+        "price_cache_write": 1,
+        "price_input": 1,
+        "price_output": 1,
+        "price_source": "manual",
+        "price_updated_at": "2026-12-18T10:00:00Z",
+        "supports_json_schema": true,
+        "supports_sampling_params": true,
+        "supports_seed": true,
+        "supports_tools": true,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "weights_digest": "x"
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "context_tokens": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "display_name": "x",
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "max_output_tokens": 1,
+        "model_name": "x",
+        "price_cache_read": null,
+        "price_cache_write": null,
+        "price_input": null,
+        "price_output": null,
+        "price_source": "manual",
+        "price_updated_at": null,
+        "supports_json_schema": true,
+        "supports_sampling_params": true,
+        "supports_seed": true,
+        "supports_tools": true,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "weights_digest": null
+      },
+      "nullable": [
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "price_updated_at",
+        "weights_digest"
+      ],
+      "omittable": [
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "weights_digest"
+      ]
+    },
+    "LlmModelListQuery": {
+      "direction": "request",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "LlmPayload": {
+      "direction": "response",
+      "full": {
+        "call_id": 1,
+        "expires_at": "2026-12-18T10:00:00Z",
+        "request": {
+          "k": 1
+        },
+        "response": {
+          "k": 1
+        }
+      },
+      "minimal": {
+        "call_id": 1,
+        "expires_at": "2026-12-18T10:00:00Z",
+        "request": null,
+        "response": null
+      },
+      "nullable": [
+        "request",
+        "response"
+      ],
+      "omittable": [
+        "request",
+        "response"
+      ]
+    },
+    "LlmPayloadParams": {
+      "direction": "request",
+      "full": {
+        "call_id": 1
+      },
+      "minimal": {
+        "call_id": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "LoginResponse": {
       "direction": "response",
       "full": {
@@ -950,6 +4035,27 @@
       "nullable": [],
       "omittable": []
     },
+    "ModelRef": {
+      "direction": "response",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "connector_name": "x",
+        "display_name": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "usable": true
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "connector_name": "x",
+        "display_name": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "usable": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "NoParams": {
       "direction": "request",
       "full": {},
@@ -964,6 +4070,181 @@
       },
       "minimal": {
         "ok": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "Page<AnalyserHitInfo>": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "advisory_id": "x",
+            "cwe": [
+              "x"
+            ],
+            "disposition": "pending",
+            "end_line": 1,
+            "file_path": "x",
+            "id": 1,
+            "message": "x",
+            "package": "x",
+            "package_version": "x",
+            "rule_id": "x",
+            "start_line": 1,
+            "tool": "semgrep",
+            "tool_severity": "x"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "advisory_id": "x",
+            "cwe": [
+              "x"
+            ],
+            "disposition": "pending",
+            "end_line": 1,
+            "file_path": "x",
+            "id": 1,
+            "message": "x",
+            "package": "x",
+            "package_version": "x",
+            "rule_id": "x",
+            "start_line": 1,
+            "tool": "semgrep",
+            "tool_severity": "x"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "Page<Candidate>": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "agent_class": "injection",
+            "claim": "x",
+            "created_at": "2026-12-18T10:00:00Z",
+            "cwe": "x",
+            "end_line": 1,
+            "file_path": "x",
+            "finding_id": "09090909-0909-0909-0909-090909090909",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "start_line": 1,
+            "status": "pending",
+            "symbol": "x",
+            "title": "x"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "agent_class": "injection",
+            "claim": "x",
+            "created_at": "2026-12-18T10:00:00Z",
+            "cwe": "x",
+            "end_line": 1,
+            "file_path": "x",
+            "finding_id": "09090909-0909-0909-0909-090909090909",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "start_line": 1,
+            "status": "pending",
+            "symbol": "x",
+            "title": "x"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "Page<FindingListItem>": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "agent_class": "injection",
+            "assignee": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "changed_since_decision": true,
+            "computed_severity": "info",
+            "cwe": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "is_regression": true,
+            "level": "code_only",
+            "needs_review_reason": "critic_undecided",
+            "number": 1,
+            "outcome": "exploitable",
+            "override_active": true,
+            "review_date": "x",
+            "severity": "info",
+            "state": "new",
+            "submodule_path": "x",
+            "symbol": "x",
+            "threat_model_unapproved": true,
+            "title": "x",
+            "updated_at": "2026-12-18T10:00:00Z"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "agent_class": "injection",
+            "assignee": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "changed_since_decision": true,
+            "computed_severity": "info",
+            "cwe": "x",
+            "file_path": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "is_regression": true,
+            "level": "code_only",
+            "needs_review_reason": "critic_undecided",
+            "number": 1,
+            "outcome": "exploitable",
+            "override_active": true,
+            "review_date": "x",
+            "severity": "info",
+            "state": "new",
+            "submodule_path": "x",
+            "symbol": "x",
+            "threat_model_unapproved": true,
+            "title": "x",
+            "updated_at": "2026-12-18T10:00:00Z"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
       },
       "nullable": [],
       "omittable": []
@@ -985,6 +4266,9 @@
             "name": "Web shop",
             "output_language": "en",
             "repo_url": "https://github.com/example/web-shop",
+            "repo_visibility": "public",
+            "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
+            "scan_ready": true,
             "slug": "web-shop",
             "stage_url": "https://stage.example.test",
             "updated_at": "2026-12-18T10:00:00Z"
@@ -1009,6 +4293,9 @@
             "name": "Web shop",
             "output_language": "en",
             "repo_url": "https://github.com/example/web-shop",
+            "repo_visibility": "public",
+            "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
+            "scan_ready": true,
             "slug": "web-shop",
             "stage_url": "https://stage.example.test",
             "updated_at": "2026-12-18T10:00:00Z"
@@ -1170,6 +4457,44 @@
       "nullable": [],
       "omittable": []
     },
+    "PathBreak": {
+      "direction": "response",
+      "full": {
+        "file": "x",
+        "line": 1,
+        "why": "x"
+      },
+      "minimal": {
+        "file": "x",
+        "line": null,
+        "why": "x"
+      },
+      "nullable": [
+        "line"
+      ],
+      "omittable": [
+        "line"
+      ]
+    },
+    "PathStep": {
+      "direction": "response",
+      "full": {
+        "file": "x",
+        "line": 1,
+        "note": "x"
+      },
+      "minimal": {
+        "file": "x",
+        "line": null,
+        "note": "x"
+      },
+      "nullable": [
+        "line"
+      ],
+      "omittable": [
+        "line"
+      ]
+    },
     "PingParams": {
       "direction": "request",
       "full": {
@@ -1217,6 +4542,9 @@
         "name": "Web shop",
         "output_language": "en",
         "repo_url": "https://github.com/example/web-shop",
+        "repo_visibility": "public",
+        "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
+        "scan_ready": true,
         "slug": "web-shop",
         "stage_url": "https://stage.example.test",
         "updated_at": "2026-12-18T10:00:00Z"
@@ -1231,12 +4559,16 @@
         "name": "Web shop",
         "output_language": "en",
         "repo_url": "https://github.com/example/web-shop",
+        "repo_visibility": "public",
+        "repo_visibility_checked_at": null,
+        "scan_ready": true,
         "slug": "web-shop",
         "stage_url": null,
         "updated_at": "2026-12-18T10:00:00Z"
       },
       "nullable": [
         "github_credential",
+        "repo_visibility_checked_at",
         "stage_url"
       ],
       "omittable": [
@@ -1313,6 +4645,210 @@
         "added_by"
       ]
     },
+    "ProjectRegistry": {
+      "direction": "response",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "npm",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "scope": "x",
+        "token_hint": "x",
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "url": "x"
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "npm",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "scope": null,
+        "token_hint": null,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": null,
+        "url": "x"
+      },
+      "nullable": [
+        "scope",
+        "token_hint",
+        "updated_by"
+      ],
+      "omittable": [
+        "scope",
+        "token_hint",
+        "updated_by"
+      ]
+    },
+    "ProjectScanConfig": {
+      "direction": "response",
+      "full": {
+        "admin": {
+          "build_command": "x",
+          "extra_egress_hosts": [
+            "x"
+          ],
+          "install_command": "x"
+        },
+        "branch": "x",
+        "build_mode": "auto",
+        "cost_ceiling_micros": 1,
+        "decision_gate_passed": true,
+        "decision_mode": "inherit",
+        "deprioritised_paths": [
+          "x"
+        ],
+        "effective": {
+          "branch": "x",
+          "cost_ceiling_micros": 1,
+          "decision_mode": "off",
+          "isolated_tests": true,
+          "manual_scans_per_day": 1,
+          "reverify_per_day": 1,
+          "token_ceiling": 1,
+          "wall_clock_limit_secs": 1
+        },
+        "ignore_install_scripts": true,
+        "install_mode": "auto",
+        "isolated_tests": true,
+        "manual_scans_per_day": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reverify_per_day": 1,
+        "submodules": "list",
+        "token_ceiling": 1,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "wall_clock_limit_secs": 1
+      },
+      "minimal": {
+        "admin": null,
+        "branch": null,
+        "build_mode": "auto",
+        "cost_ceiling_micros": null,
+        "decision_gate_passed": true,
+        "decision_mode": "inherit",
+        "deprioritised_paths": [
+          "x"
+        ],
+        "effective": {
+          "branch": "x",
+          "cost_ceiling_micros": 1,
+          "decision_mode": "off",
+          "isolated_tests": true,
+          "manual_scans_per_day": 1,
+          "reverify_per_day": 1,
+          "token_ceiling": 1,
+          "wall_clock_limit_secs": 1
+        },
+        "ignore_install_scripts": true,
+        "install_mode": "auto",
+        "isolated_tests": null,
+        "manual_scans_per_day": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reverify_per_day": null,
+        "submodules": "list",
+        "token_ceiling": null,
+        "updated_at": null,
+        "updated_by": null,
+        "wall_clock_limit_secs": null
+      },
+      "nullable": [
+        "admin",
+        "branch",
+        "cost_ceiling_micros",
+        "isolated_tests",
+        "manual_scans_per_day",
+        "reverify_per_day",
+        "token_ceiling",
+        "updated_at",
+        "updated_by",
+        "wall_clock_limit_secs"
+      ],
+      "omittable": [
+        "admin",
+        "branch",
+        "cost_ceiling_micros",
+        "isolated_tests",
+        "manual_scans_per_day",
+        "reverify_per_day",
+        "token_ceiling",
+        "updated_by",
+        "wall_clock_limit_secs"
+      ]
+    },
+    "ProjectScanConfigAdmin": {
+      "direction": "response",
+      "full": {
+        "build_command": "x",
+        "extra_egress_hosts": [
+          "x"
+        ],
+        "install_command": "x"
+      },
+      "minimal": {
+        "build_command": null,
+        "extra_egress_hosts": [
+          "x"
+        ],
+        "install_command": null
+      },
+      "nullable": [
+        "build_command",
+        "install_command"
+      ],
+      "omittable": [
+        "build_command",
+        "install_command"
+      ]
+    },
+    "ProposeSeverityParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x",
+        "severity": "info"
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x",
+        "severity": "info"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ProtectingControl": {
+      "direction": "response",
+      "full": {
+        "description": "x",
+        "file_path": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "input_validation",
+        "status": "present",
+        "symbol": "x"
+      },
+      "minimal": {
+        "description": "x",
+        "file_path": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "input_validation",
+        "status": "present",
+        "symbol": null
+      },
+      "nullable": [
+        "file_path",
+        "symbol"
+      ],
+      "omittable": [
+        "file_path",
+        "symbol"
+      ]
+    },
     "ProtocolErrorMessage": {
       "direction": "response",
       "full": {
@@ -1373,6 +4909,46 @@
       "nullable": [],
       "omittable": []
     },
+    "PutAgentConfigParams": {
+      "direction": "request",
+      "full": {
+        "agent_group": "mapping",
+        "decision_engine": "systemone",
+        "ensemble_models": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "fallback_models": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "max_iterations": 1,
+        "max_output_tokens": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "decision_engine": null,
+        "ensemble_models": [],
+        "fallback_models": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "max_iterations": null,
+        "max_output_tokens": null,
+        "project_id": null
+      },
+      "nullable": [
+        "decision_engine",
+        "max_iterations",
+        "max_output_tokens",
+        "project_id"
+      ],
+      "omittable": [
+        "decision_engine",
+        "ensemble_models",
+        "max_iterations",
+        "max_output_tokens",
+        "project_id"
+      ]
+    },
     "PutMemberParams": {
       "direction": "request",
       "full": {
@@ -1387,6 +4963,64 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "PutRegistryParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "npm",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "scope": "x",
+        "token": "x",
+        "url": "x"
+      },
+      "minimal": {
+        "id": null,
+        "kind": "npm",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "scope": null,
+        "url": "x"
+      },
+      "nullable": [
+        "id",
+        "scope",
+        "token"
+      ],
+      "omittable": [
+        "id",
+        "scope",
+        "token"
+      ]
+    },
+    "PutScheduleParams": {
+      "direction": "request",
+      "full": {
+        "branch": "x",
+        "cron": "x",
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "time_zone": "x"
+      },
+      "minimal": {
+        "branch": null,
+        "cron": "x",
+        "enabled": false,
+        "id": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "time_zone": null
+      },
+      "nullable": [
+        "branch",
+        "id",
+        "time_zone"
+      ],
+      "omittable": [
+        "branch",
+        "enabled",
+        "id",
+        "time_zone"
+      ]
     },
     "ReauthRequest": {
       "direction": "request",
@@ -1472,6 +5106,19 @@
         "generated_at"
       ]
     },
+    "RejectThreatModelParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "RenamePasskeyParams": {
       "direction": "request",
       "full": {
@@ -1506,6 +5153,787 @@
       "omittable": [
         "params"
       ]
+    },
+    "ResolveReviewParams": {
+      "direction": "request",
+      "full": {
+        "action": "confirm",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "minimal": {
+        "action": "confirm",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": null
+      },
+      "nullable": [
+        "note"
+      ],
+      "omittable": [
+        "note"
+      ]
+    },
+    "ResolvedAgentGroup": {
+      "direction": "response",
+      "full": {
+        "agent_group": "mapping",
+        "config": {
+          "agent_group": "mapping",
+          "decision_engine": "systemone",
+          "ensemble_models": [
+            {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            }
+          ],
+          "fallback_models": [
+            {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            }
+          ],
+          "id": "09090909-0909-0909-0909-090909090909",
+          "max_iterations": 1,
+          "max_output_tokens": 1,
+          "project_id": "09090909-0909-0909-0909-090909090909",
+          "updated_at": "2026-12-18T10:00:00Z",
+          "updated_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          }
+        },
+        "problems": [
+          "x"
+        ],
+        "source": "x"
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "config": null,
+        "problems": [
+          "x"
+        ],
+        "source": "x"
+      },
+      "nullable": [
+        "config"
+      ],
+      "omittable": [
+        "config"
+      ]
+    },
+    "ReverifyParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": "x"
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "note": null
+      },
+      "nullable": [
+        "note"
+      ],
+      "omittable": [
+        "note"
+      ]
+    },
+    "Scan": {
+      "direction": "response",
+      "full": {
+        "branch": "x",
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "cancel_requested_at": "2026-12-18T10:00:00Z",
+        "cancel_requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "commit_sha": "x",
+        "config_snapshot": {
+          "k": 1
+        },
+        "created_at": "2026-12-18T10:00:00Z",
+        "error": "x",
+        "error_code": "repository_not_public",
+        "estimate": {
+          "k": 1
+        },
+        "finished_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "full",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "phase": "queued",
+        "phases": [
+          {
+            "detail": {
+              "k": 1
+            },
+            "finished_at": "2026-12-18T10:00:00Z",
+            "phase": "queued",
+            "started_at": "2026-12-18T10:00:00Z",
+            "status": "pending"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "schedule_id": "09090909-0909-0909-0909-090909090909",
+        "started_at": "2026-12-18T10:00:00Z",
+        "status": "queued",
+        "submodules": [
+          {
+            "commit_sha": "x",
+            "path": "x",
+            "repo": "x",
+            "status": "fetched",
+            "url_host": "x"
+          }
+        ],
+        "summary": {
+          "k": 1
+        },
+        "target_finding_id": "09090909-0909-0909-0909-090909090909",
+        "threat_model_unapproved": true,
+        "threat_model_version_id": "09090909-0909-0909-0909-090909090909",
+        "trigger": "manual"
+      },
+      "minimal": {
+        "branch": "x",
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "cancel_requested_at": null,
+        "cancel_requested_by": null,
+        "commit_sha": null,
+        "config_snapshot": null,
+        "created_at": "2026-12-18T10:00:00Z",
+        "error": null,
+        "error_code": null,
+        "estimate": null,
+        "finished_at": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "full",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "phase": "queued",
+        "phases": [
+          {
+            "detail": {
+              "k": 1
+            },
+            "finished_at": "2026-12-18T10:00:00Z",
+            "phase": "queued",
+            "started_at": "2026-12-18T10:00:00Z",
+            "status": "pending"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "requested_by": null,
+        "schedule_id": null,
+        "started_at": null,
+        "status": "queued",
+        "submodules": [
+          {
+            "commit_sha": "x",
+            "path": "x",
+            "repo": "x",
+            "status": "fetched",
+            "url_host": "x"
+          }
+        ],
+        "summary": null,
+        "target_finding_id": null,
+        "threat_model_unapproved": true,
+        "threat_model_version_id": null,
+        "trigger": "manual"
+      },
+      "nullable": [
+        "cancel_requested_at",
+        "cancel_requested_by",
+        "commit_sha",
+        "config_snapshot",
+        "error",
+        "error_code",
+        "estimate",
+        "finished_at",
+        "requested_by",
+        "schedule_id",
+        "started_at",
+        "summary",
+        "target_finding_id",
+        "threat_model_version_id"
+      ],
+      "omittable": [
+        "cancel_requested_by",
+        "commit_sha",
+        "error",
+        "error_code",
+        "estimate",
+        "requested_by",
+        "schedule_id",
+        "summary",
+        "target_finding_id",
+        "threat_model_version_id"
+      ]
+    },
+    "ScanBudget": {
+      "direction": "response",
+      "full": {
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_reserved_micros": 1,
+        "cost_spent_micros": 1,
+        "token_ceiling": 1,
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "minimal": {
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_reserved_micros": 1,
+        "cost_spent_micros": 1,
+        "token_ceiling": null,
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "nullable": [
+        "token_ceiling"
+      ],
+      "omittable": [
+        "token_ceiling"
+      ]
+    },
+    "ScanCoverageQuery": {
+      "direction": "request",
+      "full": {
+        "gaps_only": true,
+        "page": 1,
+        "path_prefix": "x",
+        "per_page": 1,
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "gaps_only": false,
+        "page": null,
+        "path_prefix": null,
+        "per_page": null,
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "page",
+        "path_prefix",
+        "per_page"
+      ],
+      "omittable": [
+        "gaps_only",
+        "page",
+        "path_prefix",
+        "per_page"
+      ]
+    },
+    "ScanCoverageResponse": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "gaps": 1,
+            "kind": "x",
+            "path": "x",
+            "reasons": [
+              "budget"
+            ],
+            "tier": 1,
+            "units": 1,
+            "units_complete": 1
+          }
+        ],
+        "page": 1,
+        "parse_failures": [
+          "x"
+        ],
+        "per_page": 1,
+        "submodules": [
+          "x"
+        ],
+        "total": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "gaps": 1,
+            "kind": "x",
+            "path": "x",
+            "reasons": [
+              "budget"
+            ],
+            "tier": 1,
+            "units": 1,
+            "units_complete": 1
+          }
+        ],
+        "page": 1,
+        "parse_failures": [
+          "x"
+        ],
+        "per_page": 1,
+        "submodules": [
+          "x"
+        ],
+        "total": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ScanItemsQuery": {
+      "direction": "request",
+      "full": {
+        "page": 1,
+        "per_page": 1,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "statuses": [
+          "rejected"
+        ]
+      },
+      "minimal": {
+        "page": null,
+        "per_page": null,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "statuses": []
+      },
+      "nullable": [
+        "page",
+        "per_page"
+      ],
+      "omittable": [
+        "page",
+        "per_page",
+        "statuses"
+      ]
+    },
+    "ScanListItem": {
+      "direction": "response",
+      "full": {
+        "branch": "x",
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "commit_sha": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "findings_delta": {
+          "k": 1
+        },
+        "finished_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "full",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "phase": "queued",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "started_at": "2026-12-18T10:00:00Z",
+        "status": "queued",
+        "threat_model_unapproved": true,
+        "trigger": "manual"
+      },
+      "minimal": {
+        "branch": "x",
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "commit_sha": null,
+        "created_at": "2026-12-18T10:00:00Z",
+        "findings_delta": null,
+        "finished_at": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "kind": "full",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "phase": "queued",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "requested_by": null,
+        "started_at": null,
+        "status": "queued",
+        "threat_model_unapproved": true,
+        "trigger": "manual"
+      },
+      "nullable": [
+        "commit_sha",
+        "findings_delta",
+        "finished_at",
+        "requested_by",
+        "started_at"
+      ],
+      "omittable": [
+        "commit_sha",
+        "findings_delta",
+        "requested_by"
+      ]
+    },
+    "ScanListQuery": {
+      "direction": "request",
+      "full": {
+        "before": "2026-12-18T10:00:00Z",
+        "limit": 1,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": "queued"
+      },
+      "minimal": {
+        "before": null,
+        "limit": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": null
+      },
+      "nullable": [
+        "before",
+        "limit",
+        "status"
+      ],
+      "omittable": [
+        "before",
+        "limit",
+        "status"
+      ]
+    },
+    "ScanListResponse": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "branch": "x",
+            "budget": {
+              "cost_ceiling_micros": 1,
+              "cost_incomplete": true,
+              "cost_reserved_micros": 1,
+              "cost_spent_micros": 1,
+              "token_ceiling": 1,
+              "tokens_in": 1,
+              "tokens_out": 1
+            },
+            "commit_sha": "x",
+            "created_at": "2026-12-18T10:00:00Z",
+            "findings_delta": {
+              "k": 1
+            },
+            "finished_at": "2026-12-18T10:00:00Z",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "kind": "full",
+            "partial_reasons": [
+              "budget_exhausted"
+            ],
+            "phase": "queued",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "requested_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "started_at": "2026-12-18T10:00:00Z",
+            "status": "queued",
+            "threat_model_unapproved": true,
+            "trigger": "manual"
+          }
+        ],
+        "next_before": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "items": [
+          {
+            "branch": "x",
+            "budget": {
+              "cost_ceiling_micros": 1,
+              "cost_incomplete": true,
+              "cost_reserved_micros": 1,
+              "cost_spent_micros": 1,
+              "token_ceiling": 1,
+              "tokens_in": 1,
+              "tokens_out": 1
+            },
+            "commit_sha": "x",
+            "created_at": "2026-12-18T10:00:00Z",
+            "findings_delta": {
+              "k": 1
+            },
+            "finished_at": "2026-12-18T10:00:00Z",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "kind": "full",
+            "partial_reasons": [
+              "budget_exhausted"
+            ],
+            "phase": "queued",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "requested_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "started_at": "2026-12-18T10:00:00Z",
+            "status": "queued",
+            "threat_model_unapproved": true,
+            "trigger": "manual"
+          }
+        ],
+        "next_before": null
+      },
+      "nullable": [
+        "next_before"
+      ],
+      "omittable": []
+    },
+    "ScanPhaseInfo": {
+      "direction": "response",
+      "full": {
+        "detail": {
+          "k": 1
+        },
+        "finished_at": "2026-12-18T10:00:00Z",
+        "phase": "queued",
+        "started_at": "2026-12-18T10:00:00Z",
+        "status": "pending"
+      },
+      "minimal": {
+        "detail": null,
+        "finished_at": null,
+        "phase": "queued",
+        "started_at": null,
+        "status": "pending"
+      },
+      "nullable": [
+        "detail",
+        "finished_at",
+        "started_at"
+      ],
+      "omittable": []
+    },
+    "ScanSchedule": {
+      "direction": "response",
+      "full": {
+        "branch": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "cron": "x",
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "last_run_at": "2026-12-18T10:00:00Z",
+        "last_scan_id": "09090909-0909-0909-0909-090909090909",
+        "next_run_at": "2026-12-18T10:00:00Z",
+        "next_runs": [
+          "2026-12-18T10:00:00Z"
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "time_zone": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "branch": null,
+        "created_at": "2026-12-18T10:00:00Z",
+        "created_by": null,
+        "cron": "x",
+        "enabled": true,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "last_run_at": null,
+        "last_scan_id": null,
+        "next_run_at": null,
+        "next_runs": [
+          "2026-12-18T10:00:00Z"
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "time_zone": "x",
+        "updated_at": "2026-12-18T10:00:00Z"
+      },
+      "nullable": [
+        "branch",
+        "created_by",
+        "last_run_at",
+        "last_scan_id",
+        "next_run_at"
+      ],
+      "omittable": [
+        "branch",
+        "created_by",
+        "last_scan_id"
+      ]
+    },
+    "ScanSettings": {
+      "direction": "response",
+      "full": {
+        "carry_over_first": true,
+        "cost_ceiling_micros": 1,
+        "critic_reserve_pct": 1,
+        "decision_mode_default": "off",
+        "egress_hosts": [
+          "x"
+        ],
+        "isolated_tests_default": true,
+        "llm_debug_log_days": 1,
+        "manual_scans_per_day": 1,
+        "reverify_ceiling_micros": 1,
+        "reverify_per_day": 1,
+        "token_ceiling": 1,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "wall_clock_limit_secs": 1
+      },
+      "minimal": {
+        "carry_over_first": true,
+        "cost_ceiling_micros": 1,
+        "critic_reserve_pct": 1,
+        "decision_mode_default": "off",
+        "egress_hosts": [
+          "x"
+        ],
+        "isolated_tests_default": true,
+        "llm_debug_log_days": 1,
+        "manual_scans_per_day": 1,
+        "reverify_ceiling_micros": 1,
+        "reverify_per_day": 1,
+        "token_ceiling": null,
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": null,
+        "wall_clock_limit_secs": 1
+      },
+      "nullable": [
+        "token_ceiling",
+        "updated_by"
+      ],
+      "omittable": [
+        "token_ceiling",
+        "updated_by"
+      ]
+    },
+    "ScanSubmodule": {
+      "direction": "response",
+      "full": {
+        "commit_sha": "x",
+        "path": "x",
+        "repo": "x",
+        "status": "fetched",
+        "url_host": "x"
+      },
+      "minimal": {
+        "commit_sha": null,
+        "path": "x",
+        "repo": null,
+        "status": "fetched",
+        "url_host": null
+      },
+      "nullable": [
+        "commit_sha",
+        "repo",
+        "url_host"
+      ],
+      "omittable": [
+        "commit_sha",
+        "repo",
+        "url_host"
+      ]
+    },
+    "ScanUsage": {
+      "direction": "response",
+      "full": {
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "rows": [
+          {
+            "agent_group": "mapping",
+            "calls": 1,
+            "cost_micros": 1,
+            "failed_calls": 1,
+            "input_tokens": 1,
+            "model_name": "x",
+            "output_tokens": 1
+          }
+        ],
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "budget": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_reserved_micros": 1,
+          "cost_spent_micros": 1,
+          "token_ceiling": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        },
+        "rows": [
+          {
+            "agent_group": "mapping",
+            "calls": 1,
+            "cost_micros": 1,
+            "failed_calls": 1,
+            "input_tokens": 1,
+            "model_name": "x",
+            "output_tokens": 1
+          }
+        ],
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
     },
     "SessionInfo": {
       "direction": "response",
@@ -1569,6 +5997,29 @@
         "user_agent"
       ]
     },
+    "SetFindingStateParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x",
+        "review_date": "x",
+        "state": "new"
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "reason": null,
+        "review_date": null,
+        "state": "new"
+      },
+      "nullable": [
+        "reason",
+        "review_date"
+      ],
+      "omittable": [
+        "reason",
+        "review_date"
+      ]
+    },
     "SetupRequest": {
       "direction": "request",
       "full": {
@@ -1612,6 +6063,63 @@
       "nullable": [],
       "omittable": []
     },
+    "SeverityOverride": {
+      "direction": "response",
+      "full": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": "2026-12-18T10:00:00Z",
+        "decided_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "decision_note": "x",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "proposed_severity": "info",
+        "reason": "x",
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "status": "pending"
+      },
+      "minimal": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": null,
+        "decided_by": null,
+        "decision_note": null,
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "proposed_severity": "info",
+        "reason": "x",
+        "requested_by": null,
+        "status": "pending"
+      },
+      "nullable": [
+        "decided_at",
+        "decided_by",
+        "decision_note",
+        "requested_by"
+      ],
+      "omittable": [
+        "decided_by",
+        "decision_note",
+        "requested_by"
+      ]
+    },
+    "StartScanParams": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "SubscribeParams": {
       "direction": "request",
       "full": {
@@ -1632,6 +6140,741 @@
       "minimal": {
         "subscription_id": "s1",
         "topic": "projects"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ThreatModelChangeRequest": {
+      "direction": "response",
+      "full": {
+        "base_version_id": "09090909-0909-0909-0909-090909090909",
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": "2026-12-18T10:00:00Z",
+        "decided_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "decision_note": "x",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": [
+          {
+            "item": {
+              "k": 1
+            },
+            "item_id": "x",
+            "op": "add",
+            "section": "application"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x",
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "result_version_id": "09090909-0909-0909-0909-090909090909",
+        "status": "pending"
+      },
+      "minimal": {
+        "base_version_id": "09090909-0909-0909-0909-090909090909",
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": null,
+        "decided_by": null,
+        "decision_note": null,
+        "finding_id": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": [
+          {
+            "item": {
+              "k": 1
+            },
+            "item_id": "x",
+            "op": "add",
+            "section": "application"
+          }
+        ],
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "x",
+        "requested_by": null,
+        "result_version_id": null,
+        "status": "pending"
+      },
+      "nullable": [
+        "decided_at",
+        "decided_by",
+        "decision_note",
+        "finding_id",
+        "requested_by",
+        "result_version_id"
+      ],
+      "omittable": [
+        "decided_by",
+        "decision_note",
+        "finding_id",
+        "requested_by",
+        "result_version_id"
+      ]
+    },
+    "ThreatModelContent": {
+      "direction": "response",
+      "full": {
+        "application": {
+          "purpose": "x",
+          "type": "x"
+        },
+        "assets": [
+          {
+            "data_classes": [
+              "x"
+            ],
+            "id": "x",
+            "name": "x",
+            "sensitivity": "sensitive"
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "x",
+            "statement": "x"
+          }
+        ],
+        "attacker_profiles": [
+          {
+            "cannot": [
+              "x"
+            ],
+            "capabilities": [
+              "x"
+            ],
+            "entry_via": [
+              "x"
+            ],
+            "id": "x",
+            "position": "x"
+          }
+        ],
+        "entry_surfaces": [
+          {
+            "description": "x",
+            "exposure": "internet",
+            "id": "x",
+            "kind": "x"
+          }
+        ],
+        "not_a_vulnerability": [
+          {
+            "id": "x",
+            "scope": "x",
+            "statement": "x"
+          }
+        ],
+        "roles": [
+          {
+            "id": "x",
+            "name": "x",
+            "privileged": true
+          }
+        ],
+        "security_controls": [
+          {
+            "description": "x",
+            "id": "x",
+            "kind": "x",
+            "where": "x"
+          }
+        ],
+        "trust_boundaries": [
+          {
+            "description": "x",
+            "id": "x"
+          }
+        ]
+      },
+      "minimal": {
+        "application": {
+          "purpose": "x",
+          "type": "x"
+        },
+        "assets": [
+          {
+            "data_classes": [
+              "x"
+            ],
+            "id": "x",
+            "name": "x",
+            "sensitivity": "sensitive"
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "x",
+            "statement": "x"
+          }
+        ],
+        "attacker_profiles": [
+          {
+            "cannot": [
+              "x"
+            ],
+            "capabilities": [
+              "x"
+            ],
+            "entry_via": [
+              "x"
+            ],
+            "id": "x",
+            "position": "x"
+          }
+        ],
+        "entry_surfaces": [
+          {
+            "description": "x",
+            "exposure": "internet",
+            "id": "x",
+            "kind": "x"
+          }
+        ],
+        "not_a_vulnerability": [
+          {
+            "id": "x",
+            "scope": "x",
+            "statement": "x"
+          }
+        ],
+        "roles": [
+          {
+            "id": "x",
+            "name": "x",
+            "privileged": true
+          }
+        ],
+        "security_controls": [
+          {
+            "description": "x",
+            "id": "x",
+            "kind": "x",
+            "where": "x"
+          }
+        ],
+        "trust_boundaries": [
+          {
+            "description": "x",
+            "id": "x"
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ThreatModelDiff": {
+      "direction": "response",
+      "full": {
+        "changes": [
+          {
+            "after": {
+              "k": 1
+            },
+            "before": {
+              "k": 1
+            },
+            "change": "added",
+            "item_id": "x",
+            "section": "application"
+          }
+        ],
+        "from": "09090909-0909-0909-0909-090909090909",
+        "to": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "changes": [
+          {
+            "after": {
+              "k": 1
+            },
+            "before": {
+              "k": 1
+            },
+            "change": "added",
+            "item_id": "x",
+            "section": "application"
+          }
+        ],
+        "from": "09090909-0909-0909-0909-090909090909",
+        "to": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ThreatModelDiffParams": {
+      "direction": "request",
+      "full": {
+        "from": "09090909-0909-0909-0909-090909090909",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "to": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "from": "09090909-0909-0909-0909-090909090909",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "to": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ThreatModelGetParams": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "version_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "version_id": null
+      },
+      "nullable": [
+        "version_id"
+      ],
+      "omittable": [
+        "version_id"
+      ]
+    },
+    "ThreatModelVersion": {
+      "direction": "response",
+      "full": {
+        "base_version_id": "09090909-0909-0909-0909-090909090909",
+        "content": {
+          "application": {
+            "purpose": "x",
+            "type": "x"
+          },
+          "assets": [
+            {
+              "data_classes": [
+                "x"
+              ],
+              "id": "x",
+              "name": "x",
+              "sensitivity": "sensitive"
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "x",
+              "statement": "x"
+            }
+          ],
+          "attacker_profiles": [
+            {
+              "cannot": [
+                "x"
+              ],
+              "capabilities": [
+                "x"
+              ],
+              "entry_via": [
+                "x"
+              ],
+              "id": "x",
+              "position": "x"
+            }
+          ],
+          "entry_surfaces": [
+            {
+              "description": "x",
+              "exposure": "internet",
+              "id": "x",
+              "kind": "x"
+            }
+          ],
+          "not_a_vulnerability": [
+            {
+              "id": "x",
+              "scope": "x",
+              "statement": "x"
+            }
+          ],
+          "roles": [
+            {
+              "id": "x",
+              "name": "x",
+              "privileged": true
+            }
+          ],
+          "security_controls": [
+            {
+              "description": "x",
+              "id": "x",
+              "kind": "x",
+              "where": "x"
+            }
+          ],
+          "trust_boundaries": [
+            {
+              "description": "x",
+              "id": "x"
+            }
+          ]
+        },
+        "content_hash": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": "2026-12-18T10:00:00Z",
+        "decided_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "decision_note": "x",
+        "generated_by_scan_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "origin": "mapping",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": "draft",
+        "version_no": 1
+      },
+      "minimal": {
+        "base_version_id": null,
+        "content": {
+          "application": {
+            "purpose": "x",
+            "type": "x"
+          },
+          "assets": [
+            {
+              "data_classes": [
+                "x"
+              ],
+              "id": "x",
+              "name": "x",
+              "sensitivity": "sensitive"
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "x",
+              "statement": "x"
+            }
+          ],
+          "attacker_profiles": [
+            {
+              "cannot": [
+                "x"
+              ],
+              "capabilities": [
+                "x"
+              ],
+              "entry_via": [
+                "x"
+              ],
+              "id": "x",
+              "position": "x"
+            }
+          ],
+          "entry_surfaces": [
+            {
+              "description": "x",
+              "exposure": "internet",
+              "id": "x",
+              "kind": "x"
+            }
+          ],
+          "not_a_vulnerability": [
+            {
+              "id": "x",
+              "scope": "x",
+              "statement": "x"
+            }
+          ],
+          "roles": [
+            {
+              "id": "x",
+              "name": "x",
+              "privileged": true
+            }
+          ],
+          "security_controls": [
+            {
+              "description": "x",
+              "id": "x",
+              "kind": "x",
+              "where": "x"
+            }
+          ],
+          "trust_boundaries": [
+            {
+              "description": "x",
+              "id": "x"
+            }
+          ]
+        },
+        "content_hash": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": null,
+        "decided_by": null,
+        "decision_note": null,
+        "generated_by_scan_id": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "origin": "mapping",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "status": "draft",
+        "version_no": 1
+      },
+      "nullable": [
+        "base_version_id",
+        "decided_at",
+        "decided_by",
+        "decision_note",
+        "generated_by_scan_id"
+      ],
+      "omittable": [
+        "base_version_id",
+        "decided_by",
+        "decision_note",
+        "generated_by_scan_id"
+      ]
+    },
+    "ThreatModelVersionSummary": {
+      "direction": "response",
+      "full": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": "2026-12-18T10:00:00Z",
+        "decided_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "generated_by_scan_id": "09090909-0909-0909-0909-090909090909",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "origin": "mapping",
+        "status": "draft",
+        "version_no": 1
+      },
+      "minimal": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "decided_at": null,
+        "decided_by": null,
+        "generated_by_scan_id": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "origin": "mapping",
+        "status": "draft",
+        "version_no": 1
+      },
+      "nullable": [
+        "decided_at",
+        "decided_by",
+        "generated_by_scan_id"
+      ],
+      "omittable": [
+        "decided_by",
+        "generated_by_scan_id"
+      ]
+    },
+    "TmApplication": {
+      "direction": "response",
+      "full": {
+        "purpose": "x",
+        "type": "x"
+      },
+      "minimal": {
+        "purpose": "x",
+        "type": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmAsset": {
+      "direction": "response",
+      "full": {
+        "data_classes": [
+          "x"
+        ],
+        "id": "x",
+        "name": "x",
+        "sensitivity": "sensitive"
+      },
+      "minimal": {
+        "data_classes": [
+          "x"
+        ],
+        "id": "x",
+        "name": "x",
+        "sensitivity": "sensitive"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmAssumption": {
+      "direction": "response",
+      "full": {
+        "id": "x",
+        "statement": "x"
+      },
+      "minimal": {
+        "id": "x",
+        "statement": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmAttackerProfile": {
+      "direction": "response",
+      "full": {
+        "cannot": [
+          "x"
+        ],
+        "capabilities": [
+          "x"
+        ],
+        "entry_via": [
+          "x"
+        ],
+        "id": "x",
+        "position": "x"
+      },
+      "minimal": {
+        "cannot": [
+          "x"
+        ],
+        "capabilities": [
+          "x"
+        ],
+        "entry_via": [
+          "x"
+        ],
+        "id": "x",
+        "position": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmEntrySurface": {
+      "direction": "response",
+      "full": {
+        "description": "x",
+        "exposure": "internet",
+        "id": "x",
+        "kind": "x"
+      },
+      "minimal": {
+        "description": "x",
+        "exposure": "internet",
+        "id": "x",
+        "kind": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmItemChange": {
+      "direction": "response",
+      "full": {
+        "after": {
+          "k": 1
+        },
+        "before": {
+          "k": 1
+        },
+        "change": "added",
+        "item_id": "x",
+        "section": "application"
+      },
+      "minimal": {
+        "after": null,
+        "before": null,
+        "change": "added",
+        "item_id": "x",
+        "section": "application"
+      },
+      "nullable": [
+        "after",
+        "before"
+      ],
+      "omittable": [
+        "after",
+        "before"
+      ]
+    },
+    "TmNotAVulnerability": {
+      "direction": "response",
+      "full": {
+        "id": "x",
+        "scope": "x",
+        "statement": "x"
+      },
+      "minimal": {
+        "id": "x",
+        "scope": "x",
+        "statement": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmPatchOp": {
+      "direction": "response",
+      "full": {
+        "item": {
+          "k": 1
+        },
+        "item_id": "x",
+        "op": "add",
+        "section": "application"
+      },
+      "minimal": {
+        "item": null,
+        "item_id": null,
+        "op": "add",
+        "section": "application"
+      },
+      "nullable": [
+        "item",
+        "item_id"
+      ],
+      "omittable": [
+        "item",
+        "item_id"
+      ]
+    },
+    "TmRole": {
+      "direction": "response",
+      "full": {
+        "id": "x",
+        "name": "x",
+        "privileged": true
+      },
+      "minimal": {
+        "id": "x",
+        "name": "x",
+        "privileged": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmSecurityControl": {
+      "direction": "response",
+      "full": {
+        "description": "x",
+        "id": "x",
+        "kind": "x",
+        "where": "x"
+      },
+      "minimal": {
+        "description": "x",
+        "id": "x",
+        "kind": "x",
+        "where": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TmTrustBoundary": {
+      "direction": "response",
+      "full": {
+        "description": "x",
+        "id": "x"
+      },
+      "minimal": {
+        "description": "x",
+        "id": "x"
       },
       "nullable": [],
       "omittable": []
@@ -1813,6 +7056,171 @@
         "token"
       ]
     },
+    "UpdateLlmConnectorParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": {
+          "allow_private_network": true,
+          "anthropic_version": "x",
+          "base_url": "x",
+          "enabled": true,
+          "key": "x",
+          "kind": "openai_compat",
+          "max_concurrency": 1,
+          "name": "x",
+          "systemone_path": "x",
+          "timeout_secs": 1
+        }
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": {
+          "allow_private_network": true,
+          "anthropic_version": "x",
+          "base_url": "x",
+          "enabled": true,
+          "key": "x",
+          "kind": "openai_compat",
+          "max_concurrency": 1,
+          "name": "x",
+          "systemone_path": "x",
+          "timeout_secs": 1
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "UpdateLlmConnectorRequest": {
+      "direction": "request",
+      "full": {
+        "allow_private_network": true,
+        "anthropic_version": "x",
+        "base_url": "x",
+        "enabled": true,
+        "key": "x",
+        "kind": "openai_compat",
+        "max_concurrency": 1,
+        "name": "x",
+        "systemone_path": "x",
+        "timeout_secs": 1
+      },
+      "minimal": {},
+      "nullable": [
+        "allow_private_network",
+        "anthropic_version",
+        "base_url",
+        "enabled",
+        "key",
+        "kind",
+        "max_concurrency",
+        "name",
+        "systemone_path",
+        "timeout_secs"
+      ],
+      "omittable": [
+        "allow_private_network",
+        "anthropic_version",
+        "base_url",
+        "enabled",
+        "key",
+        "kind",
+        "max_concurrency",
+        "name",
+        "systemone_path",
+        "timeout_secs"
+      ]
+    },
+    "UpdateLlmModelParams": {
+      "direction": "request",
+      "full": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": {
+          "context_tokens": 1,
+          "display_name": "x",
+          "enabled": true,
+          "max_output_tokens": 1,
+          "price_cache_read": 1,
+          "price_cache_write": 1,
+          "price_input": 1,
+          "price_output": 1,
+          "supports_json_schema": true,
+          "supports_sampling_params": true,
+          "supports_seed": true,
+          "supports_tools": true,
+          "weights_digest": "x"
+        }
+      },
+      "minimal": {
+        "id": "09090909-0909-0909-0909-090909090909",
+        "patch": {
+          "context_tokens": 1,
+          "display_name": "x",
+          "enabled": true,
+          "max_output_tokens": 1,
+          "price_cache_read": 1,
+          "price_cache_write": 1,
+          "price_input": 1,
+          "price_output": 1,
+          "supports_json_schema": true,
+          "supports_sampling_params": true,
+          "supports_seed": true,
+          "supports_tools": true,
+          "weights_digest": "x"
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "UpdateLlmModelRequest": {
+      "direction": "request",
+      "full": {
+        "context_tokens": 1,
+        "display_name": "x",
+        "enabled": true,
+        "max_output_tokens": 1,
+        "price_cache_read": 1,
+        "price_cache_write": 1,
+        "price_input": 1,
+        "price_output": 1,
+        "supports_json_schema": true,
+        "supports_sampling_params": true,
+        "supports_seed": true,
+        "supports_tools": true,
+        "weights_digest": "x"
+      },
+      "minimal": {},
+      "nullable": [
+        "context_tokens",
+        "display_name",
+        "enabled",
+        "max_output_tokens",
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "supports_json_schema",
+        "supports_sampling_params",
+        "supports_seed",
+        "supports_tools",
+        "weights_digest"
+      ],
+      "omittable": [
+        "context_tokens",
+        "display_name",
+        "enabled",
+        "max_output_tokens",
+        "price_cache_read",
+        "price_cache_write",
+        "price_input",
+        "price_output",
+        "supports_json_schema",
+        "supports_sampling_params",
+        "supports_seed",
+        "supports_tools",
+        "weights_digest"
+      ]
+    },
     "UpdateMeRequest": {
       "direction": "request",
       "full": {
@@ -1883,6 +7291,171 @@
         "stage_url"
       ]
     },
+    "UpdateProjectScanConfigParams": {
+      "direction": "request",
+      "full": {
+        "patch": {
+          "branch": "x",
+          "build_command": "x",
+          "build_mode": "auto",
+          "cost_ceiling_micros": 1,
+          "decision_mode": "inherit",
+          "deprioritised_paths": [
+            "x"
+          ],
+          "extra_egress_hosts": [
+            "x"
+          ],
+          "ignore_install_scripts": true,
+          "install_command": "x",
+          "install_mode": "auto",
+          "isolated_tests": true,
+          "manual_scans_per_day": 1,
+          "reverify_per_day": 1,
+          "submodules": "fetch_github",
+          "token_ceiling": 1,
+          "wall_clock_limit_secs": 1
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "patch": {
+          "branch": "x",
+          "build_command": "x",
+          "build_mode": "auto",
+          "cost_ceiling_micros": 1,
+          "decision_mode": "inherit",
+          "deprioritised_paths": [
+            "x"
+          ],
+          "extra_egress_hosts": [
+            "x"
+          ],
+          "ignore_install_scripts": true,
+          "install_command": "x",
+          "install_mode": "auto",
+          "isolated_tests": true,
+          "manual_scans_per_day": 1,
+          "reverify_per_day": 1,
+          "submodules": "fetch_github",
+          "token_ceiling": 1,
+          "wall_clock_limit_secs": 1
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "UpdateProjectScanConfigRequest": {
+      "direction": "request",
+      "full": {
+        "branch": "x",
+        "build_command": "x",
+        "build_mode": "auto",
+        "cost_ceiling_micros": 1,
+        "decision_mode": "inherit",
+        "deprioritised_paths": [
+          "x"
+        ],
+        "extra_egress_hosts": [
+          "x"
+        ],
+        "ignore_install_scripts": true,
+        "install_command": "x",
+        "install_mode": "auto",
+        "isolated_tests": true,
+        "manual_scans_per_day": 1,
+        "reverify_per_day": 1,
+        "submodules": "fetch_github",
+        "token_ceiling": 1,
+        "wall_clock_limit_secs": 1
+      },
+      "minimal": {},
+      "nullable": [
+        "branch",
+        "build_command",
+        "build_mode",
+        "cost_ceiling_micros",
+        "decision_mode",
+        "deprioritised_paths",
+        "extra_egress_hosts",
+        "ignore_install_scripts",
+        "install_command",
+        "install_mode",
+        "isolated_tests",
+        "manual_scans_per_day",
+        "reverify_per_day",
+        "submodules",
+        "token_ceiling",
+        "wall_clock_limit_secs"
+      ],
+      "omittable": [
+        "branch",
+        "build_command",
+        "build_mode",
+        "cost_ceiling_micros",
+        "decision_mode",
+        "deprioritised_paths",
+        "extra_egress_hosts",
+        "ignore_install_scripts",
+        "install_command",
+        "install_mode",
+        "isolated_tests",
+        "manual_scans_per_day",
+        "reverify_per_day",
+        "submodules",
+        "token_ceiling",
+        "wall_clock_limit_secs"
+      ]
+    },
+    "UpdateScanSettingsRequest": {
+      "direction": "request",
+      "full": {
+        "carry_over_first": true,
+        "cost_ceiling_micros": 1,
+        "critic_reserve_pct": 1,
+        "decision_mode_default": "off",
+        "egress_hosts": [
+          "x"
+        ],
+        "isolated_tests_default": true,
+        "llm_debug_log_days": 1,
+        "manual_scans_per_day": 1,
+        "reverify_ceiling_micros": 1,
+        "reverify_per_day": 1,
+        "token_ceiling": 1,
+        "wall_clock_limit_secs": 1
+      },
+      "minimal": {},
+      "nullable": [
+        "carry_over_first",
+        "cost_ceiling_micros",
+        "critic_reserve_pct",
+        "decision_mode_default",
+        "egress_hosts",
+        "isolated_tests_default",
+        "llm_debug_log_days",
+        "manual_scans_per_day",
+        "reverify_ceiling_micros",
+        "reverify_per_day",
+        "token_ceiling",
+        "wall_clock_limit_secs"
+      ],
+      "omittable": [
+        "carry_over_first",
+        "cost_ceiling_micros",
+        "critic_reserve_pct",
+        "decision_mode_default",
+        "egress_hosts",
+        "isolated_tests_default",
+        "llm_debug_log_days",
+        "manual_scans_per_day",
+        "reverify_ceiling_micros",
+        "reverify_per_day",
+        "token_ceiling",
+        "wall_clock_limit_secs"
+      ]
+    },
     "UpdateUserParams": {
       "direction": "request",
       "full": {
@@ -1928,6 +7501,29 @@
         "locale",
         "role"
       ]
+    },
+    "UsageRow": {
+      "direction": "response",
+      "full": {
+        "agent_group": "mapping",
+        "calls": 1,
+        "cost_micros": 1,
+        "failed_calls": 1,
+        "input_tokens": 1,
+        "model_name": "x",
+        "output_tokens": 1
+      },
+      "minimal": {
+        "agent_group": "mapping",
+        "calls": 1,
+        "cost_micros": 1,
+        "failed_calls": 1,
+        "input_tokens": 1,
+        "model_name": "x",
+        "output_tokens": 1
+      },
+      "nullable": [],
+      "omittable": []
     },
     "User": {
       "direction": "response",
@@ -2019,6 +7615,17 @@
         "display_name": "Alice",
         "id": "01010101-0101-0101-0101-010101010101",
         "username": "alice"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "VerdictCacheInvalidated": {
+      "direction": "response",
+      "full": {
+        "deleted": 1
+      },
+      "minimal": {
+        "deleted": 1
       },
       "nullable": [],
       "omittable": []

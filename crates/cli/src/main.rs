@@ -14,6 +14,9 @@ use app_core::config::DatabaseConfig;
 use app_core::crypto::Keyring;
 use clap::{Parser, Subcommand};
 
+mod bench;
+mod doctor;
+
 #[derive(Parser)]
 #[command(name = "scanctl", version, about = "Code Security Scan administration")]
 struct Cli {
@@ -62,6 +65,12 @@ enum Command {
     Keys(KeysCommand),
     /// Re-encrypt every secret with the active master key (after rotating MASTER_KEY).
     ReencryptSecrets,
+    /// Benchmark: score a run and lint the apps; `run` waits for the scan pipeline (stage 2).
+    #[command(subcommand)]
+    Bench(bench::BenchCommand),
+    /// Check the scan broker, sandbox images, trivy DB and LLM connectors (stage 2, not
+    /// implemented yet).
+    Doctor,
 }
 
 #[derive(Subcommand)]
@@ -139,6 +148,8 @@ async fn main() -> anyhow::Result<()> {
         reason: cli.reason.clone(),
     };
     match cli.command {
+        Command::Bench(cmd) => bench::run(cmd, op.clone()).await?,
+        Command::Doctor => doctor::run()?,
         Command::Keys(KeysCommand::Generate) => {
             println!("{}", Keyring::generate_key_base64()?);
         }

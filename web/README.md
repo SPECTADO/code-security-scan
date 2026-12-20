@@ -40,7 +40,7 @@ Seed users and the TOTP code (`123456`) are fake, for local development only.
 - `src/app`: providers, session state, guards and routes. Routes lazy-load two chunks: auth and app.
 - `src/features`: screens: auth (setup, sign-in, second factor, password change, TOTP enrolment) and projects.
 - `src/components`: UI primitives, layout (shell, sidebar/drawer, top bar), feedback and SVG widgets.
-- `src/i18n`: `en` (source) and `cs`. A missing key is a compile error.
+- `src/i18n`: `en` (source) and `cs`, aggregated from namespace files in `src/i18n/messages/{en,cs}/`. A missing key is a compile error.
 
 ## Password managers
 

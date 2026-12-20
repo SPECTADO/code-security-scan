@@ -7,6 +7,12 @@ members = [
     "crates/api",
     "crates/worker",
     "crates/cli",
+    # stage 2 (docs/design/stage2.md § 29; skeletons from WP1)
+    "crates/llm",
+    "crates/agents",
+    "crates/broker",
+    "crates/analysers",
+    "crates/indexer",
 ]
 
 [workspace.package]
@@ -23,6 +29,11 @@ license = "LicenseRef-Proprietary"
 api-types = { path = "crates/api-types" }
 app-core = { path = "crates/core" }
 auth = { path = "crates/auth" }
+llm = { path = "crates/llm" }
+agents = { path = "crates/agents" }
+broker = { path = "crates/broker" }
+analysers = { path = "crates/analysers" }
+indexer = { path = "crates/indexer" }
 
 # serialisation / common types
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -37,7 +48,7 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json", "fmt"] }
 
 # async / http
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync", "process", "io-util", "fs"] }
 axum = { version = "=0.8.9", features = ["ws", "macros"] }
 axum-extra = { version = "=0.12.6", features = ["cookie", "typed-header"] }
 tower = { version = "=0.5.3", features = ["util"] }
@@ -65,6 +76,36 @@ webauthn-rs-proto = { version = "=0.6.3", default-features = false }
 
 # cli
 clap = { version = "=4.6.10", features = ["derive", "env"] }
+
+# stage 2 (pre-registered by WP1, docs/design/stage2.md § 29; release dates checked on crates.io
+# on 2026-12-19 against the 7-day rule of ADR 0010)
+# LLM HTTP client (2026-09-08): rustls on the `ring` provider already in Cargo.lock, no proxy
+# auto-detection, no default TLS stack.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
+# Local JSON Schema validation (2026-12-07; 0.66.0 of 2026-12-12 is younger than 7 days). No
+# default features: no HTTP or file resolution of `$ref`s.
+jsonschema = { version = "=0.65.0", default-features = false }
+# Cancellation tokens for scans and agent loops (2026-10-09).
+tokio-util = { version = "=0.7.20", default-features = false }
+# CVSS 4.0 scoring (2026-09-24, Apache-2.0 OR MIT).
+cvss = { version = "=3.0.0", default-features = false, features = ["std", "v4"] }
+# Cron schedules with time zones (croner 2026-12-10, chrono 2026-12-10, chrono-tz 2025-07-11).
+croner = { version = "=5.0.2", default-features = false, features = ["std", "chrono"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["std", "clock"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+# Source upload to the broker (2026-05-18; 0.4.47 was younger than 7 days at design time).
+tar = { version = "=0.4.46", default-features = false }
+# Broker image allow-list `images.toml` (2026-11-25).
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+# Code indexer grammars (all MIT; one tree-sitter through the tree-sitter-language ABI shim).
+tree-sitter = "=0.27.2"
+tree-sitter-language = "=0.1.9"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-go = "=0.25.0"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-swift = "=0.7.4"
+tree-sitter-kotlin-ng = "=1.1.0"
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,34 @@
+# Middleware registrations recorded as `control` markers (docs/design/stage2.md § 8.3). The text of
+# the registered expression is lower-cased and matched against the patterns; the first category
+# with a matching pattern wins. Marker rule ids are `<lang>.control.<category>`.
+
+[[category]]
+name = "csrf"
+patterns = ["csrf", "xsrf", "csurf"]
+
+[[category]]
+name = "rate_limit"
+patterns = ["ratelimit", "rate_limit", "rate-limit", "limiter", "throttle", "slowdown", "slow_down"]
+
+[[category]]
+name = "auth"
+patterns = ["auth", "jwt", "passport", "guard", "permission", "rbac", "acl", "requireuser",
+  "require_user", "isloggedin", "loggedin", "bearer", "oauth", "apikey", "api_key", "verifytoken",
+  "verify_token", "requirerole", "require_role", "casbin", "clerk", "basicauth", "login",
+  "requiresession", "require_session", "ensurelogged", "ensure_logged", "authenticated"]
+
+[[category]]
+name = "session"
+patterns = ["session", "cookie"]
+
+[[category]]
+name = "security_headers"
+patterns = ["helmet", "secure", "hsts", "contentsecuritypolicy", "csp"]
+
+[[category]]
+name = "cors"
+patterns = ["cors"]
+
+[[category]]
+name = "validation"
+patterns = ["validat", "sanitiz", "sanitis"]
