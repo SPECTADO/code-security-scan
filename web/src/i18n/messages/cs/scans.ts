@@ -69,6 +69,7 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.trigger.schedule": "Plán",
   "scans.trigger.bench": "Benchmark",
   "scans.trigger.reverify": "Opětovné ověření",
+  "scans.trigger.auto": "Automatický první sken",
   "scans.status.queued": "Ve frontě",
   "scans.status.running": "Běží",
   "scans.status.completed": "Dokončeno",
@@ -114,6 +115,7 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.cancel_pending": "Zrušení bylo vyžádáno. Sken se zastaví po aktuálním kroku.",
   "scans.progress_title": "Průběh",
   "scans.stepper": "Fáze skenu",
+  "scans.stepper_skipped": "V tomto skenu se nespouští: {phases}",
   "scans.progress": "{done} z {total}",
   "scans.phase.queued": "Ve frontě",
   "scans.phase.source": "Stažení zdrojů",
@@ -147,6 +149,8 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.error_code.index_failed": "Kód se nepodařilo zaindexovat.",
   "scans.error_code.no_usable_models": "Pro sken nebyl k dispozici žádný použitelný model.",
   "scans.error_code.internal": "Sken zastavila vnitřní chyba.",
+  "scans.error_code.commit_unavailable":
+    "Commit navazovaného skenu už v repozitáři není (například po force-push). Spusťte místo toho nový sken.",
   "scans.partial.title": "Tento sken je částečný",
   "scans.partial.text":
     "Část plánované práce se neudělala. Nálezy níže jsou skutečné, ale to, že v neskenovaných částech nic nenašel, nic neznamená.",
@@ -156,6 +160,22 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.partial.time_limit": "Byl dosažen časový limit.",
   "scans.partial.tasks_failed": "Některé úlohy selhaly i po opakování.",
   "scans.partial.llm_unreachable": "Konektor jazykového modelu nebyl dostupný.",
+  "scans.partial.llm_refused": "Poskytovatel modelu odmítal volání.",
+  "scans.partial.llm_refused_item": "Poskytovatel volání odmítl: {reason}.",
+  "scans.partial.llm_refused_model": "Model {model} byl odmítnut: {reason}.",
+  "scans.partial.llm_refused_detail":
+    "Sken přestal volat to, co bylo odmítnuto, takže úlohy Hunterů, které to potřebovaly, neproběhly; kandidáti, kteří čekali na ověření, zůstávají jako nálezy k posouzení.",
+  "scans.partial.llm_refused_continue":
+    "Až příčinu odstraníte, můžete sken dokončit: už hotová práce se zachová.",
+  "scans.partial.show_failures": "Zobrazit selhaná volání",
+  "scans.list.refused": "Poskytovatel volání odmítl. Až příčinu odstraníte, můžete sken dokončit.",
+  "scans.failures.title": "Selhaná volání podle důvodu",
+  "scans.failures.text":
+    "Volání, která skončila chybou, seskupená podle úlohy, modelu a důvodu, který uvedl poskytovatel. Opakování se počítají jako volání.",
+  "scans.failures.unclassified": "Důvod nebyl zaznamenán",
+  "scans.failures.calls": "volání: {n}",
+  "scans.failures.last": "naposledy {when}",
+  "scans.failures.message": "Zpráva poskytovatele",
   "scans.tab.summary": "Souhrn",
   "scans.tab.not_scanned": "Neskenováno",
   "scans.tab.candidates": "Zamítnutí kandidáti",
@@ -366,9 +386,14 @@ export const scans: Record<keyof typeof en, string> = {
     "Pro skupinu agentů {group} není nastaven žádný použitelný model, proto tento typ skenu nelze spustit.",
   "scans.unavail.no_usable_models_member":
     "Pro skupinu agentů {group} není nastaven žádný použitelný model, proto tento typ skenu nelze spustit. Požádejte správce, aby modely nastavil.",
+  "scans.unavail.models_out_of_rotation":
+    "Všechny modely skupiny agentů {group} jsou po chybách poskytovatele vyřazené z rotace, proto tento typ skenu teď nelze spustit.",
+  "scans.unavail.models_out_of_rotation_member":
+    "Všechny modely skupiny agentů {group} jsou dočasně nedostupné, proto tento typ skenu teď nelze spustit. Zkuste to později nebo se obraťte na správce.",
   "scans.unavail.scan_active": "Sken tohoto projektu už je ve frontě nebo běží.",
   "scans.unavail.fix_connectors": "Nastavit konektory LLM",
   "scans.unavail.fix_groups": "Nastavit skupiny agentů",
+  "scans.unavail.fix_rotation": "Otevřít nastavení LLM a vrátit model do provozu",
   "scans.unavail.fix_project": "Otevřít nastavení projektu",
   "scans.tools_only_title": "Sken jen nástroji",
   "scans.err.no_connector":
@@ -409,4 +434,64 @@ export const scans: Record<keyof typeof en, string> = {
   "overview.unverified_text": "{n} nahlášeno jen nástroji, bez ověření modelem",
   "overview.not_model_verified":
     "{n} z výše uvedených otevřených nálezů jsou uniklá tajemství nebo zranitelné závislosti, které žádný model neověřil.",
+  // Pokračování nedokončeného skenu (§ 32, ADR 0046)
+  "scans.continue.action": "Pokračovat ve skenu",
+  "scans.continue.title": "Pokračovat v tomto skenu?",
+  "scans.continue.text":
+    "Nový sken naváže tam, kde tento skončil. Zpracuje jen chybějící část, na stejném commitu.",
+  "scans.continue.started": "Pokračování je zařazeno do fronty.",
+  "scans.continue.what_full":
+    "Poběží na stejném commitu {sha}. Hotová práce se převezme (hotové jednotky: {done} z {total}; kandidáti čekající na Kritika: {waiting}).",
+  "scans.continue.what_full_plain":
+    "Poběží na stejném commitu {sha}. Hotová práce se převezme; zpracují se jen zbývající jednotky a kandidáti čekající na Kritika.",
+  "scans.continue.what_quick":
+    "Poběží na stejném commitu {sha}. Analyzátory proběhnou znovu; místa, která už byla posouzena, se znovu neplatí.",
+  "scans.continue.cap":
+    "Započítá se jako 1 z {cap} dnes povolených skenů tohoto typu (využito {used}).",
+  "scans.continue.cap_admin": "Započítá se jako jeden dnešní sken; administrátoři nejsou omezeni.",
+  "scans.continue.ceiling": "Dostane vlastní, nový strop nákladů {ceiling}.",
+  "scans.continue.caveat":
+    "Pokud se schválený model hrozeb změnil, dřívější verdikty se posoudí znovu.",
+  "scans.continue.until": "V tomto skenu lze pokračovat do {date}.",
+  "scans.continue.start_hint":
+    "Váš poslední sken skončil nedokončený. Můžete v něm pokračovat místo nového spuštění.",
+  "scans.continue.start_hint_link": "Otevřít tento sken",
+  "scans.continue.marker_continues": "Pokračování",
+  "scans.continue.marker_continued": "Má pokračování",
+  "scans.continue.reason.kind_not_continuable":
+    "Pokračovat lze jen v plném a rychlém skenu. Sken jen s nástroji spusťte znovu.",
+  "scans.continue.reason.not_unfinished": "Pokračovat lze jen v částečném nebo selhaném skenu.",
+  "scans.continue.reason.no_usable_work":
+    "Tento sken selhal dřív, než vytvořil plán; není v čem pokračovat.",
+  "scans.continue.reason.already_continued": "V tomto skenu se už pokračovalo.",
+  "scans.continue.reason.superseded":
+    "Mezitím skončil novější sken; pokračování na tomto starším commitu by mohlo zrušit jeho výsledky.",
+  "scans.continue.reason.too_old": "Ve skenu lze pokračovat 14 dní po jeho skončení.",
+  "scans.continue.reason.data_pruned": "Uloženou práci tohoto skenu odstranila retence dat.",
+  "scans.continue.reason.unknown": "V tomto skenu teď nelze pokračovat.",
+  "scans.chain.title": "Řetěz pokračování",
+  "scans.chain.continues": "Pokračuje ve skenu z {date}",
+  "scans.chain.continues_plain": "Pokračuje v dřívějším skenu",
+  "scans.chain.continued_by": "Navázal na něj sken z {date}",
+  "scans.chain.continued_by_plain": "Navázal na něj pozdější sken",
+  "scans.chain.links": "Skeny řetězu",
+  "scans.chain.this": "Tento sken",
+  "scans.chain.cost": "Náklady",
+  "scans.chain.incomplete": "(neúplné)",
+  "scans.chain.tokens": "Tokeny vstup / výstup",
+  "scans.chain.tokens_value": "{in} / {out}",
+  "scans.chain.calls": "Volání modelu",
+  "scans.chain.duration": "Čas",
+  "scans.chain.findings": "Nové nálezy",
+  "scans.chain.totals_note": "Součty za všechny skeny řetězu; každý nález se počítá jednou.",
+  "scans.ns.continued_title": "Na tento sken navázal pozdější sken",
+  "scans.ns.continued_text":
+    "Navázal na něj sken z {date}: co se tady nestihlo, převzal on. Co zbývá, uvidíte v něm.",
+  "scans.ns.continued_text_plain":
+    "Co se tady nestihlo, převzalo pokračování. Co zbývá, uvidíte v něm.",
+  "scans.ns.continued_open": "Otevřít pokračování",
+  "scans.ns.continues_text":
+    "Tento sken pokračuje ve skenu z {date}. Seznam ukazuje, co celému řetězu ještě chybí.",
+  "scans.ns.continues_text_plain":
+    "Tento sken pokračuje v dřívějším. Seznam ukazuje, co celému řetězu ještě chybí.",
 };

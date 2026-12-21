@@ -369,9 +369,14 @@ export interface GroupDraft {
   decision_engine: "" | "systemone" | "structured_llm";
 }
 
+/** `[primary, ...backups]` of a group (§ 34.10). */
+export function chainOf(cfg: Pick<AgentGroupConfig, "primary" | "backups">): ModelRef[] {
+  return [cfg.primary, ...cfg.backups];
+}
+
 export function draftOf(cfg: AgentGroupConfig | undefined): GroupDraft {
   return {
-    fallback: cfg?.fallback_models.map((m) => m.id) ?? [],
+    fallback: cfg ? chainOf(cfg).map((m) => m.id) : [],
     ensemble: cfg?.ensemble_models.map((m) => m.id) ?? [],
     max_iterations: String(cfg?.max_iterations ?? 20),
     max_output_tokens: cfg?.max_output_tokens ? String(cfg.max_output_tokens) : "",
@@ -454,7 +459,9 @@ export function buildPutConfig(
   return {
     ...(projectId ? { project_id: projectId } : {}),
     agent_group: group,
-    fallback_models: draft.fallback,
+    // § 34.10: the old editor's ordered list becomes primary + at most two backups.
+    primary_model_id: draft.fallback[0] ?? "",
+    backup_model_ids: draft.fallback.slice(1),
     ...(GROUPS_WITH_ENSEMBLE.has(group) ? { ensemble_models: draft.ensemble } : {}),
     max_iterations: typeof iter === "number" ? iter : null,
     max_output_tokens: typeof out === "number" ? out : null,

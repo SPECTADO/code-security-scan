@@ -8,6 +8,9 @@
 //!   verifies it against that hash before an agent reads a file.
 //! - Benchmark projects (`bench_local`) read `BENCH_APPS_DIR/<bench_app>` directly; the commit
 //!   id is the first 40 hex characters of the tree hash (same content, same snapshot).
+//! - A continuation (§ 32.6, ADR 0046) never resolves the branch: it materialises the pinned
+//!   commit of the scan it continues (with that scan's fetched submodules) and requires the
+//!   tree hash that scan recorded; anything else fails with `commit_unavailable`.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -432,6 +435,15 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         return Ok(failed);
     }
 
+    // § 32.6: the tree a continuation must see (the earlier link's recorded hash).
+    let pinned = match scan.continues_scan_id {
+        Some(earlier) => match pinned_tree(env, scan, earlier).await? {
+            Ok(p) => Some(p),
+            Err(failed) => return Ok(failed),
+        },
+        None => None,
+    };
+
     if project.source_kind == ProjectSourceKind::BenchLocal.as_str() {
         let app = load_bench_app(&env.pool, project.id).await?;
         let dir = match bench_dir(env, app.as_deref()) {
@@ -449,6 +461,11 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             }
         };
         let commit = stats.hash[..40].to_owned();
+        if let Some(p) = &pinned
+            && (stats.hash != p.tree_hash || !stats.hash.starts_with(&p.commit_sha))
+        {
+            return Ok(commit_unavailable());
+        }
         let mut conn = env.pool.acquire().await?;
         scans::set_commit(&mut conn, scan.id, &commit).await?;
         scans::record_submodules(&mut conn, scan.id, &[]).await?;
@@ -486,6 +503,9 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(tree_marker(env, scan.id));
     std::fs::create_dir_all(&dir)?;
+    if let Some(p) = pinned {
+        return fetch_pinned_tree(env, scan, &project, anonymous, &req, &dir, p).await;
+    }
     let fetched = match env.sources.fetch(&req, &dir).await {
         Ok(f) => f,
         Err(SourceError::NotAccessible(m)) => {
@@ -532,6 +552,119 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     Ok(Outcome::done(json!({
         "tree_hash": stats.hash, "files": stats.files, "bytes": stats.bytes,
         "submodules": fetched.submodules.len(), "anonymous": anonymous,
+    })))
+}
+
+/// What a continuation must fetch: the earlier link's commit, tree hash and submodules.
+struct PinnedTree {
+    commit_sha: String,
+    tree_hash: String,
+    submodules: Vec<SubmoduleRow>,
+}
+
+fn commit_unavailable() -> Outcome {
+    Outcome::fail(
+        ScanErrorCode::CommitUnavailable,
+        "the commit of the scan being continued is no longer in the repository; start a new \
+         scan instead",
+    )
+}
+
+/// The pinned tree of a continuation, or the failure outcome when the earlier link recorded no
+/// commit or tree hash (nothing to compare with).
+async fn pinned_tree(
+    env: &ScanEnv,
+    scan: &ScanRow,
+    earlier_id: Uuid,
+) -> anyhow::Result<Result<PinnedTree, Outcome>> {
+    let earlier = scans::get(&env.pool, earlier_id).await?;
+    let mut conn = env.pool.acquire().await?;
+    let hash = scans::phase(&mut conn, earlier_id, ScanPhase::Source)
+        .await?
+        .and_then(|p| {
+            p.detail
+                .get("tree_hash")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        });
+    drop(conn);
+    let commit = scan
+        .commit_sha
+        .clone()
+        .or_else(|| earlier.as_ref().and_then(|e| e.commit_sha.clone()));
+    let (Some(commit_sha), Some(tree_hash)) = (commit, hash) else {
+        return Ok(Err(commit_unavailable()));
+    };
+    Ok(Ok(PinnedTree {
+        commit_sha,
+        tree_hash,
+        submodules: scans::submodules(&env.pool, earlier_id).await?,
+    }))
+}
+
+/// `scan.source` of a continuation of a GitHub project: the pinned commit, never the branch.
+async fn fetch_pinned_tree(
+    env: &ScanEnv,
+    scan: &ScanRow,
+    project: &ProjectRow,
+    anonymous: bool,
+    req: &SourceRequest,
+    dir: &Path,
+    p: PinnedTree,
+) -> anyhow::Result<Outcome> {
+    match env
+        .sources
+        .fetch_pinned(req, &p.commit_sha, &p.submodules, dir)
+        .await
+    {
+        Ok(()) => {}
+        Err(SourceError::NotAccessible(m)) => {
+            if anonymous {
+                let mut conn = env.pool.acquire().await?;
+                let _ = projects::record_visibility(
+                    &mut conn,
+                    project.id,
+                    &project.repo_url,
+                    RepoVisibility::PrivateOrMissing,
+                )
+                .await;
+            }
+            tracing::warn!(scan_id = %scan.id, reason = %m, "repository not accessible");
+            return Ok(Outcome::fail(
+                ScanErrorCode::RepositoryNotAccessible,
+                "GitHub refused the repository",
+            ));
+        }
+        Err(SourceError::TooLarge(m)) => {
+            return Ok(Outcome::fail(ScanErrorCode::RepositoryTooLarge, &m));
+        }
+        Err(SourceError::Failed(m)) => {
+            // The repository answered but the commit is gone (force-push, deleted branch).
+            tracing::warn!(scan_id = %scan.id, reason = %m, "pinned commit not fetched");
+            return Ok(commit_unavailable());
+        }
+    }
+    let stats = match tree_hash(dir, env.cfg.max_files, env.cfg.max_repo_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            return Ok(Outcome::fail(
+                ScanErrorCode::RepositoryTooLarge,
+                &e.to_string(),
+            ));
+        }
+    };
+    if stats.hash != p.tree_hash {
+        tracing::warn!(scan_id = %scan.id, "the pinned commit's tree differs from the earlier scan's");
+        return Ok(commit_unavailable());
+    }
+    std::fs::write(tree_marker(env, scan.id), &stats.hash)?;
+    let mut conn = env.pool.acquire().await?;
+    scans::set_commit(&mut conn, scan.id, &p.commit_sha).await?;
+    scans::record_submodules(&mut conn, scan.id, &p.submodules).await?;
+    Ok(Outcome::done(json!({
+        "tree_hash": stats.hash, "files": stats.files, "bytes": stats.bytes,
+        "submodules": p.submodules.len(), "anonymous": anonymous, "pinned": true,
+        "continues_scan_id": scan.continues_scan_id,
     })))
 }
 

@@ -1,0 +1,10 @@
+U1 (src/routes/files.ts, function download):
+  const name = req.params.name;
+  const data = fs.readFileSync(path.join(UPLOAD_DIR, name));
+  res.send(data);
+
+U2 (src/jobs/cleanup.ts, function purgeOld):
+  const cutoff = Date.now() - 30 * DAY_MS;
+  for (const f of fs.readdirSync(CACHE_DIR)) {
+    if (fs.statSync(path.join(CACHE_DIR, f)).mtimeMs < cutoff) fs.unlinkSync(path.join(CACHE_DIR, f));
+  }

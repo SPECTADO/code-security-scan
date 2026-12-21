@@ -435,6 +435,8 @@ impl RepoVisibilityJob {
                         )
                         .await?;
                     }
+                    // § 31.10: storing `public` may make the project ready (automatic scan).
+                    projects::note_visibility_readiness(&mut tx, project_id, before).await?;
                     app_core::events::publish(
                         &mut tx,
                         stage2_events::PROJECT_REPO_VISIBILITY_UPDATED,

@@ -23,7 +23,7 @@ use uuid::Uuid;
 const EXPECTED: &str = include_str!("../../../deploy/tests/expected_privileges.json");
 /// The latest migration that carries the complete grant list (each later one repeats it).
 const MIGRATION: &str =
-    include_str!("../../../migrations/20261220000008_stage2_product_defaults.sql");
+    include_str!("../../../migrations/20261221000016_model_failover_and_llm_settings.sql");
 const DB_ROLES: &str = include_str!("../../../deploy/postgres/db-roles.sh");
 /// Last stage-1 migration.
 const STAGE1_LAST: i64 = 20261219120000;
@@ -228,7 +228,7 @@ fn migration_and_db_roles_grant_the_same() {
     );
     let d = grant_rows(
         DB_ROLES,
-        "-- BEGIN GRANTS (identical in migrations/20261220000008_stage2_product_defaults.sql)",
+        "-- BEGIN GRANTS (identical in migrations/20261221000016_model_failover_and_llm_settings.sql)",
     );
     assert!(m.len() > 40, "grant rows parsed: {}", m.len());
     assert_eq!(m, d);
@@ -824,4 +824,172 @@ fn privilege_strings_parse() {
     assert_eq!(p["SELECT"].as_ref().unwrap().len(), 2);
     assert!(p["INSERT"].is_none());
     assert!(parse_privileges("").is_empty());
+}
+
+/// The upgrade to migration `20261221000015` (§ 33.13) on a database at `20261221000014` that
+/// holds rows of every table it changes: scans (partial), LLM calls (ok and failed), a probe
+/// run with results (including a legacy `error` row), and profile versions with a run. The rows
+/// survive unchanged, the new columns start empty, and the new constraints accept them.
+#[tokio::test]
+async fn migration_15_applies_on_a_database_at_14_holding_rows() {
+    let Some(db) = TempDb::create(Some(20261221000014)).await else {
+        return;
+    };
+    let p = &db.pool;
+    let project = seed_project(p).await;
+    let scan: Uuid = sqlx::query_scalar(
+        "INSERT INTO scans (project_id, kind, trigger, branch, status, cost_ceiling_micros, \
+           partial_reasons) VALUES ($1, 'full', 'manual', 'main', 'partial', 1000, \
+           ARRAY['tasks_failed']) RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    for outcome in ["ok", "error", "retryable_error"] {
+        sqlx::query(
+            "INSERT INTO llm_calls (scan_id, agent_group, model_name, prompt_id, prompt_version, \
+               prompt_hash, attempt, outcome, cost_source, temperature_applied, seed_applied, \
+               latency_ms) VALUES ($1, 'hunters', 'm', 'hunters/hunt', '1.0', $2, 1, $3, \
+               'computed', false, false, 5)",
+        )
+        .bind(scan)
+        .bind(H64)
+        .bind(outcome)
+        .execute(p)
+        .await
+        .unwrap();
+    }
+    let connector: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_connectors (name, kind, base_url) VALUES ('c', 'openai_compat', \
+           'https://example.test/v1') RETURNING id",
+    )
+    .fetch_one(p)
+    .await
+    .unwrap();
+    let model: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens, \
+           max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params, \
+           supports_seed) VALUES ($1, 'm', 'm', 8192, 1024, true, true, true, false) RETURNING id",
+    )
+    .bind(connector)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_probe_runs (status, model_ids, groups, probe_version, \
+           cost_ceiling_micros, partial_reasons) \
+         VALUES ('partial', ARRAY[$1::uuid], ARRAY['hunters'], 1, 1000, ARRAY['tasks_failed']) \
+         RETURNING id",
+    )
+    .bind(model)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    for (task, outcome, score) in [("schema", "passed", 100i16), ("tool_read", "error", 0)] {
+        sqlx::query(
+            "INSERT INTO llm_probe_results (run_id, model_id, agent_group, task_id, outcome, \
+               score) VALUES ($1, $2, 'hunters', $3, $4, $5)",
+        )
+        .bind(run)
+        .bind(model)
+        .bind(task)
+        .bind(outcome)
+        .bind(score)
+        .execute(p)
+        .await
+        .unwrap();
+    }
+    let profile: Uuid = sqlx::query_scalar(
+        "INSERT INTO project_profiles (project_id, version_no, commit_sha, code_fingerprint, \
+           detector_version, technologies, stats, architecture_map) \
+         VALUES ($1, 1, $2, $3, 1, '[]', '{}', '{}') RETURNING id",
+    )
+    .bind(project)
+    .bind(&H64[..40])
+    .bind(H64)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_profile_runs (project_id, profile_id, trigger, status, \
+           cost_ceiling_micros) VALUES ($1, $2, 'auto', 'completed', 1000)",
+    )
+    .bind(project)
+    .bind(profile)
+    .execute(p)
+    .await
+    .unwrap();
+
+    app_core::db::migrate(p)
+        .await
+        .expect("migration 15 on rows written at 14");
+
+    type CallRow = (String, Option<String>, Option<i16>, Option<String>);
+    let calls: Vec<CallRow> = sqlx::query_as(
+        "SELECT outcome, error_class, http_status, error_message FROM llm_calls \
+         WHERE scan_id = $1 ORDER BY outcome",
+    )
+    .bind(scan)
+    .fetch_all(p)
+    .await
+    .unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.1.is_none() && c.2.is_none() && c.3.is_none())
+    );
+    let results: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT outcome, error_class FROM llm_probe_results WHERE run_id = $1 ORDER BY task_id",
+    )
+    .bind(run)
+    .fetch_all(p)
+    .await
+    .unwrap();
+    assert_eq!(
+        results,
+        vec![("passed".into(), None), ("error".into(), None)]
+    );
+    let (reasons,): (Vec<String>,) =
+        sqlx::query_as("SELECT partial_reasons FROM scans WHERE id = $1")
+            .bind(scan)
+            .fetch_one(p)
+            .await
+            .unwrap();
+    assert_eq!(reasons, vec!["tasks_failed".to_owned()]);
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM project_profile_runs r JOIN project_profiles v ON v.id = r.profile_id \
+         WHERE v.project_id = $1",
+    )
+    .bind(project)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    // The new values are accepted on the old rows.
+    sqlx::query(
+        "UPDATE scans SET partial_reasons = partial_reasons || 'llm_refused'::text WHERE id = $1",
+    )
+    .bind(scan)
+    .execute(p)
+    .await
+    .expect("llm_refused on an existing scan");
+    sqlx::query(
+        "UPDATE llm_probe_runs SET partial_reasons = partial_reasons || 'llm_refused'::text \
+         WHERE id = $1",
+    )
+    .bind(run)
+    .execute(p)
+    .await
+    .expect("llm_refused on an existing probe run");
+    // The worker may now prune versions (§ 33.9).
+    let mut w = as_role(p, "scanner_worker").await;
+    sqlx::query("DELETE FROM project_profiles WHERE id = $1")
+        .bind(profile)
+        .execute(&mut w)
+        .await
+        .expect("worker deletes a profile version");
+    drop(w);
+    db.drop_db().await;
 }

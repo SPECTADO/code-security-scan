@@ -5,6 +5,11 @@
 //! `not_reviewed`). Existing findings are re-examined only where this scan's analysers cover
 //! them (`findings.analyser_rules`, a tool that completed in this scan); every other finding
 //! is left as it is, and [`covers`] is checked again before a verdict closes one (D6).
+//!
+//! A quick continuation (§ 32.5.2) runs the same plan; identities the chain already judged are
+//! registered without counting toward [`MAX_CANDIDATES`] (their verdicts come from the cache or
+//! their finding absorbs them), so what the earlier link left unverified is verified first.
+//! [`covers`] uses only the tools that completed in the continuation itself.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -349,14 +354,21 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
     let ordered = grouped.ordered();
     let (without_class, unresolved) = (grouped.without_class, grouped.unresolved);
     let groups = &grouped.groups;
+    let judged = super::continuation::judged_in_chain(env, &scan).await?;
 
     // --- candidates ---
     let (mut critic, mut merged, mut skipped, mut over_cap) = (0usize, 0usize, 0usize, 0usize);
+    let (mut fresh, mut judged_before) = (0usize, 0usize);
     let mut merged_hits = 0usize;
-    for (i, (_, g)) in ordered.iter().enumerate() {
-        if i >= MAX_CANDIDATES {
-            over_cap += 1;
-            continue;
+    for (fp, g) in ordered.iter() {
+        if judged.contains(fp.as_str()) {
+            judged_before += 1;
+        } else {
+            if fresh >= MAX_CANDIDATES {
+                over_cap += 1;
+                continue;
+            }
+            fresh += 1;
         }
         merged_hits += g.hits.len().saturating_sub(1);
         let title = g.title(&m);
@@ -422,12 +434,15 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
             input: Value::Null,
         })
         .collect();
-    let estimate = super::plan::estimate(env, &scan, &planned, 0).await?;
+    // No unit is planned in a quick scan: `units` is null (unknown), not 0; the Critic's
+    // candidates are the work it plans.
+    let mut estimate = super::plan::estimate(env, &scan, &planned, None).await?;
+    estimate["candidates"] = json!(critic);
     {
         let mut conn = env.pool.acquire().await?;
         scans::set_estimate(&mut conn, scan.id, &estimate).await?;
     }
-    Ok(Outcome::done(json!({
+    let mut detail = json!({
         "quick": true,
         "hits": hits.len(),
         "hits_without_class": without_class,
@@ -442,23 +457,30 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
         "reexamine_tasks": new_tasks.len(),
         "reused_verdicts": rescans.reused,
         "changed_since_decision": rescans.marked,
-    })))
+    });
+    if let Some(earlier) = scan.continues_scan_id {
+        detail["continuation"] = json!({
+            "continues_scan_id": earlier,
+            "chain_root_id": scan.chain_root(),
+            "identities_judged_before": judged_before,
+            "identities_new": fresh + over_cap,
+        });
+    }
+    Ok(Outcome::done(detail))
 }
 
 /// A scan without Mapping (quick, tools-only) judges against the project's approved threat
 /// model, as a re-verification does, so the verdict cache key matches a full scan's. Returns
 /// the reloaded scan.
+///
+/// Without an approved version the scan uses no threat model at all, so it is *not* marked
+/// `threat_model_unapproved`: that marker means "judged against an unapproved draft" (§ 6.8),
+/// which only a full scan's Mapping can produce.
 pub async fn use_approved_threat_model(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<ScanRow> {
     if scan.threat_model_version_id.is_none() {
         let approved = app_core::repo::threat_models::approved(&env.pool, scan.project_id).await?;
         let mut conn = env.pool.acquire().await?;
-        scans::set_threat_model(
-            &mut conn,
-            scan.id,
-            approved.as_ref().map(|v| v.id),
-            approved.is_none(),
-        )
-        .await?;
+        scans::set_threat_model(&mut conn, scan.id, approved.as_ref().map(|v| v.id), false).await?;
     }
     scans::get(&env.pool, scan.id)
         .await?

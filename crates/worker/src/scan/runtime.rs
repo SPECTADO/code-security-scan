@@ -1,7 +1,8 @@
 //! Per-scan state of one worker replica: the scan's LLM client, its cancellation token (set by a
 //! watcher that polls `scans.cancel_requested_at`, § 6.4), the masking set (§ 5.4 item 12) and
 //! the replica's copy of the source (§ 6.3). Built on first use for a scan, dropped by
-//! [`Registry::forget`] when the scan ends here.
+//! [`Registry::forget`] when the scan ends here. The registry also holds the replica's model
+//! health view (§ 34.5), shared by every scan.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,9 +21,6 @@ use super::mask::Masker;
 pub struct ScanRuntime {
     pub scan_id: Uuid,
     pub cancel: CancellationToken,
-    /// Connectors this scan stopped calling (ADR 0040), shared by every client of the scan on
-    /// this replica; opened from `config_snapshot.llm_unreachable` for the others' findings.
-    pub breaker: Arc<llm::CircuitBreaker>,
     llm: OnceCell<(Arc<LlmClient>, agents::AgentSettings)>,
     masker: tokio::sync::Mutex<Option<Arc<Masker>>>,
     /// Held while the source copy is materialised; holds its root afterwards.
@@ -32,8 +30,9 @@ pub struct ScanRuntime {
 
 impl ScanRuntime {
     /// The scan's LLM client (groups resolved from `config_snapshot.models`, the SQL budget and
-    /// recorder of [`super::budget`], the scan's cancellation token) and the agents' per-group
-    /// limits derived from the same groups.
+    /// recorder of [`super::budget`], the scan's cancellation token, the instance-wide model
+    /// health with the configured places of the chain, § 34.7) and the agents' per-group limits
+    /// derived from the same groups.
     pub async fn llm(
         &self,
         env: &ScanEnv,
@@ -60,7 +59,11 @@ impl ScanRuntime {
                 let mut client = LlmClient::new(groups, budget, recorder, self.cancel.clone())
                     .with_scan(scan.id)
                     .with_payload_log(cfg.llm_debug_log_days > 0)
-                    .with_breaker(self.breaker.clone());
+                    .with_roles(snapshot.roles())
+                    .with_health(Arc::new(crate::llm_health::DbGate::new(
+                        env.runtime.health(env),
+                        env.pool.clone(),
+                    )));
                 if let Some(p) = env.timing.retry_policy.clone() {
                     client = client.with_retry_policy(p);
                 }
@@ -110,9 +113,22 @@ fn refuse_tools_only(kind: app_core::domain::ScanKind) -> anyhow::Result<()> {
 #[derive(Default)]
 pub struct Registry {
     inner: Mutex<HashMap<Uuid, Arc<ScanRuntime>>>,
+    health: std::sync::OnceLock<Arc<crate::llm_health::HealthView>>,
 }
 
 impl Registry {
+    /// The replica's model health view (§ 34.5), created on first use.
+    pub fn health(&self, env: &ScanEnv) -> Arc<crate::llm_health::HealthView> {
+        self.health
+            .get_or_init(|| {
+                Arc::new(crate::llm_health::HealthView::new(
+                    env.pool.clone(),
+                    env.timing.health_refresh,
+                ))
+            })
+            .clone()
+    }
+
     /// The runtime of `scan_id`, created on first use, with its cancellation watcher running.
     pub fn get(&self, env: &Arc<ScanEnv>, scan_id: Uuid) -> Arc<ScanRuntime> {
         let rt = self.get_plain(scan_id);
@@ -130,7 +146,6 @@ impl Registry {
                 Arc::new(ScanRuntime {
                     scan_id,
                     cancel: CancellationToken::new(),
-                    breaker: Arc::new(llm::CircuitBreaker::default()),
                     llm: OnceCell::new(),
                     masker: tokio::sync::Mutex::new(None),
                     source: tokio::sync::Mutex::new(None),

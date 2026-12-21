@@ -3,8 +3,9 @@
 //! Only admins edit either (a project override is project-admin, which is a global admin). Every
 //! referenced model must exist, be enabled and have the capabilities its group needs (tools for
 //! `mapping`, `hunters`, `critic`, `test_writer`); System One models serve only the `decision`
-//! group with the `systemone` engine. Guard order: session -> role -> project access ->
-//! validation -> write.
+//! group with the `systemone` engine. The `decision` group is not set here: it has its own
+//! section (`llm_decision_model.set`, § 34.14). Guard order: session -> role -> project access
+//! -> validation -> write.
 
 use std::collections::HashMap;
 
@@ -30,7 +31,7 @@ use crate::rbac::{self, Need};
 use crate::state::AppState;
 
 /// Groups whose agents run tool loops (§ 3.2).
-fn needs_tools(g: AgentGroup) -> bool {
+pub(crate) fn needs_tools(g: AgentGroup) -> bool {
     matches!(
         g,
         AgentGroup::Mapping | AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter
@@ -39,7 +40,7 @@ fn needs_tools(g: AgentGroup) -> bool {
 
 /// A model with what the checks need about it and its connector.
 #[derive(Debug, Clone)]
-struct ModelInfo {
+pub(crate) struct ModelInfo {
     model: llm_models::LlmModelRow,
     connector_name: String,
     connector_kind: LlmConnectorKind,
@@ -66,7 +67,10 @@ impl ModelInfo {
     }
 }
 
-async fn models_by_id(pool: &PgPool, ids: &[Uuid]) -> AppResult<HashMap<Uuid, ModelInfo>> {
+pub(crate) async fn models_by_id(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, ModelInfo>> {
     let models = llm_models::get_many(pool, ids).await?;
     let connectors: HashMap<Uuid, llm_connectors::LlmConnectorRow> = llm_connectors::list(pool)
         .await?
@@ -100,11 +104,25 @@ fn dto(
             .filter_map(|id| models.get(id).map(ModelInfo::model_ref))
             .collect()
     };
+    // The chain columns have foreign keys, so the primary is always found; the fallback only
+    // covers a model deleted between the two reads.
+    let primary = models
+        .get(&r.primary_model_id)
+        .map(ModelInfo::model_ref)
+        .unwrap_or_else(|| ModelRef {
+            id: r.primary_model_id,
+            connector_id: Uuid::nil(),
+            connector_name: String::new(),
+            model_name: String::new(),
+            display_name: String::new(),
+            usable: false,
+        });
     AgentGroupConfig {
         id: r.id,
         project_id: r.project_id,
         agent_group: r.agent_group,
-        fallback_models: refs(&r.fallback_models),
+        primary,
+        backups: refs(&r.backup_model_ids),
         ensemble_models: refs(&r.ensemble_models),
         max_iterations: r.max_iterations,
         max_output_tokens: r.max_output_tokens,
@@ -117,7 +135,11 @@ fn dto(
 fn all_model_ids<'a>(rows: impl IntoIterator<Item = &'a AgentGroupConfigRow>) -> Vec<Uuid> {
     let mut ids: Vec<Uuid> = rows
         .into_iter()
-        .flat_map(|r| r.fallback_models.iter().chain(&r.ensemble_models).copied())
+        .flat_map(|r| {
+            r.chain()
+                .into_iter()
+                .chain(r.ensemble_models.iter().copied())
+        })
         .collect();
     ids.sort_unstable();
     ids.dedup();
@@ -147,14 +169,14 @@ fn resolve_view(
                 None if *g != AgentGroup::Decision => problems.push("not_configured".to_owned()),
                 None => {}
                 Some(r) => {
-                    let usable = r
-                        .fallback_models
+                    let chain = r.chain();
+                    let usable = chain
                         .iter()
                         .any(|id| models.get(id).is_some_and(ModelInfo::usable));
                     if !usable {
                         problems.push("no_usable_model".to_owned());
                     }
-                    if r.fallback_models
+                    if chain
                         .iter()
                         .chain(&r.ensemble_models)
                         .any(|id| !models.contains_key(id))
@@ -200,8 +222,28 @@ pub async fn get(
     })
 }
 
-/// Checks a configuration against the group's rules and the referenced models.
-fn validate(p: &PutAgentConfigParams, models: &HashMap<Uuid, ModelInfo>) -> AppResult<()> {
+/// Checks a configuration of `agent_configs.put` (and `llm_assignment.apply`, § 34.13): the
+/// `decision` group is refused (`agent_group`, `decision_model_section`, § 34.10), then the
+/// group's rules and the referenced models.
+pub(crate) fn validate(
+    p: &PutAgentConfigParams,
+    models: &HashMap<Uuid, ModelInfo>,
+) -> AppResult<()> {
+    if p.agent_group == AgentGroup::Decision {
+        return Err(AppError::invalid_field(
+            "agent_group",
+            "decision_model_section",
+        ));
+    }
+    validate_rules(p, models)
+}
+
+/// The group's rules and the referenced models (also the decision row of
+/// `llm_decision_model.set`).
+pub(crate) fn validate_rules(
+    p: &PutAgentConfigParams,
+    models: &HashMap<Uuid, ModelInfo>,
+) -> AppResult<()> {
     let g = p.agent_group;
     let mut v = crate::validate::Validator::new();
     let unique = |ids: &[Uuid]| {
@@ -210,41 +252,47 @@ fn validate(p: &PutAgentConfigParams, models: &HashMap<Uuid, ModelInfo>) -> AppR
         s.dedup();
         s.len() == ids.len()
     };
-    v.check(
-        !p.fallback_models.is_empty() && p.fallback_models.len() <= 16,
-        "fallback_models",
-        "length",
-    )
-    .check(unique(&p.fallback_models), "fallback_models", "duplicate")
-    .check(p.ensemble_models.len() <= 8, "ensemble_models", "length")
-    .check(unique(&p.ensemble_models), "ensemble_models", "duplicate")
-    .check(
-        p.ensemble_models.is_empty() || matches!(g, AgentGroup::Hunters | AgentGroup::Critic),
-        "ensemble_models",
-        "not_allowed_for_group",
-    )
-    .check(
-        p.max_iterations.is_none_or(|n| (1..=60).contains(&n)),
-        "max_iterations",
-        "out_of_range",
-    )
-    .check(
-        p.max_output_tokens.is_none_or(|n| n > 0),
-        "max_output_tokens",
-        "out_of_range",
-    )
-    .check(
-        (g == AgentGroup::Decision) == p.decision_engine.is_some(),
-        "decision_engine",
-        if g == AgentGroup::Decision {
-            "required"
-        } else {
-            "only_for_decision"
-        },
-    );
+    let mut chain = vec![p.primary_model_id];
+    chain.extend(&p.backup_model_ids);
+    // A decision row takes no backups (the database refuses them too).
+    v.check(p.backup_model_ids.len() <= 2, "backup_model_ids", "length")
+        .check(unique(&chain), "backup_model_ids", "duplicate")
+        .check(
+            p.backup_model_ids.is_empty() || g != AgentGroup::Decision,
+            "backup_model_ids",
+            "not_allowed_for_group",
+        )
+        .check(p.ensemble_models.len() <= 8, "ensemble_models", "length")
+        .check(unique(&p.ensemble_models), "ensemble_models", "duplicate")
+        .check(
+            p.ensemble_models.is_empty() || matches!(g, AgentGroup::Hunters | AgentGroup::Critic),
+            "ensemble_models",
+            "not_allowed_for_group",
+        )
+        .check(
+            p.max_iterations.is_none_or(|n| (1..=60).contains(&n)),
+            "max_iterations",
+            "out_of_range",
+        )
+        .check(
+            p.max_output_tokens.is_none_or(|n| n > 0),
+            "max_output_tokens",
+            "out_of_range",
+        )
+        .check(
+            (g == AgentGroup::Decision) == p.decision_engine.is_some(),
+            "decision_engine",
+            if g == AgentGroup::Decision {
+                "required"
+            } else {
+                "only_for_decision"
+            },
+        );
     v.finish()?;
+    let primary = vec![p.primary_model_id];
     for (field, ids) in [
-        ("fallback_models", &p.fallback_models),
+        ("primary_model_id", &primary),
+        ("backup_model_ids", &p.backup_model_ids),
         ("ensemble_models", &p.ensemble_models),
     ] {
         for id in ids {
@@ -272,9 +320,10 @@ fn validate(p: &PutAgentConfigParams, models: &HashMap<Uuid, ModelInfo>) -> AppR
     Ok(())
 }
 
-fn audit_fields(r: &AgentGroupConfigRow) -> Value {
+pub(crate) fn audit_fields(r: &AgentGroupConfigRow) -> Value {
     json!({
-        "fallback_models": r.fallback_models,
+        "primary_model_id": r.primary_model_id,
+        "backup_model_ids": r.backup_model_ids,
         "ensemble_models": r.ensemble_models,
         "max_iterations": r.max_iterations,
         "max_output_tokens": r.max_output_tokens,
@@ -297,14 +346,28 @@ pub async fn put(
         None => who.require_admin()?,
     }
     let pool = &state.pool;
-    let mut ids = p.fallback_models.clone();
+    let mut ids = vec![p.primary_model_id];
+    ids.extend(&p.backup_model_ids);
     ids.extend(&p.ensemble_models);
     let models = models_by_id(pool, &ids).await?;
     validate(&p, &models)?;
+    write(state, who, ctx, &p, &models).await
+}
+
+/// Writes a validated configuration with its audit row and event.
+pub(crate) async fn write(
+    state: &AppState,
+    who: &Authenticated,
+    ctx: &RequestContext,
+    p: &PutAgentConfigParams,
+    models: &HashMap<Uuid, ModelInfo>,
+) -> AppResult<AgentGroupConfig> {
+    let pool = &state.pool;
     let input = AgentGroupConfigInput {
         project_id: p.project_id,
         agent_group: p.agent_group,
-        fallback_models: p.fallback_models.clone(),
+        primary_model_id: p.primary_model_id,
+        backup_model_ids: p.backup_model_ids.clone(),
         ensemble_models: p.ensemble_models.clone(),
         max_iterations: p.max_iterations.unwrap_or(20),
         max_output_tokens: p.max_output_tokens,
@@ -336,7 +399,7 @@ pub async fn put(
     tx.commit().await?;
     state.emit([pending]);
     let users = user_refs(pool, [after.updated_by]).await?;
-    Ok(dto(&after, &models, &users))
+    Ok(dto(&after, models, &users))
 }
 
 /// `agent_configs.delete_override` — project-admin; back to the global configuration.

@@ -319,7 +319,7 @@ an allow-listed name, typed fields, no other keys, at most 1 KiB. The audience f
 
 | event | data | topics |
 |---|---|---|
-| `scan.created` | `{scan_id}` | `project:<id>` |
+| `scan.created` | `{scan_id, continues_scan_id?}` (`continues_scan_id`: the earlier scan of a continuation, `docs/design/stage2.md` § 32.10) | `project:<id>` |
 | `scan.updated` | `{scan_id, status, phase}` | `project:<id>` |
 | `scan.progress` | `{scan_id, phase, done, total}` | `project:<id>` |
 | `scan.finished` | `{scan_id, status}` | `project:<id>` |
@@ -337,6 +337,12 @@ an allow-listed name, typed fields, no other keys, at most 1 KiB. The audience f
 | `llm_model.updated` | `{connector_id, model_id}` | `admin` |
 | `agent_config.updated` | `{scope_project_id?}` | `admin` |
 | `scan_settings.updated` | `{}` | `admin` |
+| `llm_connector.models_listed` | `{connector_id}` (§ 30.3) | `admin` |
+| `llm_probe.updated` | `{run_id}` (§ 30.7; also the runs of automatic evaluation, § 34.9) | `admin` |
+| `llm_assignment.updated` | `{proposal_id?}` (§ 34.13; was `llm_setup.updated`) | `admin` |
+| `llm_health.changed` | `{connector_id, model_id?}` (§ 34.5: a model or connector went out of rotation or came back; no `model_id` for a connector) | `admin` |
+| `llm_settings.updated` | `{}` (§ 34.10: auto-evaluation, ceiling or decision model changed) | `admin` |
+| `project.profile.updated` | `{profile_id}` (§ 31.11) | `project:<id>` |
 
 Delivery: an API operation writes its event with `pg_notify('css_events', ...)` inside its
 transaction and puts it on the in-process bus after the commit; the worker only uses
@@ -433,8 +439,13 @@ in chunks in stage 1; long-running work (stage 2 scans) reports progress through
 
 ### 8.1 Stage-2 methods
 
-Defined in `docs/design/stage2.md` § 21.1; types in the `crates/api-types` modules `llm`,
-`settings`, `scans`, `findings` and `threat_models` (module in brackets). Every stage-2 method
+Defined in `docs/design/stage2.md` § 21.1 (§ 30.13 and § 34.16 for the LLM settings, § 31.11 for
+the project profile, § 32.10 for continuing an unfinished scan); types in the `crates/api-types` modules `llm`, `llm_setup`, `profile`,
+`settings`, `scans`, `findings` and `threat_models` (module in brackets). Methods for which
+`api::ws::methods::is_pending` holds have their final guards but answer `501 not_implemented` until their
+build package lands (§ 29.2, § 32.13, § 34.20); none is pending now. The wizard methods `llm_setup.get`, `llm_setup.update`, `llm_probe.start`,
+`llm_probe.cancel` and `llm_probe.latest` were removed and `llm_setup.propose`, `llm_setup.proposal`
+and `llm_setup.apply` renamed (§ 34.16); a removed name answers `unknown_method`. Every stage-2 method
 runs its guard first (session, role, project access via the entity's project, step-up as listed),
 then validation, then the write with its audit entry and event; the authorisation of every method
 for admin, resolver, reader, non-member and unauthenticated callers is tested in
@@ -477,6 +488,7 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `scans.start` | - | `StartScanParams` [scans] | `Scan` [scans] | resolver |
 | `scans.availability` | - | `ScanAvailabilityQuery` [scans] | `ScanAvailability` [scans] | member |
 | `scans.cancel` | - | `IdParams` [common] | `Scan` [scans] | resolver |
+| `scans.continue` | - | `ContinueScanParams` [scans] | `Scan` [scans] | resolver |
 | `scans.coverage` | - | `ScanCoverageQuery` [scans] | `ScanCoverageResponse` [scans] | member |
 | `scans.candidates` | - | `ScanItemsQuery` [scans] | `Page<Candidate>` [scans] | member |
 | `scans.analyser_hits` | - | `AnalyserHitsQuery` [scans] | `Page<AnalyserHitInfo>` [scans] | member |
@@ -507,6 +519,25 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `threat_models.change_requests.create` | - | `CreateChangeRequestParams` [threat_models] | `ThreatModelChangeRequest` [threat_models] | resolver |
 | `threat_models.change_requests.decide` | - | `DecideChangeRequestParams` [threat_models] | `ThreatModelChangeRequest` [threat_models] | project-admin |
 | `verdict_cache.invalidate` | - | `ProjectIdParams` [common] | `VerdictCacheInvalidated` [threat_models] | project-admin+reauth |
+| `llm_connectors.list_models` | - | `IdParams` [common] | `JobAccepted` [llm] | admin |
+| `llm_connectors.provider_models` | - | `ProviderModelsQuery` [llm_setup] | `ProviderModelList` [llm_setup] | admin |
+| `llm_models.import` | - | `ImportModelsParams` [llm_setup] | `ImportModelsResult` [llm_setup] | admin |
+| `llm_probe.get` | - | `IdParams` [common] | `ProbeRun` [llm_setup] | admin |
+| `llm_connectors.put_back` | - | `IdParams` [common] | `ConnectorHealth` [llm] | admin |
+| `llm_models.put_back` | - | `IdParams` [common] | `ModelHealth` [llm] | admin |
+| `llm_models.evaluate` | `llm_probe.start` | `EvaluateModelsParams` [llm_setup] | `EvaluateModelsResult` [llm_setup] | admin |
+| `llm_models.evaluate_missing` | - | - | `EvaluateMissingResult` [llm_setup] | admin |
+| `llm_models.evaluation_cancel` | `llm_probe.cancel` | `EvaluationCancelParams` [llm_setup] | `ModelEvaluation` [llm] | admin |
+| `llm_settings.get` | `llm_setup.get` | - | `LlmSettings` [llm_setup] | admin |
+| `llm_settings.update` | `llm_setup.update` | `UpdateLlmSettingsParams` [llm_setup] | `LlmSettings` [llm_setup] | admin |
+| `llm_assignment.propose` | `llm_setup.propose` | `ProposeAssignmentParams` [llm_setup] | `AssignmentProposal` [llm_setup] | admin |
+| `llm_assignment.get` | `llm_setup.proposal` | `AssignmentGetParams` [llm_setup] | `AssignmentGetResult` [llm_setup] | admin |
+| `llm_assignment.apply` | `llm_setup.apply` | `ApplyAssignmentParams` [llm_setup] | `AgentConfigsResponse` [llm] | admin |
+| `llm_decision_model.set` | - | `SetDecisionModelParams` [llm_setup] | `DecisionModelSummary` [llm_setup] | admin |
+| `projects.profile.get` | - | `ProfileGetParams` [profile] | `ProfileResponse` [profile] | member |
+| `projects.profile.versions` | - | `ProjectIdParams` [common] | `Vec<ProfileVersionSummary>` [profile] | member |
+| `projects.profile.refresh` | - | `RefreshProfileParams` [profile] | `JobAccepted` [llm] | project-admin |
+| `projects.profile.cancel` | - | `ProjectIdParams` [common] | `OkResponse` [common] | project-admin |
 
 ### Sensitive data on the socket
 

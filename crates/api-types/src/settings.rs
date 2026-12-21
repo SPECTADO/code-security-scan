@@ -111,6 +111,11 @@ pub struct ScanSettings {
     /// User-started tools-only scans per project and UTC day (D10, ADR 0043); a separate cap
     /// from `manual_scans_per_day`.
     pub tools_only_scans_per_day: i16,
+    /// Ceiling of one model-layer run of a project profile (§ 31.8; default USD 2, 0 = the
+    /// model layer is off).
+    pub profile_ceiling_micros: i64,
+    /// Start a tools-only scan automatically when a project becomes ready (§ 31.10).
+    pub auto_first_scan: bool,
     pub updated_by: Option<UserRef>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: Timestamp,
@@ -149,6 +154,10 @@ pub struct UpdateScanSettingsRequest {
     pub reverify_per_day: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_only_scans_per_day: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_ceiling_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_first_scan: Option<bool>,
 }
 
 /// Admin-only part of a project's scan configuration.
@@ -171,6 +180,8 @@ pub struct EffectiveScanConfig {
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
     pub tools_only_scans_per_day: i16,
+    /// Profile model-layer ceiling (§ 31.8).
+    pub profile_ceiling_micros: i64,
 }
 
 /// A project's scan configuration. Commands and egress hosts only for admins (`admin`, § 21.1).
@@ -190,6 +201,8 @@ pub struct ProjectScanConfig {
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
     pub tools_only_scans_per_day: Option<i16>,
+    /// Profile model-layer ceiling override (§ 31.8); `null` = inherit.
+    pub profile_ceiling_micros: Option<i64>,
     /// Git submodule policy (D12).
     pub submodules: SubmoduleMode,
     pub admin: Option<ProjectScanConfigAdmin>,
@@ -276,6 +289,12 @@ pub struct UpdateProjectScanConfigRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub tools_only_scans_per_day: Option<Option<i16>>,
+    #[serde(
+        default,
+        with = "crate::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile_ceiling_micros: Option<Option<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submodules: Option<SubmoduleMode>,
 }

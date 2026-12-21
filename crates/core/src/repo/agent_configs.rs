@@ -1,5 +1,6 @@
-//! `agent_group_configs` (WP2; `docs/design/stage2.md` § 3.2, § 4.9): global rows
-//! (`project_id IS NULL`) and per-project overrides, one per group each.
+//! `agent_group_configs` (WP2; `docs/design/stage2.md` § 3.2, § 4.9, § 34.10): global rows
+//! (`project_id IS NULL`) and per-project overrides, one per group each. Each row holds a
+//! primary model and up to two backups (foreign keys; none for `decision`).
 
 use sqlx::{Connection, FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -14,8 +15,9 @@ pub struct AgentGroupConfigRow {
     pub id: Uuid,
     pub project_id: Option<Uuid>,
     pub agent_group: AgentGroup,
-    /// Ordered model ids (first usable runs, the rest are fallbacks).
-    pub fallback_models: Vec<Uuid>,
+    pub primary_model_id: Uuid,
+    /// Backup 1 and backup 2, in order (0..=2).
+    pub backup_model_ids: Vec<Uuid>,
     pub ensemble_models: Vec<Uuid>,
     pub max_iterations: i32,
     pub max_output_tokens: Option<i32>,
@@ -24,12 +26,23 @@ pub struct AgentGroupConfigRow {
     pub updated_at: OffsetDateTime,
 }
 
+impl AgentGroupConfigRow {
+    /// The ordered chain: primary, backup 1, backup 2 (§ 34.7).
+    pub fn chain(&self) -> Vec<Uuid> {
+        std::iter::once(self.primary_model_id)
+            .chain(self.backup_model_ids.iter().copied())
+            .collect()
+    }
+}
+
 /// A validated configuration to store (insert or replace for `(project_id, agent_group)`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentGroupConfigInput {
     pub project_id: Option<Uuid>,
     pub agent_group: AgentGroup,
-    pub fallback_models: Vec<Uuid>,
+    pub primary_model_id: Uuid,
+    /// 0..=2, distinct, not the primary (the database refuses anything else).
+    pub backup_model_ids: Vec<Uuid>,
     pub ensemble_models: Vec<Uuid>,
     pub max_iterations: i32,
     pub max_output_tokens: Option<i32>,
@@ -37,15 +50,18 @@ pub struct AgentGroupConfigInput {
     pub updated_by: Uuid,
 }
 
-const COLUMNS: &str = "id, project_id, agent_group, fallback_models, ensemble_models,
-    max_iterations, max_output_tokens, decision_engine, updated_by, updated_at";
+const COLUMNS: &str = "id, project_id, agent_group, primary_model_id, backup1_model_id,
+    backup2_model_id, ensemble_models, max_iterations, max_output_tokens, decision_engine,
+    updated_by, updated_at";
 
 #[derive(FromRow)]
 struct RawRow {
     id: Uuid,
     project_id: Option<Uuid>,
     agent_group: String,
-    fallback_models: Vec<Uuid>,
+    primary_model_id: Uuid,
+    backup1_model_id: Option<Uuid>,
+    backup2_model_id: Option<Uuid>,
     ensemble_models: Vec<Uuid>,
     max_iterations: i32,
     max_output_tokens: Option<i32>,
@@ -76,7 +92,12 @@ impl TryFrom<RawRow> for AgentGroupConfigRow {
             id: r.id,
             project_id: r.project_id,
             agent_group,
-            fallback_models: r.fallback_models,
+            primary_model_id: r.primary_model_id,
+            backup_model_ids: r
+                .backup1_model_id
+                .into_iter()
+                .chain(r.backup2_model_id)
+                .collect(),
             ensemble_models: r.ensemble_models,
             max_iterations: r.max_iterations,
             max_output_tokens: r.max_output_tokens,
@@ -141,17 +162,23 @@ pub async fn resolve(pool: &PgPool, project_id: Uuid) -> AppResult<Vec<AgentGrou
 /// Returns the previous row (if any) and the stored one.
 ///
 /// The referenced models are locked (`FOR SHARE`) in the same transaction and must all exist
-/// (`invalid_field(fallback_models|ensemble_models, unknown_model)` otherwise), so a model or
-/// connector deleted concurrently cannot leave a dangling id behind (the deletions lock the
-/// model rows `FOR UPDATE` before checking for references). Capability and `enabled` checks
-/// are the API's.
+/// (`invalid_field(primary_model_id|backup_model_ids|ensemble_models, unknown_model)`
+/// otherwise); the chain columns also have foreign keys, and `ensemble_models` relies on the
+/// lock (the deletions lock the model rows `FOR UPDATE` before checking for references).
+/// Capability, `enabled`, order and distinctness checks are the API's (the database refuses
+/// a duplicate, a backup 2 without backup 1 and backups for `decision` as well).
 pub async fn upsert(
     conn: &mut PgConnection,
     input: &AgentGroupConfigInput,
 ) -> AppResult<(Option<AgentGroupConfigRow>, AgentGroupConfigRow)> {
     let mut tx = conn.begin().await?;
+    if input.backup_model_ids.len() > 2 {
+        return Err(AppError::invalid_field("backup_model_ids", "length"));
+    }
+    let primary = vec![input.primary_model_id];
     for (field, ids) in [
-        ("fallback_models", &input.fallback_models),
+        ("primary_model_id", &primary),
+        ("backup_model_ids", &input.backup_model_ids),
         ("ensemble_models", &input.ensemble_models),
     ] {
         if ids.is_empty() {
@@ -178,18 +205,23 @@ pub async fn upsert(
         .await?;
     let before: Option<AgentGroupConfigRow> = before.map(TryInto::try_into).transpose()?;
     let engine = input.decision_engine.map(DecisionEngine::as_str);
+    let backup1 = input.backup_model_ids.first().copied();
+    let backup2 = input.backup_model_ids.get(1).copied();
     let stored: RawRow = match &before {
         Some(b) => {
             let sql = format!(
                 "UPDATE agent_group_configs
-                    SET fallback_models = $2, ensemble_models = $3, max_iterations = $4,
-                        max_output_tokens = $5, decision_engine = $6, updated_by = $7
+                    SET primary_model_id = $2, backup1_model_id = $3, backup2_model_id = $4,
+                        ensemble_models = $5, max_iterations = $6, max_output_tokens = $7,
+                        decision_engine = $8, updated_by = $9
                   WHERE id = $1
                   RETURNING {COLUMNS}"
             );
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(b.id)
-                .bind(&input.fallback_models)
+                .bind(input.primary_model_id)
+                .bind(backup1)
+                .bind(backup2)
                 .bind(&input.ensemble_models)
                 .bind(input.max_iterations)
                 .bind(input.max_output_tokens)
@@ -200,16 +232,18 @@ pub async fn upsert(
         }
         None => {
             let sql = format!(
-                "INSERT INTO agent_group_configs (project_id, agent_group, fallback_models,
-                     ensemble_models, max_iterations, max_output_tokens, decision_engine,
-                     updated_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                "INSERT INTO agent_group_configs (project_id, agent_group, primary_model_id,
+                     backup1_model_id, backup2_model_id, ensemble_models, max_iterations,
+                     max_output_tokens, decision_engine, updated_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                  RETURNING {COLUMNS}"
             );
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(input.project_id)
                 .bind(input.agent_group.as_str())
-                .bind(&input.fallback_models)
+                .bind(input.primary_model_id)
+                .bind(backup1)
+                .bind(backup2)
                 .bind(&input.ensemble_models)
                 .bind(input.max_iterations)
                 .bind(input.max_output_tokens)
@@ -247,4 +281,36 @@ pub async fn delete_override(
             .await?
             .rows_affected();
     Ok(n == 1)
+}
+
+/// Removes the global row of a group (`llm_decision_model.set` with `null`, § 34.14); returns the
+/// removed row, `None` when there was none.
+pub async fn delete_global(
+    conn: &mut PgConnection,
+    group: AgentGroup,
+) -> AppResult<Option<AgentGroupConfigRow>> {
+    let sql = format!(
+        "DELETE FROM agent_group_configs WHERE project_id IS NULL AND agent_group = $1
+         RETURNING {COLUMNS}"
+    );
+    let row: Option<RawRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(group.as_str())
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.map(TryInto::try_into).transpose()
+}
+
+/// The global row of one group.
+pub async fn get_global(
+    conn: &mut PgConnection,
+    group: AgentGroup,
+) -> AppResult<Option<AgentGroupConfigRow>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM agent_group_configs WHERE project_id IS NULL AND agent_group = $1"
+    );
+    let row: Option<RawRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(group.as_str())
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.map(TryInto::try_into).transpose()
 }

@@ -69,6 +69,7 @@ export const scans = {
   "scans.trigger.schedule": "Schedule",
   "scans.trigger.bench": "Benchmark",
   "scans.trigger.reverify": "Re-verification",
+  "scans.trigger.auto": "Automatic first scan",
   "scans.status.queued": "Queued",
   "scans.status.running": "Running",
   "scans.status.completed": "Completed",
@@ -114,6 +115,7 @@ export const scans = {
   "scans.cancel_pending": "Cancellation was requested. The scan stops after its current step.",
   "scans.progress_title": "Progress",
   "scans.stepper": "Scan phases",
+  "scans.stepper_skipped": "Not run in this scan: {phases}",
   "scans.progress": "{done} of {total}",
   "scans.phase.queued": "Queued",
   "scans.phase.source": "Fetch source",
@@ -147,6 +149,8 @@ export const scans = {
   "scans.error_code.index_failed": "The code could not be indexed.",
   "scans.error_code.no_usable_models": "No usable model was available for the scan.",
   "scans.error_code.internal": "An internal error stopped the scan.",
+  "scans.error_code.commit_unavailable":
+    "The commit of the scan being continued is no longer in the repository (for example after a force-push). Start a new scan instead.",
   "scans.partial.title": "This scan is partial",
   "scans.partial.text":
     "Part of the planned work was not done. Findings below are real, but the absence of a finding in the parts that were not scanned means nothing.",
@@ -156,6 +160,23 @@ export const scans = {
   "scans.partial.time_limit": "The time limit was reached.",
   "scans.partial.tasks_failed": "Some tasks failed after retries.",
   "scans.partial.llm_unreachable": "A language-model connector could not be reached.",
+  "scans.partial.llm_refused": "The model provider refused calls.",
+  "scans.partial.llm_refused_item": "The provider refused the calls: {reason}.",
+  "scans.partial.llm_refused_model": "The model {model} was refused: {reason}.",
+  "scans.partial.llm_refused_detail":
+    "The scan stopped calling what was refused, so the Hunter tasks that needed it did not run; candidates that were waiting for verification are kept as findings that need review.",
+  "scans.partial.llm_refused_continue":
+    "Once the cause is fixed, you can continue this scan: the work already done is kept.",
+  "scans.partial.show_failures": "Show failed calls",
+  "scans.list.refused":
+    "The provider refused calls. You can continue this scan once the cause is fixed.",
+  "scans.failures.title": "Failed calls by reason",
+  "scans.failures.text":
+    "Calls that ended in an error, grouped by job, model and the reason the provider gave. Retries count as calls.",
+  "scans.failures.unclassified": "Reason not recorded",
+  "scans.failures.calls": "{n} calls",
+  "scans.failures.last": "last seen {when}",
+  "scans.failures.message": "Provider message",
   "scans.tab.summary": "Summary",
   "scans.tab.not_scanned": "Not scanned",
   "scans.tab.candidates": "Rejected candidates",
@@ -367,9 +388,14 @@ export const scans = {
     "No usable model is configured for the {group} agent group, so this scan type cannot run.",
   "scans.unavail.no_usable_models_member":
     "No usable model is configured for the {group} agent group, so this scan type cannot run. Ask an administrator to set the models up.",
+  "scans.unavail.models_out_of_rotation":
+    "Every model of the {group} agent group is out of rotation after provider errors, so this scan type cannot run now.",
+  "scans.unavail.models_out_of_rotation_member":
+    "Every model of the {group} agent group is temporarily unavailable, so this scan type cannot run now. Try again later or ask an administrator.",
   "scans.unavail.scan_active": "A scan of this project is already queued or running.",
   "scans.unavail.fix_connectors": "Set up LLM connectors",
   "scans.unavail.fix_groups": "Set up agent groups",
+  "scans.unavail.fix_rotation": "Open the LLM settings and put a model back",
   "scans.unavail.fix_project": "Open project settings",
   "scans.tools_only_title": "Tools-only scan",
   "scans.err.no_connector":
@@ -411,4 +437,64 @@ export const scans = {
   "overview.unverified_text": "{n} reported by tools only, not verified by a model",
   "overview.not_model_verified":
     "{n} of the open findings above are leaked secrets or vulnerable dependencies that no model has verified.",
+  // Continuing an unfinished scan (§ 32, ADR 0046)
+  "scans.continue.action": "Continue scan",
+  "scans.continue.title": "Continue this scan?",
+  "scans.continue.text":
+    "A new scan picks up where this one stopped. It scans only the part that is still missing, on the same commit.",
+  "scans.continue.started": "The continuation was queued.",
+  "scans.continue.what_full":
+    "Runs on the same commit {sha}. Finished work is taken over (units done: {done} of {total}; candidates waiting for the Critic: {waiting}).",
+  "scans.continue.what_full_plain":
+    "Runs on the same commit {sha}. Finished work is taken over; only the remaining units and the candidates waiting for the Critic are processed.",
+  "scans.continue.what_quick":
+    "Runs on the same commit {sha}. The analysers run again; locations already judged are not paid for again.",
+  "scans.continue.cap": "Counts as 1 of {cap} scans of this type allowed today ({used} used).",
+  "scans.continue.cap_admin": "Counts as one scan today; administrators are not limited.",
+  "scans.continue.ceiling": "It gets its own, fresh cost ceiling of {ceiling}.",
+  "scans.continue.caveat":
+    "If the approved threat model changed, earlier verdicts are judged again.",
+  "scans.continue.until": "This scan can be continued until {date}.",
+  "scans.continue.start_hint":
+    "Your last scan ended unfinished. You can continue it instead of starting over.",
+  "scans.continue.start_hint_link": "Open that scan",
+  "scans.continue.marker_continues": "Continuation",
+  "scans.continue.marker_continued": "Continued",
+  "scans.continue.reason.kind_not_continuable":
+    "Only full and quick scans can be continued. Run a tools-only scan again instead.",
+  "scans.continue.reason.not_unfinished": "Only a partial or failed scan can be continued.",
+  "scans.continue.reason.no_usable_work":
+    "This scan failed before it made a plan; there is nothing to continue.",
+  "scans.continue.reason.already_continued": "This scan was already continued.",
+  "scans.continue.reason.superseded":
+    "A newer scan finished since; continuing this older commit could undo its results.",
+  "scans.continue.reason.too_old": "Scans can be continued for 14 days after they end.",
+  "scans.continue.reason.data_pruned":
+    "The stored work of this scan was removed by data retention.",
+  "scans.continue.reason.unknown": "This scan cannot be continued now.",
+  "scans.chain.title": "Continuation chain",
+  "scans.chain.continues": "Continues the scan of {date}",
+  "scans.chain.continues_plain": "Continues an earlier scan",
+  "scans.chain.continued_by": "Continued by the scan of {date}",
+  "scans.chain.continued_by_plain": "Continued by a later scan",
+  "scans.chain.links": "Scans of the chain",
+  "scans.chain.this": "This scan",
+  "scans.chain.cost": "Cost",
+  "scans.chain.incomplete": "(incomplete)",
+  "scans.chain.tokens": "Tokens in / out",
+  "scans.chain.tokens_value": "{in} / {out}",
+  "scans.chain.calls": "Model calls",
+  "scans.chain.duration": "Time",
+  "scans.chain.findings": "New findings",
+  "scans.chain.totals_note": "Totals over every scan of the chain; each finding is counted once.",
+  "scans.ns.continued_title": "Continued by a later scan",
+  "scans.ns.continued_text":
+    "Continued by the scan of {date}: what was not done here was taken over there. See it for what remains.",
+  "scans.ns.continued_text_plain":
+    "What was not done here was taken over by the continuation. See it for what remains.",
+  "scans.ns.continued_open": "Open the continuation",
+  "scans.ns.continues_text":
+    "This scan continues the scan of {date}. The list shows what the whole chain still lacks.",
+  "scans.ns.continues_text_plain":
+    "This scan continues an earlier one. The list shows what the whole chain still lacks.",
 } as const;

@@ -94,6 +94,15 @@ export const scanSettings = {
   "reasons2.not_allowed_for_group": "This setting is not available for this agent group.",
   "reasons2.missing_model": "Choose at least one model.",
   "reasons2.no_usable_models": "No usable model is configured for the required groups.",
+  "reasons2.connector_out":
+    "The model is out because of its provider. Put the provider back into rotation instead.",
+  "reasons2.in_use_as_decision_model":
+    "This model is the decision model. Choose another decision model or clear it first.",
+  "reasons2.no_decision_model":
+    "No decision model is set or it is out of rotation, so it cannot act as referee.",
+  "reasons2.not_a_decision_model": "Only a decision model can be chosen here.",
+  "reasons2.decision_model_section": "The decision model is set in its own section.",
+  "reasons2.unpriced": "The model has no price yet. Enter one first.",
 
   // Project settings navigation
   "scan_settings.nav_label": "Project settings",

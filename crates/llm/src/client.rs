@@ -1,14 +1,24 @@
 //! [`LlmClient`]: the per-scan entry point of the layer (§ 4.1, § 4.3-§ 4.7). It reserves the
 //! worst-case cost before **every** call, settles it afterwards, records every attempt in
 //! `llm_calls` (through [`CallRecorder`]), retries transient failures with backoff, validates
-//! structured output locally with one repair turn, falls back along the group's ordered model
-//! list and runs ensembles.
+//! structured output locally with one repair turn, fails over along the group's chain (primary,
+//! backup 1, backup 2) through instance-wide model health (§ 34.7) and runs ensembles.
+//!
+//! With a [`HealthGate`] ([`LlmClient::with_health`]) every call walks the chain from the
+//! primary: a model that is out of rotation and whose trial cannot be claimed is skipped without
+//! a request; a model whose trial this call claimed gets exactly one attempt; every attempt
+//! reports its signal (§ 34.4); the chain position and the trial flag are recorded per call; the
+//! first switch, restore, exhausted group and decision fallback of each out episode become scan
+//! model events (§ 34.17). Without a gate the chain is a plain fallback list as before.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use api_types::llm::AgentGroup;
-use api_types::scans::{CostSource, LlmCallOutcome};
+use api_types::llm::{AgentGroup, LlmErrorClass, ModelRole};
+use api_types::scans::{CostSource, LlmCallOutcome, ModelSwitchKind};
+use app_core::domain::LlmCallPurpose;
 use app_core::repo::scans::NewLlmCall;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
@@ -16,6 +26,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::cost::{self, call_cost, is_priced};
+use crate::health::{
+    self, Admission, EventModel, GateModel, HealthGate, ModelEvent, OutInfo, TrialClaim,
+};
 use crate::validate::{self, Invalid};
 use crate::{
     Budget, BudgetDenied, CallContext, CallRecorder, ChatModel, ChatRequest, ChatResponse,
@@ -62,8 +75,52 @@ struct Inner {
     policy: RetryPolicy,
     scan_id: Option<Uuid>,
     task_id: Option<Uuid>,
+    /// `(purpose, run_id, project_id)` recorded in `llm_calls` (§ 30.12).
+    subject: (LlmCallPurpose, Option<Uuid>, Option<Uuid>),
     log_payloads: bool,
-    breaker: Option<Arc<crate::breaker::CircuitBreaker>>,
+    /// Instance-wide health (§ 34.5); `consult_health` = skip unavailable models and claim
+    /// trials (scans), otherwise only report signals (probe calls, § 34.12).
+    health: Option<Arc<dyn HealthGate>>,
+    consult_health: bool,
+    /// The configured place of each chain model (`(group, model)`); missing = its index.
+    roles: Arc<HashMap<(AgentGroup, Uuid), ModelRole>>,
+    /// Per group: the backup that served the latest switched call of this scan (on this
+    /// replica), so a call that uses a lower place again writes `restored`. Shared with derived
+    /// clients.
+    served: Arc<Mutex<HashMap<AgentGroup, Served>>>,
+    /// The class of this client's latest classified failed call (§ 33.5): what a caller that
+    /// receives `Exhausted` (whose reasons are text) reports as the class. Not shared with
+    /// derived clients.
+    last_failure: std::sync::Mutex<Option<api_types::llm::LlmErrorClass>>,
+    /// Whether a backup (chain position 1 or 2) answered a call of this client: a Critic verdict
+    /// it produced is not cached (§ 34.7). Not shared with derived clients.
+    backup_answered: AtomicBool,
+}
+
+/// The backup that served a group's switched call (§ 34.17 `restored`).
+#[derive(Debug, Clone)]
+struct Served {
+    position: usize,
+    model: EventModel,
+    episode: time::OffsetDateTime,
+}
+
+/// What one call is in the chain: its place (`None` for ensemble members and calls outside a
+/// chain) and the trial it claimed.
+#[derive(Debug, Clone, Copy, Default)]
+struct CallMeta {
+    position: Option<usize>,
+    trial: TrialClaim,
+    /// Check the health view before every retry (chain calls, § 34.7 step 2).
+    check_retries: bool,
+}
+
+/// A model the chain left behind (skipped or failed) on its way to the next.
+#[derive(Debug, Clone)]
+struct Left {
+    model: EventModel,
+    out: Option<OutInfo>,
+    failure: Option<crate::provider_error::CallFailure>,
 }
 
 /// Per-scan client: resolved groups, budget, recorder, cancellation (§ 4.1).
@@ -86,25 +143,38 @@ enum Next {
 }
 
 fn next_after(e: &LlmError) -> Next {
+    use api_types::llm::LlmErrorClass as C;
     match e {
         LlmError::Cancelled
         | LlmError::Budget(_)
         | LlmError::SchemaInvalid(_)
         | LlmError::NotImplemented(_) => Next::Stop,
         LlmError::ContextOverflow => Next::LargerContext,
-        LlmError::Rejected { status, .. } => match status {
-            // misconfiguration (also an admin-visible connector warning) or a local refusal
-            0 | 401 | 403 | 404 => Next::Fallback,
-            _ => Next::Stop,
-        },
+        // A local refusal (a decision engine in a chat group, an oversized body): try the next.
+        LlmError::Rejected { status: 0, .. } => Next::Fallback,
+        // § 33.3: missing credit, a bad key and an unknown model fall back to the next model; a
+        // prompt problem (content policy, bad request, anything else) surfaces.
+        LlmError::Rejected { .. } | LlmError::Provider { .. } => {
+            match crate::provider_error::classify(e).map(|f| f.class) {
+                Some(C::InsufficientCredit | C::Auth | C::ModelNotFound) => Next::Fallback,
+                Some(C::ContextOverflow) => Next::LargerContext,
+                _ => Next::Stop,
+            }
+        }
         LlmError::Refused
         | LlmError::Blocked(_)
         | LlmError::Transient(_)
         | LlmError::RateLimited { .. }
         | LlmError::Exhausted(_)
-        | LlmError::CircuitOpen
+        | LlmError::OutOfRotation { .. }
         | LlmError::NoModel(_) => Next::Fallback,
     }
+}
+
+/// Whether a failure moves a call to the next model of the chain (§ 33.3, § 34.7 step 3): what
+/// makes the agents' tool loop restart on the next model (`agents::runner`).
+pub fn moves_to_next_model(e: &LlmError) -> bool {
+    !matches!(next_after(e), Next::Stop)
 }
 
 fn outcome_of(e: &LlmError) -> LlmCallOutcome {
@@ -191,27 +261,254 @@ impl Inner {
         })
     }
 
-    /// `CircuitOpen` when the scan stopped calling this connector.
-    fn check_breaker(&self, m: &ResolvedModel) -> Result<(), LlmError> {
-        match &self.breaker {
-            Some(b) if b.is_open(m.connector_id) => Err(LlmError::CircuitOpen),
-            _ => Ok(()),
+    fn gate_model(m: &ResolvedModel) -> GateModel {
+        GateModel {
+            model_id: m.id,
+            connector_id: m.connector_id,
         }
     }
 
-    /// Feeds one call's result to the breaker.
-    fn note_call(&self, m: &ResolvedModel, failed: Option<&LlmError>) {
-        let Some(b) = &self.breaker else {
+    /// Whether `m` may be called (§ 34.7 step 1); always available without a consulted gate.
+    async fn admit(&self, m: &ResolvedModel) -> Admission {
+        match &self.health {
+            Some(g) if self.consult_health => g.admit(Self::gate_model(m)).await,
+            _ => Admission::Available,
+        }
+    }
+
+    /// Why `m` is out now; `None` without a gate or while available.
+    async fn out_info(&self, m: &ResolvedModel) -> Option<OutInfo> {
+        match &self.health {
+            Some(g) => g.out_info(Self::gate_model(m)).await,
+            None => None,
+        }
+    }
+
+    /// Reports one attempt's signal (§ 34.4) to the gate, if any.
+    async fn report(&self, m: &ResolvedModel, failed: Option<&LlmError>, trial: TrialClaim) {
+        let Some(g) = &self.health else {
             return;
         };
-        match failed {
-            // The worker logs and records a newly opened circuit (`open_connectors`).
-            Some(e) if crate::breaker::is_connection_failure(e) => {
-                b.record_failure(m.connector_id);
+        let signal = health::signal_of(failed);
+        let failure = failed.and_then(crate::provider_error::classify);
+        g.report(Self::gate_model(m), signal, failure.as_ref(), trial)
+            .await;
+    }
+
+    /// Releases a claimed trial that ended before a request was made (cancelled, budget).
+    async fn release(&self, m: &ResolvedModel, trial: TrialClaim) {
+        if trial.is_trial() {
+            self.report(m, Some(&LlmError::Cancelled), trial).await;
+        }
+    }
+
+    /// The configured place of a chain model (`roles`, else its index); `None` for a model
+    /// outside the chain (an ensemble member).
+    fn position(&self, group: AgentGroup, m: Uuid) -> Option<usize> {
+        let g = self.groups.iter().find(|g| g.group == group)?;
+        let index = g.models.iter().position(|x| x.id == m)?;
+        Some(match self.roles.get(&(group, m)) {
+            Some(r) => ModelRole::ALL.iter().position(|x| x == r).unwrap_or(index),
+            None => index,
+        })
+    }
+
+    fn event_model(&self, group: AgentGroup, m: &ResolvedModel) -> EventModel {
+        EventModel {
+            id: m.id,
+            name: m.model_name.chars().take(200).collect(),
+            role: self.position(group, m.id).and_then(ModelRole::at),
+        }
+    }
+
+    async fn scan_event(&self, ev: ModelEvent) {
+        if let (Some(g), Some(scan)) = (&self.health, self.scan_id)
+            && self.consult_health
+        {
+            g.scan_event(scan, ev).await;
+        }
+    }
+
+    /// The events after a chain model at `position` answered (§ 34.17): `switched` from the
+    /// first model this call left, or `restored` when a lower place than the latest switch's is
+    /// used again.
+    async fn note_served(
+        &self,
+        group: AgentGroup,
+        position: Option<usize>,
+        m: &ResolvedModel,
+        left: Option<Left>,
+    ) {
+        let Some(pos) = position else {
+            return;
+        };
+        if pos > 0 {
+            self.backup_answered.store(true, Ordering::SeqCst);
+        }
+        if !self.consult_health || self.health.is_none() {
+            return;
+        }
+        let to = self.event_model(group, m);
+        if let Some(l) = left {
+            let (class, status, cause, until, episode) = match &l.out {
+                Some(o) => (
+                    Some(o.class),
+                    o.http_status,
+                    Some(o.cause),
+                    o.out_until,
+                    o.episode,
+                ),
+                None => (
+                    l.failure.as_ref().map(|f| f.class),
+                    l.failure
+                        .as_ref()
+                        .and_then(|f| f.http_status)
+                        .and_then(|s| i16::try_from(s).ok()),
+                    None,
+                    None,
+                    time::OffsetDateTime::UNIX_EPOCH,
+                ),
+            };
+            {
+                let mut served = self.served.lock().unwrap_or_else(|e| e.into_inner());
+                served.insert(
+                    group,
+                    Served {
+                        position: pos,
+                        model: to.clone(),
+                        episode,
+                    },
+                );
             }
-            // Cancelled or refused before the request left: says nothing about reachability.
-            Some(LlmError::Cancelled | LlmError::Blocked(_) | LlmError::Budget(_)) => {}
-            _ => b.record_answer(m.connector_id),
+            self.scan_event(ModelEvent {
+                group,
+                kind: ModelSwitchKind::Switched,
+                from: Some(l.model),
+                to: Some(to),
+                error_class: class,
+                http_status: status,
+                cause,
+                out_until: until,
+                episode,
+            })
+            .await;
+            return;
+        }
+        let restored = {
+            let mut served = self.served.lock().unwrap_or_else(|e| e.into_inner());
+            match served.get(&group) {
+                Some(s) if s.position > pos => {
+                    let s = s.clone();
+                    served.remove(&group);
+                    Some(s)
+                }
+                _ => None,
+            }
+        };
+        if let Some(s) = restored {
+            self.scan_event(ModelEvent {
+                group,
+                kind: ModelSwitchKind::Restored,
+                from: Some(s.model),
+                to: Some(to),
+                error_class: None,
+                http_status: None,
+                cause: None,
+                out_until: None,
+                episode: s.episode,
+            })
+            .await;
+        }
+    }
+
+    /// `group_exhausted` (or `decision_fixed_rule` for the decision group) and the error of a
+    /// chain without a model left (§ 34.7 step 4, § 34.8). The deciding model is the first one
+    /// out for a hard refusal, else the first one out (the same rule as the dispatcher's
+    /// exhaustion check, `worker::scan::dispatch`); the event names it and the error carries its
+    /// class.
+    async fn exhausted(&self, group: AgentGroup, left: &[Left]) -> LlmError {
+        let deciding = left
+            .iter()
+            .find(|l| l.out.as_ref().is_some_and(|o| o.hard))
+            .or_else(|| left.iter().find(|l| l.out.is_some()))
+            .or(left.first());
+        let out = deciding.and_then(|l| l.out.as_ref());
+        let class = out
+            .map(|o| o.class)
+            .or_else(|| deciding.and_then(|l| l.failure.as_ref().map(|f| f.class)))
+            .unwrap_or(LlmErrorClass::Other);
+        let kind = if group == AgentGroup::Decision {
+            ModelSwitchKind::DecisionFixedRule
+        } else {
+            ModelSwitchKind::GroupExhausted
+        };
+        self.scan_event(ModelEvent {
+            group,
+            kind,
+            from: deciding.map(|l| l.model.clone()),
+            to: None,
+            error_class: Some(class),
+            http_status: out.and_then(|o| o.http_status),
+            cause: out.map(|o| o.cause),
+            out_until: out.and_then(|o| o.out_until),
+            episode: out.map_or(time::OffsetDateTime::UNIX_EPOCH, |o| o.episode),
+        })
+        .await;
+        tracing::warn!(
+            target: "llm",
+            scan_id = ?self.scan_id,
+            agent_group = %group,
+            error_class = %class,
+            "no model of the group is in rotation"
+        );
+        LlmError::OutOfRotation { class }
+    }
+
+    /// The log line of one failed attempt (§ 33.2): identifiers, class, status and the sanitised
+    /// message; never a key, a header, a request or a response body. Rate-limit retries are
+    /// normal operation and log at `info`.
+    fn log_failure(
+        &self,
+        group: AgentGroup,
+        m: &ResolvedModel,
+        attempt: u32,
+        f: &crate::provider_error::CallFailure,
+    ) {
+        let purpose = self.subject.0.as_str();
+        let status = f.http_status;
+        let message = f.message.as_deref().unwrap_or("");
+        if f.class == api_types::llm::LlmErrorClass::RateLimited {
+            tracing::info!(
+                target: "llm",
+                purpose,
+                scan_id = ?self.scan_id,
+                run_id = ?self.subject.1,
+                task_id = ?self.task_id,
+                connector_id = %m.connector_id,
+                model_id = %m.id,
+                agent_group = %group,
+                attempt,
+                error_class = %f.class,
+                http_status = ?status,
+                message,
+                "LLM call failed"
+            );
+        } else {
+            tracing::warn!(
+                target: "llm",
+                purpose,
+                scan_id = ?self.scan_id,
+                run_id = ?self.subject.1,
+                task_id = ?self.task_id,
+                connector_id = %m.connector_id,
+                model_id = %m.id,
+                agent_group = %group,
+                attempt,
+                error_class = %f.class,
+                http_status = ?status,
+                message,
+                "LLM call failed"
+            );
         }
     }
 
@@ -236,11 +533,32 @@ impl Inner {
         applied: (bool, bool),
         latency: Duration,
         payload: Option<(Value, Option<Value>)>,
+        failed: Option<&LlmError>,
+        meta: CallMeta,
     ) -> Result<(), LlmError> {
         let tok = |v: u64| Some(i64::try_from(v).unwrap_or(i64::MAX));
+        // § 33.2: the class, status and sanitised message of a failed attempt (only on the
+        // outcomes the database allows them on), and its log line.
+        let failure = failed
+            .filter(|_| {
+                matches!(
+                    outcome,
+                    LlmCallOutcome::Error
+                        | LlmCallOutcome::RetryableError
+                        | LlmCallOutcome::ContextOverflow
+                )
+            })
+            .and_then(crate::provider_error::classify);
+        if let Some(f) = &failure {
+            self.log_failure(group, m, attempt, f);
+            *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.class);
+        }
         let call = NewLlmCall {
             scan_id: self.scan_id,
             task_id: self.task_id,
+            purpose: self.subject.0,
+            run_id: self.subject.1,
+            project_id: self.subject.2,
             agent_group: group,
             connector_id: Some(m.connector_id),
             model_id: Some(m.id),
@@ -250,6 +568,12 @@ impl Inner {
             prompt_hash: prompt.hash.clone(),
             attempt: i16::try_from(attempt).unwrap_or(i16::MAX),
             outcome,
+            error_class: failure.as_ref().map(|f| f.class),
+            http_status: failure
+                .as_ref()
+                .and_then(|f| f.http_status)
+                .and_then(|s| i16::try_from(s).ok()),
+            error_message: failure.and_then(|f| f.message),
             input_tokens: usage.and_then(|u| tok(u.input_tokens)),
             output_tokens: usage.and_then(|u| tok(u.output_tokens)),
             cache_read_tokens: usage.and_then(|u| tok(u.cache_read_tokens)),
@@ -259,6 +583,19 @@ impl Inner {
             temperature_applied: applied.0,
             seed_applied: applied.1,
             latency_ms: i32::try_from(latency.as_millis()).unwrap_or(i32::MAX),
+            // § 34.7: the place in the chain (scan and profile calls only, the database's
+            // `llm_calls_chain_position_purpose`) and whether this attempt was a trial call.
+            chain_position: meta
+                .position
+                .filter(|_| {
+                    matches!(
+                        self.subject.0,
+                        LlmCallPurpose::Scan | LlmCallPurpose::Profile
+                    )
+                })
+                .and_then(|p| i16::try_from(p).ok())
+                .filter(|p| (0..=2).contains(p)),
+            trial: meta.trial.is_trial(),
         };
         let payload = if self.log_payloads { payload } else { None };
         self.recorder.record(call, payload).await.map(|_| ())
@@ -266,6 +603,7 @@ impl Inner {
 
     /// Reserves `micros`/`tokens`, waiting while other reservations are open (§ 4.7). A final
     /// denial (or one that outlasts the wait) is recorded as `budget_denied`.
+    #[allow(clippy::too_many_arguments)]
     async fn reserve(
         &self,
         group: AgentGroup,
@@ -274,6 +612,7 @@ impl Inner {
         attempt: u32,
         micros: i64,
         tokens: i64,
+        meta: CallMeta,
     ) -> Result<Reservation, LlmError> {
         let started = Instant::now();
         loop {
@@ -299,6 +638,8 @@ impl Inner {
                         (false, false),
                         Duration::ZERO,
                         None,
+                        None,
+                        meta,
                     )
                     .await?;
                     let _ = d;
@@ -351,7 +692,7 @@ impl Inner {
         Ok(cost)
     }
 
-    /// One recorded chat call: reserve, call, settle, validate, record.
+    /// One recorded chat call: reserve, call, settle, validate, record, report the signal.
     async fn chat_attempt(
         &self,
         group: AgentGroup,
@@ -359,23 +700,28 @@ impl Inner {
         chat: &dyn ChatModel,
         req: &ChatRequest,
         attempt: u32,
+        meta: CallMeta,
     ) -> Result<Attempt, LlmError> {
         if self.cancel.is_cancelled() {
+            self.release(m, meta.trial).await;
             return Err(LlmError::Cancelled);
-        }
-        if let Err(e) = self.check_breaker(m) {
-            return Ok(Attempt::Err(e));
         }
         let input = cost::estimate_input_tokens(req);
         let (micros, tokens) =
             cost::reservation(&m.prices, input, u64::from(req.max_output_tokens));
-        let r = self
-            .reserve(group, m, &req.prompt, attempt, micros, tokens)
-            .await?;
+        let r = match self
+            .reserve(group, m, &req.prompt, attempt, micros, tokens, meta)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.release(m, meta.trial).await;
+                return Err(e);
+            }
+        };
         let started = Instant::now();
         let result = chat.complete(req, &self.cx(group)).await;
         let latency = started.elapsed();
-        self.note_call(m, result.as_ref().err());
         match result {
             Ok(resp) => {
                 let cost = self.settle(m, r, resp.usage.as_ref(), true, true).await?;
@@ -402,8 +748,12 @@ impl Inner {
                     applied,
                     latency,
                     self.payload(req, Some(&resp)),
+                    None,
+                    meta,
                 )
                 .await?;
+                // The provider answered (also with a refusal or invalid output).
+                self.report(m, None, meta.trial).await;
                 Ok(attempt_result)
             }
             Err(e) => {
@@ -419,8 +769,11 @@ impl Inner {
                     (false, false),
                     latency,
                     self.payload(req, None),
+                    Some(&e),
+                    meta,
                 )
                 .await?;
+                self.report(m, Some(&e), meta.trial).await;
                 Ok(Attempt::Err(e))
             }
         }
@@ -446,13 +799,18 @@ impl Inner {
     }
 
     /// Runs `req` on one model: retries transient failures, one repair turn on invalid output.
+    /// A trial call is one attempt (no retries, § 34.5); a later repair turn is a normal call.
+    /// With `meta.check_retries` a retry is not made once the model went out of rotation
+    /// (§ 34.7 step 2).
     async fn run_model(
         &self,
         group: AgentGroup,
         m: &ResolvedModel,
         req: &ChatRequest,
+        meta: CallMeta,
     ) -> Result<ChatResponse, LlmError> {
         let ModelHandle::Chat(chat) = &m.handle else {
+            self.release(m, meta.trial).await;
             return Err(LlmError::Rejected {
                 status: 0,
                 message: "a decision engine cannot serve a chat group".into(),
@@ -465,12 +823,15 @@ impl Inner {
         let mut attempt = 0u32;
         let mut transient = 0u32;
         let mut repaired = false;
+        let mut meta = meta;
         loop {
             attempt += 1;
-            match self
-                .chat_attempt(group, m, chat.as_ref(), &req, attempt)
-                .await?
-            {
+            let was_trial = meta.trial.is_trial();
+            let result = self
+                .chat_attempt(group, m, chat.as_ref(), &req, attempt, meta)
+                .await?;
+            meta.trial = TrialClaim::default();
+            match result {
                 Attempt::Ok(resp) => return Ok(resp),
                 Attempt::Invalid(inv) if !repaired => {
                     repaired = true;
@@ -479,7 +840,10 @@ impl Inner {
                 Attempt::Invalid(inv) => return Err(LlmError::SchemaInvalid(inv.summary())),
                 Attempt::Err(e @ (LlmError::Transient(_) | LlmError::RateLimited { .. })) => {
                     transient += 1;
-                    if transient >= self.policy.attempts_per_model {
+                    if was_trial || transient >= self.policy.attempts_per_model {
+                        return Err(e);
+                    }
+                    if meta.check_retries && !self.still_available(m).await {
                         return Err(e);
                     }
                     self.sleep(self.backoff(transient, &e)).await?;
@@ -489,37 +853,99 @@ impl Inner {
         }
     }
 
-    /// The ordered fallback chain (§ 4.4).
+    /// Whether `m` is still in rotation (the gate's view, no claim).
+    async fn still_available(&self, m: &ResolvedModel) -> bool {
+        match &self.health {
+            Some(g) if self.consult_health => g.available(Self::gate_model(m)).await,
+            _ => true,
+        }
+    }
+
+    /// The chain (§ 34.7): from the primary, skip what is out of rotation, call the first
+    /// available model (one attempt when this call is its trial), move on as § 33.3 decides.
+    /// Models in `exclude` are not called (a tool loop restarted after they failed).
     async fn run_chain(
         &self,
         group: AgentGroup,
         models: &[ResolvedModel],
         req: &ChatRequest,
+        exclude: &[Uuid],
     ) -> Result<(ChatResponse, Uuid), LlmError> {
         let mut reasons = Vec::new();
         let mut min_context: Option<u32> = None;
+        let mut left: Vec<Left> = Vec::new();
+        // Every model left is out of rotation now (skipped, or taken out by this call).
+        let mut all_out = true;
         for m in models {
+            if exclude.contains(&m.id) {
+                let out = self.out_info(m).await;
+                all_out &= out.is_some();
+                left.push(Left {
+                    model: self.event_model(group, m),
+                    out,
+                    failure: None,
+                });
+                continue;
+            }
             if let Some(c) = min_context
                 && m.capabilities.context_tokens <= c
             {
+                all_out = false;
                 reasons.push((
                     m.model_name.clone(),
                     "skipped: context not larger".to_owned(),
                 ));
                 continue;
             }
-            match self.run_model(group, m, req).await {
-                Ok(r) => return Ok((r, m.id)),
-                Err(e) => match next_after(&e) {
-                    Next::Stop => return Err(e),
-                    Next::Fallback => reasons.push((m.model_name.clone(), e.to_string())),
-                    Next::LargerContext => {
+            let trial = match self.admit(m).await {
+                Admission::Out(info) => {
+                    reasons.push((
+                        m.model_name.clone(),
+                        format!("out of rotation ({})", info.class),
+                    ));
+                    left.push(Left {
+                        model: self.event_model(group, m),
+                        out: Some(info),
+                        failure: None,
+                    });
+                    continue;
+                }
+                Admission::Trial(t) => t,
+                Admission::Available => TrialClaim::default(),
+            };
+            let meta = CallMeta {
+                position: self.position(group, m.id),
+                trial,
+                check_retries: true,
+            };
+            match self.run_model(group, m, req, meta).await {
+                Ok(r) => {
+                    self.note_served(group, meta.position, m, left.into_iter().next())
+                        .await;
+                    return Ok((r, m.id));
+                }
+                Err(e) => {
+                    let next = next_after(&e);
+                    if matches!(next, Next::Stop) {
+                        return Err(e);
+                    }
+                    if matches!(next, Next::LargerContext) {
                         min_context =
                             Some(min_context.unwrap_or(0).max(m.capabilities.context_tokens));
-                        reasons.push((m.model_name.clone(), e.to_string()));
                     }
-                },
+                    let out = self.out_info(m).await;
+                    all_out &= out.is_some();
+                    left.push(Left {
+                        model: self.event_model(group, m),
+                        out,
+                        failure: crate::provider_error::classify(&e),
+                    });
+                    reasons.push((m.model_name.clone(), e.to_string()));
+                }
             }
+        }
+        if self.consult_health && self.health.is_some() && all_out && !left.is_empty() {
+            return Err(self.exhausted(group, &left).await);
         }
         Err(LlmError::Exhausted(reasons))
     }
@@ -532,12 +958,11 @@ impl Inner {
         req: &DecisionRequest,
         prompt: &PromptRef,
         attempt: u32,
+        meta: CallMeta,
     ) -> Result<Result<DecisionResponse, LlmError>, LlmError> {
         if self.cancel.is_cancelled() {
+            self.release(m, meta.trial).await;
             return Err(LlmError::Cancelled);
-        }
-        if let Err(e) = self.check_breaker(m) {
-            return Ok(Err(e));
         }
         let bytes = req.state.len()
             + req
@@ -549,13 +974,19 @@ impl Inner {
         let output = 16 * req.questions.len() as u64;
         let (micros, tokens) = cost::reservation(&m.prices, input, output);
         let group = AgentGroup::Decision;
-        let r = self
-            .reserve(group, m, prompt, attempt, micros, tokens)
-            .await?;
+        let r = match self
+            .reserve(group, m, prompt, attempt, micros, tokens, meta)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.release(m, meta.trial).await;
+                return Err(e);
+            }
+        };
         let started = Instant::now();
         let result = engine.decide(req, &self.cx(group)).await;
         let latency = started.elapsed();
-        self.note_call(m, result.as_ref().err());
         let (usage, answered, billed) = match &result {
             Ok(resp) => (resp.usage, true, true),
             Err(LlmError::SchemaInvalid(_) | LlmError::Refused) => (None, true, true),
@@ -585,8 +1016,11 @@ impl Inner {
                         .map(|r| json!({"answers": r.answers, "usage": r.usage})),
                 )
             }),
+            result.as_ref().err(),
+            meta,
         )
         .await?;
+        self.report(m, result.as_ref().err(), meta.trial).await;
         Ok(result)
     }
 
@@ -595,21 +1029,28 @@ impl Inner {
         m: &ResolvedModel,
         req: &DecisionRequest,
         prompt: &PromptRef,
+        meta: CallMeta,
     ) -> Result<DecisionResponse, LlmError> {
         match &m.handle {
             ModelHandle::Decision(engine) => {
                 let mut transient = 0u32;
                 let mut attempt = 0u32;
+                let mut meta = meta;
                 loop {
                     attempt += 1;
-                    match self
-                        .decision_attempt(m, engine.as_ref(), req, prompt, attempt)
-                        .await?
-                    {
+                    let was_trial = meta.trial.is_trial();
+                    let result = self
+                        .decision_attempt(m, engine.as_ref(), req, prompt, attempt, meta)
+                        .await?;
+                    meta.trial = TrialClaim::default();
+                    match result {
                         Ok(resp) => return Ok(resp),
                         Err(e @ (LlmError::Transient(_) | LlmError::RateLimited { .. })) => {
                             transient += 1;
-                            if transient >= self.policy.attempts_per_model {
+                            if was_trial || transient >= self.policy.attempts_per_model {
+                                return Err(e);
+                            }
+                            if meta.check_retries && !self.still_available(m).await {
                                 return Err(e);
                             }
                             self.sleep(self.backoff(transient, &e)).await?;
@@ -621,7 +1062,9 @@ impl Inner {
             ModelHandle::Chat(_) => {
                 let chat_req =
                     structured_decision_request(req, prompt, m.capabilities.max_output_tokens);
-                let resp = self.run_model(AgentGroup::Decision, m, &chat_req).await?;
+                let resp = self
+                    .run_model(AgentGroup::Decision, m, &chat_req, meta)
+                    .await?;
                 let value = validate::output_json(&resp)
                     .map_err(|e| LlmError::SchemaInvalid(e.summary()))?;
                 let answers = req
@@ -705,15 +1148,41 @@ impl LlmClient {
                 policy: RetryPolicy::default(),
                 scan_id: None,
                 task_id: None,
+                subject: (LlmCallPurpose::Scan, None, None),
                 log_payloads: false,
-                breaker: None,
+                health: None,
+                consult_health: false,
+                roles: Arc::default(),
+                served: Arc::default(),
+                last_failure: Default::default(),
+                backup_answered: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Shares a per-scan circuit breaker (ADR 0040): connectors it opened are no longer called.
-    pub fn with_breaker(self, breaker: Arc<crate::breaker::CircuitBreaker>) -> Self {
-        self.rebuild(|i| i.breaker = Some(breaker))
+    /// Walks every chain through instance-wide health (§ 34.7): unavailable models are skipped,
+    /// trials are claimed, every attempt reports its signal and the scan's model events are
+    /// written. Scan clients use this.
+    pub fn with_health(self, gate: Arc<dyn HealthGate>) -> Self {
+        self.rebuild(|i| {
+            i.health = Some(gate);
+            i.consult_health = true;
+        })
+    }
+
+    /// Reports every attempt's signal without consulting health (§ 34.12: probe calls measure
+    /// the model the admin asked for, and may take it out).
+    pub fn with_health_reports(self, gate: Arc<dyn HealthGate>) -> Self {
+        self.rebuild(|i| {
+            i.health = Some(gate);
+            i.consult_health = false;
+        })
+    }
+
+    /// The configured place of chain models (`(group, model) -> role`), so a disabled primary
+    /// does not make backup 1 look primary (§ 34.7). Without it a model's index is its place.
+    pub fn with_roles(self, roles: HashMap<(AgentGroup, Uuid), ModelRole>) -> Self {
+        self.rebuild(|i| i.roles = Arc::new(roles))
     }
 
     /// Sets the scan recorded in `llm_calls.scan_id` and passed in every [`CallContext`].
@@ -721,10 +1190,26 @@ impl LlmClient {
         self.rebuild(|i| i.scan_id = Some(scan_id))
     }
 
+    /// Records calls as part of a run outside scans (probe, judge, profile; § 30.12) instead of a
+    /// scan. `project_id` is required for `profile` and must be `None` otherwise.
+    pub fn with_run(self, purpose: LlmCallPurpose, run_id: Uuid, project_id: Option<Uuid>) -> Self {
+        self.rebuild(|i| i.subject = (purpose, Some(run_id), project_id))
+    }
+
     /// Passes each call's provider-neutral request and response to the recorder, which stores
     /// them in `llm_call_payloads` (the optional debug log of § 23; off by default).
     pub fn with_payload_log(self, enabled: bool) -> Self {
         self.rebuild(|i| i.log_payloads = enabled)
+    }
+
+    /// The class of the latest classified failed call made through this client (§ 33.5), for a
+    /// caller that got [`LlmError::Exhausted`]; `None` before any.
+    pub fn last_failure_class(&self) -> Option<api_types::llm::LlmErrorClass> {
+        *self
+            .inner
+            .last_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Replaces the retry policy (tests, tools).
@@ -743,8 +1228,14 @@ impl LlmClient {
                 policy: shared.policy.clone(),
                 scan_id: shared.scan_id,
                 task_id: shared.task_id,
+                subject: shared.subject,
                 log_payloads: shared.log_payloads,
-                breaker: shared.breaker.clone(),
+                health: shared.health.clone(),
+                consult_health: shared.consult_health,
+                roles: shared.roles.clone(),
+                served: shared.served.clone(),
+                last_failure: Default::default(),
+                backup_answered: AtomicBool::new(false),
             },
         };
         f(&mut inner);
@@ -771,21 +1262,27 @@ impl LlmClient {
                 policy: i.policy.clone(),
                 scan_id: i.scan_id,
                 task_id: Some(task_id),
+                subject: i.subject,
                 log_payloads: i.log_payloads,
-                breaker: i.breaker.clone(),
+                health: i.health.clone(),
+                consult_health: i.consult_health,
+                roles: i.roles.clone(),
+                served: i.served.clone(),
+                last_failure: Default::default(),
+                backup_answered: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Runs `req` on `group` with retries, fallback and (if configured) the ensemble; reserves
+    /// Runs `req` on `group` with retries, failover and (if configured) the ensemble; reserves
     /// before every call, validates the output, records every attempt.
     ///
-    /// Without an ensemble the first model of the ordered list that succeeds answers (one
-    /// output). With an ensemble every member runs once, concurrently, with retries but without
-    /// fallback; the outputs of the members that succeeded are returned in member order (the
-    /// caller merges them, § 4.5). If no member succeeds, the ordered fallback list runs as
-    /// without an ensemble. A cancellation, a final budget denial or a schema failure of any
-    /// member ends the whole run with that error.
+    /// Without an ensemble the first model of the chain that is available and succeeds answers
+    /// (one output; § 34.7). With an ensemble every available member runs once, concurrently,
+    /// with retries but without fallback (a member out of rotation is skipped); the outputs of
+    /// the members that succeeded are returned in member order (the caller merges them, § 4.5).
+    /// If no member succeeds, the chain runs as without an ensemble. A cancellation, a final
+    /// budget denial or a schema failure of any member ends the whole run with that error.
     pub async fn run(&self, group: AgentGroup, req: ChatRequest) -> Result<GroupResult, LlmError> {
         let inner = &self.inner;
         let g = inner.group(group)?;
@@ -796,9 +1293,19 @@ impl LlmClient {
         if !g.ensemble.is_empty() {
             let mut set = JoinSet::new();
             for (i, m) in g.ensemble.iter().cloned().enumerate() {
+                let trial = match inner.admit(&m).await {
+                    Admission::Out(_) => continue,
+                    Admission::Trial(t) => t,
+                    Admission::Available => TrialClaim::default(),
+                };
+                let meta = CallMeta {
+                    position: None,
+                    trial,
+                    check_retries: true,
+                };
                 let inner = inner.clone();
                 let req = req.clone();
-                set.spawn(async move { (i, m.id, inner.run_model(group, &m, &req).await) });
+                set.spawn(async move { (i, m.id, inner.run_model(group, &m, &req, meta).await) });
             }
             let mut ok: Vec<(usize, Uuid, ChatResponse)> = Vec::new();
             while let Some(joined) = set.join_next().await {
@@ -818,16 +1325,50 @@ impl LlmClient {
                 });
             }
         }
-        let (resp, id) = inner.run_chain(group, &g.models, &req).await?;
+        let (resp, id) = inner.run_chain(group, &g.models, &req, &[]).await?;
         Ok(GroupResult {
             outputs: vec![resp],
             model_ids: vec![id],
         })
     }
 
-    /// Runs `req` on one model of `group` (a member of its fallback list or ensemble) with
-    /// retries and the repair turn but no fallback: the later turns of an agent's tool loop stay
-    /// on the model that answered the first (`GroupResult::model_ids`).
+    /// Runs `req` on the chain of `group` without the models in `tried` (§ 34.7 tool loops):
+    /// the agents' loop restarts from its first turn on the next available chain model after a
+    /// later turn failed in a way that moves to the next model. No ensemble.
+    pub async fn run_excluding(
+        &self,
+        group: AgentGroup,
+        req: ChatRequest,
+        tried: &[Uuid],
+    ) -> Result<GroupResult, LlmError> {
+        let inner = &self.inner;
+        let g = inner.group(group)?;
+        let mut req = req;
+        if let Some(cap) = g.max_output_tokens {
+            req.max_output_tokens = req.max_output_tokens.min(cap.max(1));
+        }
+        let (resp, id) = inner.run_chain(group, &g.models, &req, tried).await?;
+        Ok(GroupResult {
+            outputs: vec![resp],
+            model_ids: vec![id],
+        })
+    }
+
+    /// Whether `model` is a model of `group`'s chain in this scan (not only an ensemble member).
+    pub fn is_chain_model(&self, group: AgentGroup, model: Uuid) -> bool {
+        self.inner.position(group, model).is_some()
+    }
+
+    /// Whether a backup (chain position 1 or 2) answered a call made through this client
+    /// (§ 34.7): a Critic verdict it produced is used but not cached.
+    pub fn answered_by_backup(&self) -> bool {
+        self.inner.backup_answered.load(Ordering::SeqCst)
+    }
+
+    /// Runs `req` on one model of `group` (a member of its chain or ensemble) with retries and
+    /// the repair turn but no fallback and no health check: the later turns of an agent's tool
+    /// loop stay on the model that answered the first (`GroupResult::model_ids`). Each attempt
+    /// still reports its health signal and records its chain position.
     pub async fn run_on(
         &self,
         group: AgentGroup,
@@ -846,7 +1387,17 @@ impl LlmClient {
         if let Some(cap) = g.max_output_tokens {
             req.max_output_tokens = req.max_output_tokens.min(cap.max(1));
         }
-        let resp = inner.run_model(group, m, &req).await?;
+        let meta = CallMeta {
+            position: inner.position(group, m.id),
+            trial: TrialClaim::default(),
+            check_retries: false,
+        };
+        let resp = inner.run_model(group, m, &req, meta).await?;
+        if let Some(p) = meta.position
+            && p > 0
+        {
+            inner.backup_answered.store(true, Ordering::SeqCst);
+        }
         Ok(GroupResult {
             outputs: vec![resp],
             model_ids: vec![m.id],
@@ -854,28 +1405,64 @@ impl LlmClient {
     }
 
     /// Asks the `decision` group's engine (§ 18) the named questions about one fenced state,
-    /// with the same reservation, recording and fallback rules as [`LlmClient::run`]. Fails
+    /// with the same reservation, recording and health rules as [`LlmClient::run`]. Fails
     /// closed: a refusal, a missing answer or an unexpected type is an error, and the caller
-    /// keeps the deterministic priority. `NoModel(Decision)` when the layer is off.
+    /// keeps the deterministic priority. `NoModel(Decision)` when the layer is off;
+    /// `OutOfRotation` (and one `decision_fixed_rule` event per out episode) when the decision
+    /// model is out of rotation (§ 34.14).
     pub async fn decide(
         &self,
         req: DecisionRequest,
         prompt: PromptRef,
     ) -> Result<(DecisionResponse, Uuid), LlmError> {
         let inner = &self.inner;
-        let g = inner.group(AgentGroup::Decision)?;
+        let group = AgentGroup::Decision;
+        let g = inner.group(group)?;
         let mut reasons = Vec::new();
+        let mut left: Vec<Left> = Vec::new();
+        let mut all_out = true;
         for m in &g.models {
-            match inner.decide_on(m, &req, &prompt).await {
+            let trial = match inner.admit(m).await {
+                Admission::Out(info) => {
+                    reasons.push((
+                        m.model_name.clone(),
+                        format!("out of rotation ({})", info.class),
+                    ));
+                    left.push(Left {
+                        model: inner.event_model(group, m),
+                        out: Some(info),
+                        failure: None,
+                    });
+                    continue;
+                }
+                Admission::Trial(t) => t,
+                Admission::Available => TrialClaim::default(),
+            };
+            let meta = CallMeta {
+                position: inner.position(group, m.id),
+                trial,
+                check_retries: true,
+            };
+            match inner.decide_on(m, &req, &prompt, meta).await {
                 Ok(resp) => return Ok((resp, m.id)),
                 Err(e) => match next_after(&e) {
                     Next::Stop => return Err(e),
                     // a larger context does not help a decision model; next model either way
                     Next::Fallback | Next::LargerContext => {
+                        let out = inner.out_info(m).await;
+                        all_out &= out.is_some();
+                        left.push(Left {
+                            model: inner.event_model(group, m),
+                            out,
+                            failure: crate::provider_error::classify(&e),
+                        });
                         reasons.push((m.model_name.clone(), e.to_string()));
                     }
                 },
             }
+        }
+        if inner.consult_health && inner.health.is_some() && all_out && !left.is_empty() {
+            return Err(inner.exhausted(group, &left).await);
         }
         Err(LlmError::Exhausted(reasons))
     }

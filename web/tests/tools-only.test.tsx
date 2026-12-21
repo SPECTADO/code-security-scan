@@ -113,7 +113,7 @@ describe("scan type choice with availability", () => {
     render(<Harness list={list} who="admin" />);
     expect(screen.getByText("Critic", { exact: false })).toBeTruthy();
     const link = screen.getByRole("link") as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBe("/admin/llm/groups");
+    expect(link.getAttribute("href")).toBe("/admin/llm");
   });
 
   it("marks a disabled type as such for assistive technology", () => {

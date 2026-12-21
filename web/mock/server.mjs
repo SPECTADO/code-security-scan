@@ -22,6 +22,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { extname, join, normalize, resolve } from "node:path";
+import { createLlmSettingsMock } from "./llm-settings.mjs";
+import { createOnboardingMock } from "./onboarding.mjs";
 import { createScanMock } from "./scans-findings.mjs";
 import { createStage2AdminMock } from "./stage2-admin.mjs";
 
@@ -216,6 +218,8 @@ function seed() {
   put(1, alice, "reader", 20);
   put(1, carol, "resolver", 15);
   put(3, dave, "reader", 4);
+  put(5, alice, "resolver", 10);
+  put(5, carol, "reader", 6);
 }
 
 function seedAdmin() {
@@ -1541,6 +1545,35 @@ const STAGE2_ADMIN_MOCK = createStage2AdminMock({
   ago,
   randomUUID,
 });
+// --- B3: provider model lists and project profile (sample screens); handlers in mock/onboarding.mjs --
+const ONBOARDING_MOCK = createOnboardingMock({
+  err,
+  requireAdmin,
+  projectFor,
+  publishAdmin,
+  publishProject,
+  projects,
+  userRef,
+  recordAudit,
+  now,
+  ago,
+  randomUUID,
+  internals: () => STAGE2_ADMIN_MOCK.internals,
+});
+// --- LLM settings (§ 34): health, self-running evaluation, assignment; mock/llm-settings.mjs ---
+const LLM_SETTINGS_MOCK = createLlmSettingsMock({
+  projects,
+  err,
+  requireAdmin,
+  publishAdmin,
+  userRef,
+  recordAudit,
+  now,
+  ago,
+  randomUUID,
+  internals: () => STAGE2_ADMIN_MOCK.internals,
+});
+// --- end B3 ---
 // --- end WP9 --------------------------------------------------------------------------------------
 
 const METHODS = {
@@ -1853,6 +1886,8 @@ const METHODS = {
   ...ADMIN_METHODS,
   ...SCAN_MOCK.methods,
   ...STAGE2_ADMIN_MOCK,
+  ...ONBOARDING_MOCK,
+  ...LLM_SETTINGS_MOCK,
 };
 
 // --- server -------------------------------------------------------------------------------------

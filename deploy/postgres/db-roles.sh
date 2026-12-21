@@ -21,7 +21,7 @@
 #                   sessions or credentials.
 #
 # Every table gets its privileges by name, here AND in a migration (ADR 0017; since stage 2
-# the latest migration with a GRANT list, migrations/20261220000008_stage2_product_defaults.sql,
+# the latest migration with a GRANT list, migrations/20261221000016_model_failover_and_llm_settings.sql,
 # holds the same list, and
 # crates/core/tests/privileges.rs checks that both copies are identical). There are no default
 # privileges: a table added by a later migration is inaccessible until both name it.
@@ -133,7 +133,7 @@ SELECT format('REVOKE ALL ON %s FROM PUBLIC, scanner_app, scanner_worker', c.oid
 -- The grants of docs/design/stage2.md § 3.9, by table name. Tables that do not exist yet (first
 -- run, before the migrations) are skipped; db-grants applies them after the migrations.
 CREATE TEMP TABLE css_grants (tbl text, role text, privileges text) ON COMMIT DROP;
--- BEGIN GRANTS (identical in migrations/20261220000008_stage2_product_defaults.sql)
+-- BEGIN GRANTS (identical in migrations/20261221000016_model_failover_and_llm_settings.sql)
 INSERT INTO css_grants (tbl, role, privileges) VALUES
   -- scanner_app: api and scanctl --------------------------------------------------
   ('users',                        'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
@@ -189,15 +189,26 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('threat_model_versions',        'scanner_app', 'SELECT, INSERT, UPDATE'),
   ('threat_model_change_requests', 'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
   ('bench_runs',                   'scanner_app', 'SELECT, INSERT'),
+  ('llm_provider_models',          'scanner_app', 'SELECT'),
+  ('llm_probe_runs',               'scanner_app', 'SELECT, UPDATE (cancel_requested_at, cancel_requested_by)'),
+  ('llm_probe_results',            'scanner_app', 'SELECT'),
+  ('llm_setup_proposals',          'scanner_app', 'SELECT, INSERT, UPDATE (status, applied_by, applied_at)'),
+  ('llm_settings',                 'scanner_app', 'SELECT, UPDATE'),
+  ('llm_model_health',             'scanner_app', 'SELECT, UPDATE (state, soft_failures, out_count, reason_class, reason_http_status, reason_message, out_since, out_until, trial_token, trial_lease_until, back_via, back_at, back_by)'),
+  ('llm_connector_health',         'scanner_app', 'SELECT, UPDATE (state, out_count, reason_class, reason_http_status, reason_message, out_since, out_until, trial_token, trial_lease_until, back_via, back_at, back_by)'),
+  ('scan_model_events',            'scanner_app', 'SELECT'),
+  ('project_auto_scans',           'scanner_app', 'SELECT'),
+  ('project_profiles',             'scanner_app', 'SELECT'),
+  ('project_profile_runs',         'scanner_app', 'SELECT, UPDATE (cancel_requested_at, cancel_requested_by)'),
   -- scanner_worker: the worker ----------------------------------------------------
   ('jobs',                         'scanner_worker', 'SELECT, INSERT, UPDATE'),
   ('audit_log',                    'scanner_worker', 'INSERT, SELECT (id)'),
   ('master_key_checks',            'scanner_worker', 'SELECT'),
   ('secrets',                      'scanner_worker', 'SELECT'),
-  ('projects',                     'scanner_worker', 'SELECT, UPDATE (repo_visibility, repo_visibility_checked_at)'),
+  ('projects',                     'scanner_worker', 'SELECT, UPDATE (repo_visibility, repo_visibility_checked_at, readiness_seq)'),
   ('github_credentials',           'scanner_worker', 'SELECT'),
-  ('llm_connectors',               'scanner_worker', 'SELECT, UPDATE (last_test_status, last_test_details, last_tested_at)'),
-  ('llm_models',                   'scanner_worker', 'SELECT, UPDATE (price_input, price_output, price_cache_read, price_cache_write, price_source, price_updated_at)'),
+  ('llm_connectors',               'scanner_worker', 'SELECT, UPDATE (last_test_status, last_test_details, last_tested_at, models_list_status, models_list_error, models_listed_at)'),
+  ('llm_models',                   'scanner_worker', 'SELECT, UPDATE (price_input, price_output, price_cache_read, price_cache_write, price_source, price_updated_at, price_as_of, param_sources, evaluation_status, evaluation_reason, evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id, evaluation_version, evaluation_decision_version, evaluated_at)'),
   ('agent_group_configs',          'scanner_worker', 'SELECT'),
   ('scan_settings',                'scanner_worker', 'SELECT'),
   ('project_scan_configs',         'scanner_worker', 'SELECT'),
@@ -230,7 +241,18 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('finding_tests',                'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
   ('finding_test_runs',            'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
   ('threat_model_versions',        'scanner_worker', 'SELECT, INSERT, UPDATE'),
-  ('threat_model_change_requests', 'scanner_worker', 'SELECT, UPDATE (status)');
+  ('threat_model_change_requests', 'scanner_worker', 'SELECT, UPDATE (status)'),
+  ('llm_provider_models',          'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('llm_probe_runs',               'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('llm_probe_results',            'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('llm_setup_proposals',          'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('llm_settings',                 'scanner_worker', 'SELECT'),
+  ('llm_model_health',             'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('llm_connector_health',         'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('scan_model_events',            'scanner_worker', 'SELECT, INSERT'),
+  ('project_auto_scans',           'scanner_worker', 'SELECT, INSERT'),
+  ('project_profiles',             'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('project_profile_runs',         'scanner_worker', 'SELECT, INSERT, UPDATE');
 -- END GRANTS
 SELECT format('GRANT %s ON %I TO %I', g.privileges, g.tbl, g.role)
   FROM css_grants g

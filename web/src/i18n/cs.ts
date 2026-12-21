@@ -5,7 +5,9 @@ import { auth } from "./messages/cs/auth";
 import { common } from "./messages/cs/common";
 import { findings } from "./messages/cs/findings";
 import { llm } from "./messages/cs/llm";
+import { llmx } from "./messages/cs/llmx";
 import { planned } from "./messages/cs/planned";
+import { profile } from "./messages/cs/profile";
 import { projects } from "./messages/cs/projects";
 import { scanSettings } from "./messages/cs/scanSettings";
 import { scans } from "./messages/cs/scans";
@@ -21,8 +23,10 @@ export const cs: Dictionary = {
   ...projects,
   ...planned,
   ...llm,
+  ...llmx,
   ...scanSettings,
   ...scans,
   ...findings,
   ...threatModel,
+  ...profile,
 };

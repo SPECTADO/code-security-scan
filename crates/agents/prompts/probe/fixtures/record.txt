@@ -1,0 +1,5 @@
+Service record from an inventory sheet:
+  name ............ billing
+  listening port .. 8443
+  TLS enabled ..... yes
+  owners .......... alice, bob

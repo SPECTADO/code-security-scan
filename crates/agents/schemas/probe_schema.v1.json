@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "service": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer"
+    },
+    "tls": {
+      "type": "boolean"
+    },
+    "owners": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "service",
+    "port",
+    "tls",
+    "owners"
+  ],
+  "additionalProperties": false
+}

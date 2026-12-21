@@ -27,9 +27,11 @@ use api_types::config::PublicConfig;
 use api_types::findings::*;
 use api_types::github::*;
 use api_types::llm::*;
+use api_types::llm_setup::*;
 use api_types::me::*;
 use api_types::members::*;
 use api_types::passkeys::*;
+use api_types::profile::*;
 use api_types::projects::*;
 use api_types::scans::*;
 use api_types::settings::*;
@@ -336,8 +338,13 @@ macro_rules! enum_values {
 #[path = "wire_contract/stage2.rs"]
 mod stage2;
 
+/// LLM setup wizard and project profile examples and enums (§ 30, § 31).
+#[path = "wire_contract/onboarding.rs"]
+mod onboarding;
+
 fn enums() -> BTreeMap<String, Vec<Value>> {
     let mut all = stage2::enums();
+    all.extend(onboarding::enums());
     // One block per enum so each `_exhaustive` helper lives in its own scope.
     macro_rules! one {
         ($($t:tt)*) => {{ all.extend(enum_values!($($t)*)); }};
@@ -526,6 +533,25 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "llm_models.update" => ops::llm::models_update: UpdateLlmModelParams => LlmModel;
             "llm_models.delete" => ops::llm::models_delete: IdParams => OkResponse;
             "llm_models.import_prices" => ops::llm::models_import_prices: ConnectorIdParams => JobAccepted;
+            "llm_connectors.list_models" => ops::llm_setup::list_models: IdParams => JobAccepted;
+            "llm_connectors.provider_models" => ops::llm_setup::provider_models: ProviderModelsQuery => ProviderModelList;
+            "llm_models.import" => ops::llm_setup::import: ImportModelsParams => ImportModelsResult;
+            "llm_probe.get" => ops::llm_setup::probe_get: IdParams => ProbeRun;
+            "llm_connectors.put_back" => ops::llm_health::connector_put_back: IdParams => ConnectorHealth;
+            "llm_models.put_back" => ops::llm_health::model_put_back: IdParams => ModelHealth;
+            "llm_models.evaluate" => ops::llm_setup::models_evaluate: EvaluateModelsParams => EvaluateModelsResult;
+            "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing: NoParams => EvaluateMissingResult;
+            "llm_models.evaluation_cancel" => ops::llm_setup::models_evaluation_cancel: EvaluationCancelParams => ModelEvaluation;
+            "llm_settings.get" => ops::llm_setup::settings_get: NoParams => LlmSettings;
+            "llm_settings.update" => ops::llm_setup::settings_update: UpdateLlmSettingsParams => LlmSettings;
+            "llm_assignment.propose" => ops::llm_setup::assignment_propose: ProposeAssignmentParams => AssignmentProposal;
+            "llm_assignment.get" => ops::llm_setup::assignment_get: AssignmentGetParams => AssignmentGetResult;
+            "llm_assignment.apply" => ops::llm_setup::assignment_apply: ApplyAssignmentParams => AgentConfigsResponse;
+            "llm_decision_model.set" => ops::llm_setup::decision_model_set: SetDecisionModelParams => DecisionModelSummary;
+            "projects.profile.get" => ops::profile::get: ProfileGetParams => ProfileResponse;
+            "projects.profile.versions" => ops::profile::versions: ProjectIdParams => Vec<ProfileVersionSummary>;
+            "projects.profile.refresh" => ops::profile::refresh: RefreshProfileParams => JobAccepted;
+            "projects.profile.cancel" => ops::profile::cancel: ProjectIdParams => OkResponse;
             "agent_configs.get" => ops::agent_configs::get: AgentConfigsQuery => AgentConfigsResponse;
             "agent_configs.put" => ops::agent_configs::put: PutAgentConfigParams => AgentGroupConfig;
             "agent_configs.delete_override" => ops::agent_configs::delete_override: DeleteAgentOverrideParams => OkResponse;
@@ -544,6 +570,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "scans.start" => ops::scans::start: StartScanParams => Scan;
             "scans.availability" => ops::scans::availability: ScanAvailabilityQuery => ScanAvailability;
             "scans.cancel" => ops::scans::cancel: IdParams => Scan;
+            "scans.continue" => ops::scans::continue_scan: ContinueScanParams => Scan;
             "scans.coverage" => ops::scans::coverage: ScanCoverageQuery => ScanCoverageResponse;
             "scans.candidates" => ops::scans::candidates: ScanItemsQuery => Page<Candidate>;
             "scans.analyser_hits" => ops::scans::analyser_hits: AnalyserHitsQuery => Page<AnalyserHitInfo>;
@@ -1071,6 +1098,7 @@ fn types() -> BTreeMap<String, Value> {
         }),
     );
     stage2::add_types(&mut c);
+    onboarding::add_types(&mut c);
     c.types
 }
 

@@ -39,10 +39,13 @@ export function ConnectorDialog({
   open,
   connector,
   onClose,
+  onCreated,
 }: {
   open: boolean;
   connector: LlmConnector | null;
   onClose: () => void;
+  /** A new connector was saved (the settings page then offers its model list). */
+  onCreated?: (c: LlmConnector) => void;
 }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -65,6 +68,7 @@ export function ConnectorDialog({
       refresh();
       toast(t("llm.connector_created", { name: c.name }));
       onClose();
+      onCreated?.(c);
     },
   });
   const update = useRpcMutation("llm_connectors.update", {

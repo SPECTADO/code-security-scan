@@ -10,11 +10,14 @@ pub mod common;
 pub mod critic;
 pub mod fence;
 pub mod first_pass;
+pub mod hints;
 pub mod hunt;
 pub mod mapping;
 pub mod markers;
 pub mod mask;
 pub mod planner;
+pub mod probe;
+pub mod profile;
 pub mod prompts;
 pub mod report;
 pub mod runner;
@@ -142,6 +145,56 @@ pub struct HuntInput {
     pub target_units: Vec<String>,
     pub context_units: Vec<String>,
     pub analyser_hit_ids: Vec<i64>,
+    /// Untrusted hints from the project profile (§ 31.9, § 33.11), chosen when the plan is made
+    /// and stored with the task, so a retry, another replica or a continuation sees the same.
+    /// `None` without a profile, for quick scans and for tasks planned before hints existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_hints: Option<HuntProfileHints>,
+}
+
+/// Most technologies in one hunt's profile hints (§ 33.11).
+pub const MAX_HINT_TECHNOLOGIES: usize = 20;
+/// Most focus areas in one hunt's profile hints.
+pub const MAX_HINT_FOCUS_AREAS: usize = 3;
+/// Upper bound of the rendered hints block in bytes (before fencing); entries beyond it are
+/// dropped whole, lowest priority first.
+pub const MAX_HINT_BYTES: usize = 4096;
+
+/// Hints from the project profile for one hunt (§ 31.9, § 33.11). Repository-derived and
+/// model-written text: rendered fenced and labelled as untrusted data. Hints may raise a
+/// Hunter's attention; they never suppress, dismiss or lower a candidate, and no code path
+/// filters, drops or ranks a candidate by them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HuntProfileHints {
+    /// The profile version the hints come from (`project_profiles.id`, also in
+    /// `config_snapshot.profile_id`).
+    pub profile_id: uuid::Uuid,
+    /// At most [`MAX_HINT_TECHNOLOGIES`], categories relevant to the hunt's class first.
+    pub technologies: Vec<HintTechnology>,
+    /// Focus areas whose nodes cover a target unit and whose classes include the hunt's class
+    /// (or name none), at most [`MAX_HINT_FOCUS_AREAS`], highest priority first.
+    pub focus_areas: Vec<HintFocusArea>,
+}
+
+/// A detected technology (`Technology` of the profile, reduced).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HintTechnology {
+    /// Rule id, `[a-z0-9-]`.
+    pub id: String,
+    /// Product name from the rule file (not repository text), at most 60 characters.
+    pub name: String,
+    pub category: api_types::profile::TechCategory,
+}
+
+/// A focus area written by the profile's model layer (validated, § 31.8), reduced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HintFocusArea {
+    /// At most 120 characters.
+    pub title: String,
+    /// At most 400 characters.
+    pub reason: String,
+    /// 1 (highest) to 3.
+    pub priority: i16,
 }
 
 /// A Hunter's structured claim (becomes a `candidates` row).

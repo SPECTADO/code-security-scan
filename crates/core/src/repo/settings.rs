@@ -22,6 +22,10 @@ pub struct ScanSettingsRow {
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
     pub tools_only_scans_per_day: i16,
+    /// § 31.8: ceiling of one profile model-layer run (0 = off).
+    pub profile_ceiling_micros: Micros,
+    /// § 31.10: start a tools-only scan when a project becomes ready.
+    pub auto_first_scan: bool,
     pub updated_by: Option<Uuid>,
     pub updated_at: OffsetDateTime,
 }
@@ -41,6 +45,8 @@ pub struct ScanSettingsPatch {
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
     pub tools_only_scans_per_day: Option<i16>,
+    pub profile_ceiling_micros: Option<Micros>,
+    pub auto_first_scan: Option<bool>,
 }
 
 /// A project's overrides; `None` columns inherit the global value.
@@ -63,6 +69,8 @@ pub struct ProjectScanConfigRow {
     pub manual_scans_per_day: Option<i16>,
     pub reverify_per_day: Option<i16>,
     pub tools_only_scans_per_day: Option<i16>,
+    /// § 31.8: profile model-layer ceiling override.
+    pub profile_ceiling_micros: Option<Micros>,
     /// Git submodule policy (ADR 0038 D12).
     pub submodules: SubmoduleMode,
     pub updated_by: Option<Uuid>,
@@ -87,6 +95,7 @@ pub struct ProjectScanConfigPatch {
     pub manual_scans_per_day: Option<Option<i16>>,
     pub reverify_per_day: Option<Option<i16>>,
     pub tools_only_scans_per_day: Option<Option<i16>>,
+    pub profile_ceiling_micros: Option<Option<Micros>>,
     pub submodules: Option<SubmoduleMode>,
 }
 
@@ -114,6 +123,10 @@ pub struct EffectiveSettings {
     pub manual_scans_per_day: i16,
     pub reverify_per_day: i16,
     pub tools_only_scans_per_day: i16,
+    /// § 31.8: profile model-layer ceiling (project override else global).
+    pub profile_ceiling_micros: Micros,
+    /// § 31.10 (global only).
+    pub auto_first_scan: bool,
     /// `list` when the project has no configuration row (D12 default).
     pub submodules: SubmoduleMode,
 }
@@ -121,13 +134,14 @@ pub struct EffectiveSettings {
 const SETTINGS_COLUMNS: &str = "cost_ceiling_micros, token_ceiling, wall_clock_limit_secs, \
     critic_reserve_pct, reverify_ceiling_micros, isolated_tests_default, egress_hosts, \
     llm_debug_log_days, carry_over_first, decision_mode_default, manual_scans_per_day, \
-    reverify_per_day, tools_only_scans_per_day, updated_by, updated_at";
+    reverify_per_day, tools_only_scans_per_day, profile_ceiling_micros, auto_first_scan, updated_by, \
+    updated_at";
 
 const PROJECT_COLUMNS: &str = "project_id, branch, cost_ceiling_micros, token_ceiling, \
     wall_clock_limit_secs, isolated_tests, decision_mode, install_mode, install_command, \
     build_mode, build_command, ignore_install_scripts, extra_egress_hosts, deprioritised_paths, \
-    manual_scans_per_day, reverify_per_day, tools_only_scans_per_day, submodules, updated_by, \
-    updated_at";
+    manual_scans_per_day, reverify_per_day, tools_only_scans_per_day, profile_ceiling_micros, \
+    submodules, updated_by, updated_at";
 
 #[derive(FromRow)]
 struct SettingsDb {
@@ -144,6 +158,8 @@ struct SettingsDb {
     manual_scans_per_day: i16,
     reverify_per_day: i16,
     tools_only_scans_per_day: i16,
+    profile_ceiling_micros: i64,
+    auto_first_scan: bool,
     updated_by: Option<Uuid>,
     updated_at: OffsetDateTime,
 }
@@ -172,6 +188,8 @@ impl SettingsDb {
             manual_scans_per_day: self.manual_scans_per_day,
             reverify_per_day: self.reverify_per_day,
             tools_only_scans_per_day: self.tools_only_scans_per_day,
+            profile_ceiling_micros: self.profile_ceiling_micros,
+            auto_first_scan: self.auto_first_scan,
             updated_by: self.updated_by,
             updated_at: self.updated_at,
         })
@@ -197,6 +215,7 @@ struct ProjectDb {
     manual_scans_per_day: Option<i16>,
     reverify_per_day: Option<i16>,
     tools_only_scans_per_day: Option<i16>,
+    profile_ceiling_micros: Option<i64>,
     submodules: String,
     updated_by: Option<Uuid>,
     updated_at: OffsetDateTime,
@@ -226,6 +245,7 @@ impl ProjectDb {
             manual_scans_per_day: self.manual_scans_per_day,
             reverify_per_day: self.reverify_per_day,
             tools_only_scans_per_day: self.tools_only_scans_per_day,
+            profile_ceiling_micros: self.profile_ceiling_micros,
             submodules: parse(&self.submodules, SubmoduleMode::parse, "submodule mode")?,
             updated_by: self.updated_by,
             updated_at: self.updated_at,
@@ -307,6 +327,8 @@ pub async fn update(
         col!(manual_scans_per_day);
         col!(reverify_per_day);
         col!(tools_only_scans_per_day);
+        col!(profile_ceiling_micros);
+        col!(auto_first_scan);
         if any {
             set.push("updated_by = ").push_bind_unseparated(by);
         }
@@ -450,6 +472,7 @@ pub async fn upsert_project(
         col!(manual_scans_per_day);
         col!(reverify_per_day);
         col!(tools_only_scans_per_day);
+        col!(profile_ceiling_micros);
         if let Some(v) = patch.submodules {
             set.push("submodules = ").push_bind_unseparated(v.as_str());
         }
@@ -540,6 +563,10 @@ pub fn merge(
         tools_only_scans_per_day: project
             .and_then(|p| p.tools_only_scans_per_day)
             .unwrap_or(global.tools_only_scans_per_day),
+        profile_ceiling_micros: project
+            .and_then(|p| p.profile_ceiling_micros)
+            .unwrap_or(global.profile_ceiling_micros),
+        auto_first_scan: global.auto_first_scan,
         submodules: project.map_or(SubmoduleMode::List, |p| p.submodules),
     }
 }
@@ -563,6 +590,8 @@ mod tests {
             manual_scans_per_day: 4,
             reverify_per_day: 20,
             tools_only_scans_per_day: 24,
+            profile_ceiling_micros: 2_000_000,
+            auto_first_scan: true,
             updated_by: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -578,6 +607,8 @@ mod tests {
         assert_eq!(e.submodules, SubmoduleMode::List);
         assert_eq!((e.manual_scans_per_day, e.reverify_per_day), (4, 20));
         assert_eq!(e.tools_only_scans_per_day, 24);
+        assert_eq!(e.profile_ceiling_micros, 2_000_000);
+        assert!(e.auto_first_scan);
     }
 
     #[test]
@@ -600,6 +631,7 @@ mod tests {
             manual_scans_per_day: Some(0),
             reverify_per_day: None,
             tools_only_scans_per_day: Some(50),
+            profile_ceiling_micros: Some(0),
             submodules: SubmoduleMode::FetchGithub,
             updated_by: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -617,6 +649,8 @@ mod tests {
         );
         assert_eq!((e.manual_scans_per_day, e.reverify_per_day), (0, 20));
         assert_eq!(e.tools_only_scans_per_day, 50);
+        // Zero is an override (model layer off), not "inherit".
+        assert_eq!(e.profile_ceiling_micros, 0);
         assert_eq!(e.submodules, SubmoduleMode::FetchGithub);
     }
 }

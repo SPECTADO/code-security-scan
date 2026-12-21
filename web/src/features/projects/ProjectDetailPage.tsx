@@ -18,6 +18,7 @@ import { cn, repoShortName } from "@/lib/utils";
 import { MembersTab } from "./MembersTab";
 import { OverviewTab } from "./OverviewTab";
 import { AccessBadge, BranchPill, GitHubMark, ProjectIcon } from "./parts";
+import { ProfileTab } from "./profile";
 import { SettingsTab } from "./SettingsTab";
 import { ScanningSettings, SchedulesSettings } from "./scanning";
 
@@ -27,6 +28,7 @@ function Tabs({ project, memberCount }: { project: Project; memberCount?: number
   const tabs = [
     { to: base, end: true, label: t("project.tab_overview") },
     // Stage 2 (docs/design/stage2.md § 22): stubs until WP9/WP10.
+    { to: `${base}/profile`, end: false, label: t("profile.tab") },
     { to: `${base}/scans`, end: false, label: t("project.tab_scans") },
     { to: `${base}/findings`, end: false, label: t("project.tab_findings") },
     { to: `${base}/threat-model`, end: false, label: t("project.tab_threat_model") },
@@ -202,6 +204,7 @@ export function ProjectDetailPage() {
       <Routes>
         <Route index element={<OverviewTab project={p} members={members} />} />
         <Route path="members" element={<MembersTab project={p} members={members} />} />
+        <Route path="profile" element={<ProfileTab project={p} />} />
         <Route path="scans" element={<ScansTab project={p} />} />
         <Route path="scans/:scanId" element={<ScanDetail project={p} />} />
         <Route path="findings" element={<FindingsTab project={p} />} />

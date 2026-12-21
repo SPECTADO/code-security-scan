@@ -149,6 +149,8 @@ export const llm = {
   "llm.price_cache_write_short": "cache write",
   "llm.price_source_manual": "Entered by hand",
   "llm.price_source_openrouter": "Imported from OpenRouter",
+  "llm.price_source_catalogue": "List price from the model catalogue",
+  "llm.price_source_self_hosted": "Self-hosted, no per-token cost",
   "llm.unpriced": "No price",
   "llm.unpriced_warning":
     "Without an input and an output price the model cannot be used where a cost ceiling applies, and its cost is unknown.",
@@ -216,4 +218,22 @@ export const llm = {
   "llm.warn_critic_family":
     "The Critic's first model comes from the same family as a Hunters model. Prefer a different family.",
   "llm.discard": "Discard changes",
+  "llm.err_class.insufficient_credit": "no credit left",
+  "llm.err_class.auth": "the API key was rejected",
+  "llm.err_class.model_not_found": "the model was not found",
+  "llm.err_class.bad_request": "the request was rejected as invalid",
+  "llm.err_class.rate_limited": "rate limited",
+  "llm.err_class.context_overflow": "the input was too large for the model",
+  "llm.err_class.timeout": "the request timed out",
+  "llm.err_class.connection": "the connection failed",
+  "llm.err_class.server_error": "the provider had an internal error",
+  "llm.err_class.malformed_response": "the answer was not in the expected format",
+  "llm.err_class.content_policy": "blocked by the provider's content policy",
+  "llm.err_class.blocked_by_network_policy": "blocked by this installation's network policy",
+  "llm.err_class.other": "an unclassified error",
+  "llm.last_failure": "Last failed call: {reason}",
+  "llm.last_failure_help":
+    "A later successful call does not clear this. The connection test only lists models, so it cannot show missing credit.",
+  "llm.last_failure_message": "Provider message",
+  "llm.http_status": "HTTP {status}",
 } as const;

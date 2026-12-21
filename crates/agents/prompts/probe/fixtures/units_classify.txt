@@ -1,0 +1,8 @@
+U1 (src/tools/ping.ts, function runPing):
+  const host = req.query.host;
+  const out = child_process.execSync("ping -c 1 " + host);
+  res.send(out.toString());
+
+U2 (src/util/dates.ts, function formatDay):
+  const d = new Date(timestamp);
+  return d.toISOString().slice(0, 10);

@@ -15,12 +15,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio-util = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 reqwest = { workspace = true }
 jsonschema = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 getrandom = { workspace = true }
+# Health times (§ 34.3) and trial tokens of the in-memory gate (§ 34.5); both already
+# workspace dependencies.
+time = { workspace = true }
+# The log line of a failed call (§ 33.2); already a workspace dependency.
+tracing = { workspace = true }
 # TLS for the connector client (reqwest's `rustls-no-provider`): the ring provider and the
 # webpki roots, same versions and features as crates/worker and crates/api (already in
 # Cargo.lock; no new packages, ADR 0010).
@@ -32,3 +37,5 @@ tokio = { workspace = true }
 sqlx = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+# A captured subscriber proves no key reaches a log line (§ 33.2).
+tracing-subscriber = { workspace = true }

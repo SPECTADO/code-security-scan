@@ -149,6 +149,115 @@ async fn wire_enums_match_check_constraints() {
         ),
         e!(api_types::llm::LlmConnectorKind, "llm_connectors", "kind"),
         e!(api_types::llm::PriceSource, "llm_models", "price_source"),
+        e!(api_types::llm::ModelTier, "llm_models", "tier"),
+        e!(api_types::llm::TierSource, "llm_models", "tier_source"),
+        e!(
+            api_types::llm_setup::ModelListStatus,
+            "llm_connectors",
+            "models_list_status"
+        ),
+        e!(
+            api_types::llm_setup::ModelListError,
+            "llm_connectors",
+            "models_list_error"
+        ),
+        e!(
+            api_types::llm_setup::ProbeRunStatus,
+            "llm_probe_runs",
+            "status"
+        ),
+        e!(
+            api_types::llm_setup::ProbeOutcome,
+            "llm_probe_results",
+            "outcome"
+        ),
+        e!(
+            api_types::llm::AgentGroup,
+            "llm_probe_results",
+            "agent_group"
+        ),
+        e!(
+            api_types::llm_setup::ProposalStatus,
+            "llm_setup_proposals",
+            "status"
+        ),
+        e!(
+            api_types::llm_setup::RankMethod,
+            "llm_setup_proposals",
+            "method"
+        ),
+        e!(
+            api_types::llm_setup::RankMethod,
+            "llm_setup_proposals",
+            "method_applied"
+        ),
+        // Model failover and LLM settings (§ 34; the partial enums are checked in
+        // tests/model_failover_schema.rs).
+        e!(api_types::llm::HealthState, "llm_model_health", "state"),
+        e!(
+            api_types::llm::HealthBackVia,
+            "llm_model_health",
+            "back_via"
+        ),
+        e!(
+            api_types::llm::HealthBackVia,
+            "llm_connector_health",
+            "back_via"
+        ),
+        e!(api_types::llm::HealthCause, "scan_model_events", "cause"),
+        e!(
+            api_types::llm::AgentGroup,
+            "scan_model_events",
+            "agent_group"
+        ),
+        e!(api_types::llm::ModelRole, "scan_model_events", "from_role"),
+        e!(api_types::llm::ModelRole, "scan_model_events", "to_role"),
+        e!(
+            api_types::llm::LlmErrorClass,
+            "scan_model_events",
+            "error_class"
+        ),
+        e!(
+            api_types::scans::ModelSwitchKind,
+            "scan_model_events",
+            "kind"
+        ),
+        e!(
+            api_types::llm::EvaluationReason,
+            "llm_models",
+            "evaluation_reason"
+        ),
+        e!(
+            api_types::llm::LlmErrorClass,
+            "llm_models",
+            "evaluation_error_class"
+        ),
+        e!(
+            api_types::llm_setup::ProbeOrigin,
+            "llm_probe_runs",
+            "origin"
+        ),
+        e!(
+            api_types::llm_setup::ProposalOrigin,
+            "llm_setup_proposals",
+            "origin"
+        ),
+        e!(app_core::domain::LlmCallPurpose, "llm_calls", "purpose"),
+        e!(
+            api_types::profile::ProfileModelStatus,
+            "project_profiles",
+            "model_status"
+        ),
+        e!(
+            api_types::profile::ProfileRunStatus,
+            "project_profile_runs",
+            "status"
+        ),
+        e!(
+            api_types::profile::ProfileRunTrigger,
+            "project_profile_runs",
+            "trigger"
+        ),
         e!(app_core::domain::EdgeKind, "code_edges", "kind"),
         e!(app_core::domain::EntryPointKind, "entry_points", "kind"),
         e!(app_core::domain::FileTier, "code_files", "tier"),
@@ -258,4 +367,78 @@ async fn wire_enums_match_check_constraints() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// § 30.12: reservations never take a run past its ceiling, and settle/release keep the ledger
+/// consistent.
+#[tokio::test]
+async fn spend_ledger_never_exceeds_the_ceiling() {
+    use app_core::repo::llm_spend::{self, Reserve, Settle, SpendRun};
+    let Some(url) = app_core::db::test_database_url() else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.expect("connect");
+    app_core::db::migrate(&pool).await.expect("migrate");
+    let mut tx = pool.begin().await.unwrap();
+    // Unique index: one active probe run; this test runs inside a rolled-back transaction.
+    sqlx::query(
+        "UPDATE llm_probe_runs SET status = 'cancelled' WHERE status IN ('queued', 'running')",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_probe_runs (status, model_ids, groups, probe_version, cost_ceiling_micros)
+         VALUES ('running', ARRAY[gen_random_uuid()], ARRAY['critic'], 1, 100) RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let run = SpendRun::Probe(id);
+    assert_eq!(
+        llm_spend::reserve(&mut tx, run, 60).await.unwrap(),
+        Reserve::Granted
+    );
+    assert_eq!(
+        llm_spend::reserve(&mut tx, run, 50).await.unwrap(),
+        Reserve::Denied
+    );
+    llm_spend::settle(
+        &mut tx,
+        run,
+        Settle {
+            reserved: 60,
+            actual: 20,
+            tokens_in: 5,
+            tokens_out: 7,
+            incomplete: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        llm_spend::reserve(&mut tx, run, 80).await.unwrap(),
+        Reserve::Granted
+    );
+    llm_spend::release(&mut tx, run, 80).await.unwrap();
+    let (spent, reserved, tin, tout): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT cost_spent_micros, cost_reserved_micros, tokens_in, tokens_out
+           FROM llm_probe_runs WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!((spent, reserved, tin, tout), (20, 0, 5, 7));
+    // A cancel request stops new reservations.
+    sqlx::query("UPDATE llm_probe_runs SET cancel_requested_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        llm_spend::reserve(&mut tx, run, 1).await.unwrap(),
+        Reserve::Denied
+    );
+    tx.rollback().await.unwrap();
 }

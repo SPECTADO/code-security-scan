@@ -3,6 +3,7 @@
 // `tests/wire-contract.test.ts` checks it against the backend fixture.
 
 import type { Timestamp, UserRef, Uuid } from "./types";
+import type { ModelTier, ParamSources, TierSource } from "./types.onboarding";
 
 /** Connector adapter (§ 4.2). */
 export type LlmConnectorKind = "openai_compat" | "anthropic" | "ollama" | "systemone";
@@ -19,10 +20,86 @@ export const CONNECTOR_TEST_STATUS_VALUES: readonly ConnectorTestStatus[] = [
   "ok",
   "failed",
 ] as const;
+
 /** Where a model's prices come from (§ 4.6). */
-export type PriceSource = "manual" | "openrouter";
-export const PRICE_SOURCE_VALUES: readonly PriceSource[] = ["manual", "openrouter"] as const;
-/** Agent group (§ 2); each has an ordered model list. */
+export type PriceSource = "manual" | "openrouter" | "catalogue" | "self_hosted";
+export const PRICE_SOURCE_VALUES: readonly PriceSource[] = [
+  "manual",
+  "openrouter",
+  "catalogue",
+  "self_hosted",
+] as const;
+/**
+ * Typed class of a failed model call (§ 33.2, ADR 0047). Hard refusals (retrying does not heal):
+ * `insufficient_credit`, `auth` (per connector) and `model_not_found` (per model).
+ */
+export type LlmErrorClass =
+  | "insufficient_credit"
+  | "auth"
+  | "model_not_found"
+  | "bad_request"
+  | "rate_limited"
+  | "context_overflow"
+  | "timeout"
+  | "connection"
+  | "server_error"
+  | "malformed_response"
+  | "content_policy"
+  | "blocked_by_network_policy"
+  | "other";
+export const LLM_ERROR_CLASS_VALUES: readonly LlmErrorClass[] = [
+  "insufficient_credit",
+  "auth",
+  "model_not_found",
+  "bad_request",
+  "rate_limited",
+  "context_overflow",
+  "timeout",
+  "connection",
+  "server_error",
+  "malformed_response",
+  "content_policy",
+  "blocked_by_network_policy",
+  "other",
+] as const;
+/** Health of a model or connector (§ 34.3); a connector is never `out_soft`. */
+export type HealthState = "healthy" | "out_soft" | "out_hard" | "trial";
+export const HEALTH_STATE_VALUES: readonly HealthState[] = [
+  "healthy",
+  "out_soft",
+  "out_hard",
+  "trial",
+] as const;
+/** Whether a model is out because of itself or its connector. */
+export type HealthCause = "model" | "connector";
+/** How an out model or connector came back. */
+export type HealthBackVia = "trial" | "admin";
+/** Evaluation state of a model (§ 34.12); `none` = never evaluated, `outdated` is derived. */
+export type EvaluationStatus =
+  | "none"
+  | "waiting_for_price"
+  | "queued"
+  | "running"
+  | "evaluated"
+  | "not_evaluated"
+  | "outdated";
+/** Why a model is `not_evaluated`. */
+export type EvaluationReason =
+  | "provider_refused"
+  | "provider_failed"
+  | "budget_exhausted"
+  | "cancelled"
+  | "no_applicable_group"
+  | "internal_error";
+/** Who says a model is a decision model (§ 34.14). */
+export type DecisionSource = "connector" | "catalogue" | "manual";
+/** Seat of a model in a group's chain (§ 34.10). */
+export type ModelRole = "primary" | "backup_1" | "backup_2";
+/** What a scan recorded about its models (§ 34.17). */
+export type ModelSwitchKind = "switched" | "restored" | "group_exhausted" | "decision_fixed_rule";
+/** Seat of a usage row (§ 34.18); `other` = not a chain seat at the time of the call. */
+export type UsageRole = "primary" | "backup_1" | "backup_2" | "ensemble" | "other";
+/** Agent group (§ 2); each has a primary model and up to two backups (§ 34.10). */
 export type AgentGroup =
   | "mapping"
   | "planner"
@@ -77,7 +154,8 @@ export type ScanErrorCode =
   | "clone_failed"
   | "index_failed"
   | "no_usable_models"
-  | "internal";
+  | "internal"
+  | "commit_unavailable";
 /** What happened to a git submodule in a scan (ADR 0038 D12). */
 export type SubmoduleStatus =
   | "fetched"
@@ -102,6 +180,7 @@ export const SCAN_KIND_VALUES: readonly ScanKind[] = [
 export type ScanUnavailableReason =
   | "no_connector"
   | "no_usable_models"
+  | "models_out_of_rotation"
   | "project_not_ready"
   | "cap_reached"
   | "scan_active"
@@ -109,18 +188,55 @@ export type ScanUnavailableReason =
 export const SCAN_UNAVAILABLE_REASON_VALUES: readonly ScanUnavailableReason[] = [
   "no_connector",
   "no_usable_models",
+  "models_out_of_rotation",
   "project_not_ready",
   "cap_reached",
   "scan_active",
   "not_allowed",
 ] as const;
-/** What started a scan. */
-export type ScanTrigger = "manual" | "schedule" | "bench" | "reverify";
+/**
+ * Why a scan cannot be continued now (§ 32.4, ADR 0046), in the server's check order. The
+ * continuation-specific reasons come first; the last five mean what they mean for starting.
+ */
+export type ScanContinueReason =
+  | "not_allowed"
+  | "kind_not_continuable"
+  | "not_unfinished"
+  | "no_usable_work"
+  | "already_continued"
+  | "superseded"
+  | "too_old"
+  | "data_pruned"
+  | "project_not_ready"
+  | "cap_reached"
+  | "no_connector"
+  | "no_usable_models"
+  | "models_out_of_rotation"
+  | "scan_active";
+export const SCAN_CONTINUE_REASON_VALUES: readonly ScanContinueReason[] = [
+  "not_allowed",
+  "kind_not_continuable",
+  "not_unfinished",
+  "no_usable_work",
+  "already_continued",
+  "superseded",
+  "too_old",
+  "data_pruned",
+  "project_not_ready",
+  "cap_reached",
+  "no_connector",
+  "no_usable_models",
+  "models_out_of_rotation",
+  "scan_active",
+] as const;
+/** What started a scan; `auto` = the automatic tools-only scan of a new project (§ 31.10). */
+export type ScanTrigger = "manual" | "schedule" | "bench" | "reverify" | "auto";
 export const SCAN_TRIGGER_VALUES: readonly ScanTrigger[] = [
   "manual",
   "schedule",
   "bench",
   "reverify",
+  "auto",
 ] as const;
 /** Scan status (§ 6.1, § 6.6). */
 export type ScanStatus = "queued" | "running" | "completed" | "partial" | "failed" | "cancelled";
@@ -173,19 +289,21 @@ export const PHASE_STATUS_VALUES: readonly PhaseStatus[] = [
   "failed",
   "skipped",
 ] as const;
-/** Why a scan ended `partial` (D1). */
+/** Why a scan ended `partial` (D1); `llm_refused`: hard provider refusals (§ 33.6). */
 export type PartialReason =
   | "budget_exhausted"
   | "token_limit"
   | "time_limit"
   | "tasks_failed"
-  | "llm_unreachable";
+  | "llm_unreachable"
+  | "llm_refused";
 export const PARTIAL_REASON_VALUES: readonly PartialReason[] = [
   "budget_exhausted",
   "token_limit",
   "time_limit",
   "tasks_failed",
   "llm_unreachable",
+  "llm_refused",
 ] as const;
 /** Kind of a scan task (§ 6, § 9.3). */
 export type TaskKind =
@@ -650,9 +768,78 @@ export interface LlmConnector {
   last_tested_at: Timestamp | null;
   enabled: boolean;
   model_count: number;
+  /** The most recent classified failed call (§ 33.8); a later success does not clear it. */
+  last_failure: LlmCallFailure | null;
+  /** Instance-wide health (§ 34.3); `reason_message` is provider text for admins. */
+  health: ConnectorHealth;
   created_by: UserRef | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+/** Health of a connector (§ 34.3). */
+export interface ConnectorHealth {
+  state: HealthState;
+  out_count: number;
+  reason_class: LlmErrorClass | null;
+  reason_http_status: number | null;
+  /** Sanitised provider message (admin-only data). Plain text. */
+  reason_message: string | null;
+  out_since: Timestamp | null;
+  out_until: Timestamp | null;
+  back_via: HealthBackVia | null;
+  back_at: Timestamp | null;
+  back_by: UserRef | null;
+}
+
+/** Health of a model (§ 34.3); `cause = connector` while its connector is out. */
+export interface ModelHealth {
+  state: HealthState;
+  cause: HealthCause | null;
+  soft_failures: number;
+  out_count: number;
+  reason_class: LlmErrorClass | null;
+  reason_http_status: number | null;
+  /** Sanitised provider message (admin-only data). Plain text. */
+  reason_message: string | null;
+  out_since: Timestamp | null;
+  out_until: Timestamp | null;
+  back_via: HealthBackVia | null;
+  back_at: Timestamp | null;
+  back_by: UserRef | null;
+}
+
+/** The score of a model for one group. */
+export interface GroupEvaluation {
+  agent_group: AgentGroup;
+  aptitude: number;
+  median_latency_ms: number | null;
+}
+
+/** Evaluation of a model (§ 34.12). */
+export interface ModelEvaluation {
+  status: EvaluationStatus;
+  reason: EvaluationReason | null;
+  error_class: LlmErrorClass | null;
+  /** Queued behind a connector that is out of rotation. */
+  waiting_for_provider: boolean;
+  score: number | null;
+  groups: GroupEvaluation[];
+  run_id: Uuid | null;
+  version: number | null;
+  decision_version: number | null;
+  evaluated_at: Timestamp | null;
+  requested_at: Timestamp | null;
+  ceiling_micros: number | null;
+}
+
+/** The last classified failed call of a connector (admin only; `message` is sanitised plain text). */
+export interface LlmCallFailure {
+  error_class: LlmErrorClass;
+  http_status: number | null;
+  model_name: string;
+  message: string | null;
+  at: Timestamp;
 }
 
 /** `llm_connectors.create` (admin + re-auth). */
@@ -716,9 +903,24 @@ export interface LlmModel {
   price_cache_write: number | null;
   price_source: PriceSource;
   price_updated_at: Timestamp | null;
+  /** `YYYY-MM-DD` of catalogue prices (only with `price_source = catalogue`). */
+  price_as_of: string | null;
+  /** Where each parameter came from (§ 30.4). */
+  param_sources: ParamSources;
+  catalogue_entry: string | null;
+  catalogue_version: string | null;
+  family: string | null;
+  tier: ModelTier | null;
+  tier_source: TierSource | null;
   enabled: boolean;
   /** Recorded for decision models (licence drift, § 18). */
   weights_digest: string | null;
+  /** The admin marked this model as a decision model (§ 34.14). */
+  marked_decision: boolean;
+  /** Why it counts as a decision model; `null` when it does not. */
+  decision_source: DecisionSource | null;
+  health: ModelHealth;
+  evaluation: ModelEvaluation;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -767,6 +969,7 @@ export interface UpdateLlmModelRequest {
   price_cache_write?: number | null;
   enabled?: boolean;
   weights_digest?: string | null;
+  marked_decision?: boolean;
 }
 
 /** `llm_models.update` params. */
@@ -791,8 +994,10 @@ export interface AgentGroupConfig {
   id: Uuid;
   project_id: Uuid | null;
   agent_group: AgentGroup;
-  /** Ordered: the first usable model runs, the rest are fallbacks. */
-  fallback_models: ModelRef[];
+  /** Runs first; a backup takes over only while it is out of rotation (§ 34.4). */
+  primary: ModelRef;
+  /** At most two, in order; always empty for `decision`. */
+  backups: ModelRef[];
   /** Only `hunters` and `critic`. */
   ensemble_models: ModelRef[];
   max_iterations: number;
@@ -828,7 +1033,9 @@ export interface AgentConfigsResponse {
 export interface PutAgentConfigParams {
   project_id?: Uuid | null;
   agent_group: AgentGroup;
-  fallback_models: Uuid[];
+  primary_model_id: Uuid;
+  /** At most two, distinct from the primary; none for `decision`. */
+  backup_model_ids?: Uuid[];
   ensemble_models?: Uuid[];
   max_iterations?: number | null;
   max_output_tokens?: number | null;
@@ -856,6 +1063,10 @@ export interface ScanSettings {
   manual_scans_per_day: number;
   reverify_per_day: number;
   tools_only_scans_per_day: number;
+  /** § 31.8: ceiling of one profile model-layer run, micro-USD (0 = off). */
+  profile_ceiling_micros: number;
+  /** § 31.10: start a tools-only scan when a project becomes ready. */
+  auto_first_scan: boolean;
   updated_by: UserRef | null;
   updated_at: Timestamp;
 }
@@ -875,6 +1086,8 @@ export interface UpdateScanSettingsRequest {
   manual_scans_per_day?: number;
   reverify_per_day?: number;
   tools_only_scans_per_day?: number;
+  profile_ceiling_micros?: number;
+  auto_first_scan?: boolean;
 }
 
 /** Admin-only part of a project's scan configuration. */
@@ -895,6 +1108,7 @@ export interface EffectiveScanConfig {
   manual_scans_per_day: number;
   reverify_per_day: number;
   tools_only_scans_per_day: number;
+  profile_ceiling_micros: number;
 }
 
 /** A project's scan configuration. Commands and egress hosts only for admins (`admin`, § 21.1). */
@@ -913,6 +1127,7 @@ export interface ProjectScanConfig {
   manual_scans_per_day: number | null;
   reverify_per_day: number | null;
   tools_only_scans_per_day: number | null;
+  profile_ceiling_micros: number | null;
   submodules: SubmoduleMode;
   admin: ProjectScanConfigAdmin | null;
   effective: EffectiveScanConfig;
@@ -940,6 +1155,7 @@ export interface UpdateProjectScanConfigRequest {
   manual_scans_per_day?: number | null;
   reverify_per_day?: number | null;
   tools_only_scans_per_day?: number | null;
+  profile_ceiling_micros?: number | null;
   submodules?: SubmoduleMode;
 }
 
@@ -1046,6 +1262,12 @@ export interface ScanListItem {
   /** Counts of new/fixed/regressions from the summary. */
   findings_delta: unknown | null;
   threat_model_unapproved: boolean;
+  /** The scan this one continues (§ 32), if it is a continuation. */
+  continues_scan_id: Uuid | null;
+  /** The scan that continues this one, if any. */
+  continued_by_scan_id: Uuid | null;
+  /** Can the caller continue this scan now (§ 32.4)? `null` for kinds never continued. */
+  continuation: ScanContinuation | null;
   created_at: Timestamp;
   started_at: Timestamp | null;
   finished_at: Timestamp | null;
@@ -1088,9 +1310,72 @@ export interface Scan {
   config_snapshot: unknown;
   estimate: unknown | null;
   summary: unknown | null;
+  /** Connectors and models the scan stopped calling after hard refusals (§ 33.6). */
+  llm_refusals: LlmRefusal[];
+  /** Model switches of this scan, oldest first (§ 34.17); provider text never included. */
+  model_switches: ModelSwitch[];
+  /** The scan this one continues (§ 32), if it is a continuation. */
+  continues_scan_id: Uuid | null;
+  /** The scan that continues this one, if any. */
+  continued_by_scan_id: Uuid | null;
+  /** The chain with its totals (§ 32.8); `null` for a scan that neither continues nor was continued. */
+  chain: ScanChain | null;
+  /** Can the caller continue this scan now (§ 32.4)? `null` for kinds never continued. */
+  continuation: ScanContinuation | null;
   created_at: Timestamp;
   started_at: Timestamp | null;
   finished_at: Timestamp | null;
+}
+
+/** Whether one scan can be continued by the caller now (§ 32.4). */
+export interface ScanContinuation {
+  /** The scan that would be continued. */
+  scan_id: Uuid;
+  kind: ScanKind;
+  available: boolean;
+  reason: ScanContinueReason | null;
+  /** With `no_usable_models`: the first group without a usable model. */
+  group: AgentGroup | null;
+  /** With `cap_reached`: seconds until the next UTC midnight. */
+  retry_after_seconds: number | null;
+  /** A continuation counts as one scan of its kind toward this cap. */
+  used_today: number;
+  /** Absent for administrators (never capped). */
+  daily_cap: number | null;
+  /** `finished_at` + 14 days; `null` while the scan has not ended. */
+  continuable_until: Timestamp | null;
+}
+
+/** `scans.continue` (resolver). */
+export interface ContinueScanParams {
+  scan_id: Uuid;
+}
+
+/** One scan of a chain, oldest first. */
+export interface ScanChainLink {
+  id: Uuid;
+  status: ScanStatus;
+  partial_reasons: PartialReason[];
+  created_at: Timestamp;
+  finished_at: Timestamp | null;
+}
+
+/** Totals over every link of a chain; each finding is counted once. */
+export interface ScanChainTotals {
+  cost_spent_micros: number;
+  cost_incomplete: boolean;
+  tokens_in: number;
+  tokens_out: number;
+  llm_calls: number;
+  duration_seconds: number;
+  findings_new: number;
+}
+
+/** The chain of a scan (§ 32.8). */
+export interface ScanChain {
+  root_scan_id: Uuid;
+  links: ScanChainLink[];
+  totals: ScanChainTotals;
 }
 
 /** `scans.list`: keyset pagination by `created_at`. */
@@ -1138,6 +1423,8 @@ export interface ScanKindAvailability {
 export interface ScanAvailability {
   project_id: Uuid;
   kinds: ScanKindAvailability[];
+  /** The newest scan that could be continued apart from momentary reasons (§ 32.4), if any. */
+  continuable: ScanContinuation | null;
 }
 
 /** `scans.coverage`: aggregated by directory and file, units below a file. */
@@ -1226,10 +1513,31 @@ export interface AnalyserHitInfo {
   disposition: HitDisposition;
 }
 
+/** One model switch of a scan (§ 34.17). */
+export interface ModelSwitch {
+  at: Timestamp;
+  agent_group: AgentGroup;
+  kind: ModelSwitchKind;
+  from_model_id: Uuid | null;
+  from_model_name: string | null;
+  from_role: ModelRole | null;
+  to_model_id: Uuid | null;
+  to_model_name: string | null;
+  to_role: ModelRole | null;
+  error_class: LlmErrorClass | null;
+  http_status: number | null;
+  cause: HealthCause | null;
+  out_until: Timestamp | null;
+}
+
 /** Tokens and cost of one agent group and model. */
 export interface UsageRow {
   agent_group: AgentGroup;
   model_name: string;
+  /** The model's seat in the group (§ 34.18). */
+  role: UsageRole;
+  /** Tasks this model ran. */
+  tasks: number;
   calls: number;
   input_tokens: number;
   output_tokens: number;
@@ -1237,11 +1545,35 @@ export interface UsageRow {
   failed_calls: number;
 }
 
+/** Failed calls of one group and model with one class and status (§ 33.7). */
+export interface CallFailureRow {
+  agent_group: AgentGroup;
+  model_name: string;
+  /** `null` for calls recorded before error classes existed. */
+  error_class: LlmErrorClass | null;
+  http_status: number | null;
+  calls: number;
+  last_at: Timestamp;
+  /** Sanitised provider message: administrators only, `null` for everyone else. Plain text. */
+  message: string | null;
+}
+
+/** A connector (or one model) the scan stopped calling after hard refusals (§ 33.6). */
+export interface LlmRefusal {
+  connector_id: Uuid;
+  /** Set when only this model was closed (`model_not_found`). */
+  model_id: Uuid | null;
+  model_name: string | null;
+  error_class: LlmErrorClass;
+}
+
 /** `scans.usage`. */
 export interface ScanUsage {
   scan_id: Uuid;
   rows: UsageRow[];
   budget: ScanBudget;
+  /** Failed calls by group, model, class and status; most calls first, at most 50 rows. */
+  failures: CallFailureRow[];
 }
 
 /** `scans.llm_calls` (admin): keyset by id. */
@@ -1261,6 +1593,11 @@ export interface LlmCallInfo {
   prompt_version: string;
   attempt: number;
   outcome: LlmCallOutcome;
+  /** Failed calls only (§ 33.2). */
+  error_class: LlmErrorClass | null;
+  http_status: number | null;
+  /** Sanitised provider message (admin-only method). Plain text. */
+  error_message: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
   cost_micros: number;
@@ -1269,6 +1606,10 @@ export interface LlmCallInfo {
   seed_applied: boolean;
   latency_ms: number;
   has_payload: boolean;
+  /** 0 primary, 1 and 2 backups; `null` outside scan and profile calls (§ 34.7). */
+  chain_position: number | null;
+  /** The call tested an out model or connector (§ 34.6). */
+  trial: boolean;
   created_at: Timestamp;
 }
 

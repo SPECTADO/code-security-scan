@@ -108,7 +108,8 @@ pub enum TaskEnd {
     Failed(String),
 }
 
-/// The scan's connectors open in `config_snapshot.llm_unreachable` (ADR 0040).
+/// The connectors recorded in `config_snapshot.llm_unreachable` by scans before § 34 (ADR 0040;
+/// no longer written, § 34.9).
 pub fn unreachable_connectors(config_snapshot: &Value) -> Vec<Uuid> {
     config_snapshot
         .get("llm_unreachable")
@@ -121,26 +122,29 @@ pub fn unreachable_connectors(config_snapshot: &Value) -> Vec<Uuid> {
         .unwrap_or_default()
 }
 
-/// Records the connectors this replica's breaker opened for the scan in its
-/// `config_snapshot.llm_unreachable` (merged in SQL, so concurrent replicas lose nothing).
-pub async fn record_unreachable(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<()> {
-    let rt = env.runtime.get(env, scan.id);
-    let open = rt.breaker.open_connectors();
-    let known = unreachable_connectors(&scan.config_snapshot);
-    let new: Vec<Uuid> = open.into_iter().filter(|c| !known.contains(c)).collect();
-    if new.is_empty() {
-        return Ok(());
-    }
-    tracing::warn!(scan_id = %scan.id, connectors = ?new, "LLM connector unreachable: no longer called in this scan");
-    let mut conn = env.pool.acquire().await?;
-    scans::add_llm_unreachable(&mut conn, scan.id, &new).await?;
-    Ok(())
+/// Whether an agent failed because every model of its group is out of rotation (§ 34.8): no
+/// job retry helps.
+pub fn unreachable(e: &AgentError) -> bool {
+    matches!(e, AgentError::Llm(l) if llm::health::is_out_of_rotation(l))
 }
 
-/// Whether an agent failed because its connectors are unreachable (no retry helps).
-pub fn unreachable(e: &AgentError) -> bool {
-    matches!(e, AgentError::Llm(l) if llm::breaker::is_unreachable(l))
+/// The task note of an agent that failed for [`unreachable`]: `llm refused` when the deciding
+/// model is out for a hard refusal (§ 33.6), else `llm unreachable`.
+pub fn unreachable_note(e: &AgentError) -> &'static str {
+    match e {
+        AgentError::Llm(l)
+            if llm::health::out_of_rotation_class(l).is_some_and(|c| c.is_hard_refusal()) =>
+        {
+            LLM_REFUSED_NOTE
+        }
+        _ => LLM_UNREACHABLE_NOTE,
+    }
 }
+
+/// The note of a task failed because its group's models are out for a hard refusal (§ 33.6).
+pub const LLM_REFUSED_NOTE: &str = "llm refused";
+/// The note of a task failed because its group's models are out for soft failures (§ 34.8).
+pub const LLM_UNREACHABLE_NOTE: &str = "llm unreachable";
 
 /// Everything an agent call needs.
 pub struct AgentCall {
@@ -156,10 +160,6 @@ pub async fn agent_call(
     task_id: Uuid,
 ) -> anyhow::Result<AgentCall> {
     let rt = env.runtime.get(env, scan.id);
-    // Connectors another replica found unreachable stay closed here too.
-    for c in unreachable_connectors(&scan.config_snapshot) {
-        rt.breaker.open(c);
-    }
     let (client, settings) = rt.llm(env, scan).await?;
     let llm = client.for_task(
         task_id,
@@ -267,11 +267,21 @@ pub async fn finish_inline(
     Ok(())
 }
 
-/// A short error text without model output.
+/// A short error text without model output and without provider text: it is stored in
+/// `scan_tasks.error` and in phase details, which project members read, while the provider's
+/// (sanitised) words are for global administrators only (§ 33.7). A provider failure gives its
+/// class and HTTP status.
 pub fn short_agent_error(e: &AgentError) -> String {
     match e {
         AgentError::Llm(LlmError::Exhausted(_)) => "all models failed".into(),
         AgentError::Llm(LlmError::SchemaInvalid(_)) => "output did not match the schema".into(),
+        AgentError::Llm(l) => match llm::classify(l) {
+            Some(f) => match f.http_status {
+                Some(s) => format!("provider call failed: {} (HTTP {s})", f.class),
+                None => format!("provider call failed: {}", f.class),
+            },
+            None => l.to_string().chars().take(200).collect(),
+        },
         AgentError::Tool(_) => "tool error".into(),
         other => other.to_string().chars().take(200).collect(),
     }
@@ -343,7 +353,6 @@ pub async fn run_task(
         }
     }
     drop(conn);
-    record_unreachable(env, &scan).await?;
     Ok(())
 }
 
@@ -373,7 +382,7 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
                 return Ok(end);
             }
             if unreachable(&e) {
-                return Ok(TaskEnd::Failed("llm unreachable".into()));
+                return Ok(TaskEnd::Failed(unreachable_note(&e).into()));
             }
             anyhow::bail!("hunt failed: {}", short_agent_error(&e));
         }
@@ -628,8 +637,8 @@ async fn critic(
         &input.claim.path,
     )
     .await?;
-    let critic_out: Result<CriticOutput, AgentError> = match cached {
-        Some(c) => Ok(c),
+    let (critic_out, cache): (Result<CriticOutput, AgentError>, bool) = match cached {
+        Some(c) => (Ok(c), true),
         None => {
             let call = agent_call(env, scan, task.id).await?;
             let r = call
@@ -653,7 +662,7 @@ async fn critic(
                     anyhow::bail!("critic failed: {}", short_agent_error(e));
                 }
             }
-            r
+            (r, !call.llm.answered_by_backup())
         }
     };
     let rt = env.runtime.get(env, scan.id);
@@ -675,6 +684,7 @@ async fn critic(
             submodule_path: input.submodule_path.clone(),
             dependency: input.dependency.clone(),
             critic: &critic_out,
+            cache,
         },
     )
     .await?;
@@ -787,8 +797,8 @@ async fn reexamine(
     } else {
         None
     };
-    let r = match cached {
-        Some(c) => Ok(c),
+    let (r, cache) = match cached {
+        Some(c) => (Ok(c), true),
         None => {
             let call = agent_call(env, scan, task.id).await?;
             let r = call
@@ -811,7 +821,7 @@ async fn reexamine(
                     anyhow::bail!("re-examination failed: {}", short_agent_error(e));
                 }
             }
-            r
+            (r, !call.llm.answered_by_backup())
         }
     };
     let rt = env.runtime.get(env, scan.id);
@@ -835,8 +845,66 @@ async fn reexamine(
             submodule_path: None,
             dependency,
             critic: &r,
+            cache,
         },
     )
     .await?;
     Ok(TaskEnd::Done(verdicts::applied_json(&applied)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api_types::llm::LlmErrorClass;
+
+    #[test]
+    fn a_task_error_never_carries_provider_text() {
+        let provider_words = "Your input was flagged by moderation: account 4711 at example";
+        for e in [
+            LlmError::Provider {
+                status: 403,
+                class: LlmErrorClass::ContentPolicy,
+                message: provider_words.into(),
+            },
+            LlmError::Rejected {
+                status: 400,
+                message: provider_words.into(),
+            },
+            LlmError::RateLimited {
+                retry_after_ms: None,
+                message: provider_words.into(),
+            },
+            LlmError::Transient(format!("HTTP 503: {provider_words}")),
+            LlmError::Transient(format!("provider error: {provider_words}")),
+        ] {
+            let text = short_agent_error(&AgentError::Llm(e));
+            assert!(!text.contains("flagged"), "{text}");
+            assert!(!text.contains("4711"), "{text}");
+            assert!(text.starts_with("provider call failed: "), "{text}");
+        }
+        assert_eq!(
+            short_agent_error(&AgentError::Llm(LlmError::Provider {
+                status: 403,
+                class: LlmErrorClass::ContentPolicy,
+                message: provider_words.into(),
+            })),
+            "provider call failed: content_policy (HTTP 403)"
+        );
+        assert_eq!(
+            short_agent_error(&AgentError::Llm(LlmError::OutOfRotation {
+                class: LlmErrorClass::InsufficientCredit
+            })),
+            "out of rotation (insufficient_credit)"
+        );
+        let refused = AgentError::Llm(LlmError::OutOfRotation {
+            class: LlmErrorClass::InsufficientCredit,
+        });
+        let soft = AgentError::Llm(LlmError::OutOfRotation {
+            class: LlmErrorClass::Timeout,
+        });
+        assert!(unreachable(&refused) && unreachable(&soft));
+        assert_eq!(unreachable_note(&refused), LLM_REFUSED_NOTE);
+        assert_eq!(unreachable_note(&soft), LLM_UNREACHABLE_NOTE);
+        assert!(!unreachable(&AgentError::Llm(LlmError::Exhausted(vec![]))));
+    }
 }

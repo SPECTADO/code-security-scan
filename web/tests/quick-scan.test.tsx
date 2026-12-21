@@ -16,6 +16,11 @@ import { I18nProvider } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";
 
+// The banner reads the role to offer the settings link to administrators only.
+vi.mock("@/app/session", () => ({
+  useMe: () => ({ user: { role: "admin", id: "u1", username: "x", display_name: "X" } }),
+}));
+
 function Providers({ children, locale = "en" }: { children: ReactNode; locale?: Locale }) {
   return (
     <QueryClientProvider client={new QueryClient()}>

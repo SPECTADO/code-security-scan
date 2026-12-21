@@ -242,7 +242,8 @@ pub async fn insert(conn: &mut PgConnection, new: &NewProject) -> AppResult<Proj
     .map_err(map_project_write_error)
 }
 
-async fn lock_active(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ProjectRow>> {
+/// The active project row, locked `FOR UPDATE` until the caller's transaction ends.
+pub async fn lock_active(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ProjectRow>> {
     Ok(sqlx::query_as::<_, ProjectRow>(
         "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
                 github_credential_id, created_by, archived_at, created_at, updated_at,
@@ -385,4 +386,73 @@ pub async fn record_visibility(
         },
         None => VisibilityRecorded::Stale,
     })
+}
+
+// --- readiness and the automatic first scan (docs/design/stage2.md § 31.10, package B2) -------
+
+/// Called in the transaction that may have made the project ready (`projects.create`,
+/// `projects.update`, the visibility check). When the project was not ready before
+/// (`was_ready = false`) and is ready now, `readiness_seq` is incremented and, unless
+/// `scan_settings.auto_first_scan` is off or the project is a benchmark project, a
+/// `project.auto_scan` job is enqueued for that readiness. Returns the new `readiness_seq` when a
+/// transition happened. Archived projects never transition.
+pub async fn note_readiness(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    was_ready: bool,
+) -> AppResult<Option<i32>> {
+    if was_ready {
+        return Ok(None);
+    }
+    let Some(row) = lock_active(conn, project_id).await? else {
+        return Ok(None);
+    };
+    if !row.scan_ready() {
+        return Ok(None);
+    }
+    let seq: i32 = sqlx::query_scalar(
+        "UPDATE projects SET readiness_seq = readiness_seq + 1 WHERE id = $1 RETURNING readiness_seq",
+    )
+    .bind(project_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT coalesce((SELECT auto_first_scan FROM scan_settings LIMIT 1), true)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if enabled && row.source_kind != "bench_local" {
+        crate::jobs::enqueue(
+            &mut *conn,
+            &crate::domain::jobs::auto_scan_job(project_id, seq),
+        )
+        .await?;
+    }
+    Ok(Some(seq))
+}
+
+/// [`note_readiness`] after a visibility check stored `after` over `before` (the project's row is
+/// locked by [`record_visibility`] in the same transaction).
+pub async fn note_visibility_readiness(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    before: RepoVisibility,
+) -> AppResult<Option<i32>> {
+    let Some(row) = lock_active(conn, project_id).await? else {
+        return Ok(None);
+    };
+    let was_ready = row.source_kind == "bench_local"
+        || row.github_credential_id.is_some()
+        || before == RepoVisibility::Public;
+    note_readiness(conn, project_id, was_ready).await
+}
+
+/// `projects.readiness_seq` (0 when the project never became ready since § 31 existed).
+pub async fn readiness_seq(conn: &mut PgConnection, project_id: Uuid) -> AppResult<Option<i32>> {
+    Ok(sqlx::query_scalar(
+        "SELECT readiness_seq FROM projects WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(project_id)
+    .fetch_optional(conn)
+    .await?)
 }

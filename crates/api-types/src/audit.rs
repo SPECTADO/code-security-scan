@@ -156,6 +156,8 @@ pub mod actions {
     pub const SCAN_CANCEL: &str = "scan.cancel";
     pub const SCAN_FINISH: &str = "scan.finish";
     pub const SCAN_SCHEDULE_SKIPPED: &str = "scan.schedule_skipped";
+    // stage 2: continuing an unfinished scan (user; § 32.10, ADR 0046)
+    pub const SCAN_CONTINUE: &str = "scan.continue";
     // stage 2: findings (system: created, fixed, regression, dismissed)
     pub const FINDING_STATE_CHANGE: &str = "finding.state_change";
     pub const FINDING_ASSIGN: &str = "finding.assign";
@@ -184,4 +186,32 @@ pub mod actions {
     pub const SANDBOX_CREATE: &str = "sandbox.create";
     pub const SANDBOX_DESTROY: &str = "sandbox.destroy";
     pub const BENCH_RUN: &str = "bench.run";
+    // LLM settings (docs/design/stage2.md § 30.13, § 34.18; system: llm_probe.finish)
+    pub const LLM_CONNECTOR_LIST_MODELS: &str = "llm_connector.list_models";
+    pub const LLM_MODEL_IMPORT: &str = "llm_model.import";
+    pub const LLM_PROBE_FINISH: &str = "llm_probe.finish";
+    // model failover and LLM settings (§ 34.18). System: llm_model.out, llm_connector.out
+    // ({model_id | connector_id, state, class, http_status, out_until, out_count}),
+    // llm_model.back, llm_connector.back ({via: trial}), llm_assignment.auto_propose
+    // ({proposal_id, better_groups}). Admin: the rest. Never keys, provider messages or output.
+    pub const LLM_MODEL_OUT: &str = "llm_model.out";
+    pub const LLM_CONNECTOR_OUT: &str = "llm_connector.out";
+    pub const LLM_MODEL_BACK: &str = "llm_model.back";
+    pub const LLM_CONNECTOR_BACK: &str = "llm_connector.back";
+    pub const LLM_MODEL_PUT_BACK: &str = "llm_model.put_back";
+    pub const LLM_CONNECTOR_PUT_BACK: &str = "llm_connector.put_back";
+    pub const LLM_SETTINGS_UPDATE: &str = "llm_settings.update";
+    pub const LLM_MODEL_EVALUATE: &str = "llm_model.evaluate";
+    pub const LLM_MODEL_EVALUATE_MISSING: &str = "llm_model.evaluate_missing";
+    pub const LLM_MODEL_EVALUATION_CANCEL: &str = "llm_model.evaluation_cancel";
+    pub const LLM_ASSIGNMENT_PROPOSE: &str = "llm_assignment.propose";
+    pub const LLM_ASSIGNMENT_APPLY: &str = "llm_assignment.apply";
+    pub const LLM_ASSIGNMENT_AUTO_PROPOSE: &str = "llm_assignment.auto_propose";
+    pub const LLM_DECISION_MODEL_SET: &str = "llm_decision_model.set";
+    // project profile and automatic first scan (§ 31.11; system: profile_model_run, scan.auto_*)
+    pub const PROJECT_PROFILE_REFRESH: &str = "project.profile_refresh";
+    pub const PROJECT_PROFILE_CANCEL: &str = "project.profile_cancel";
+    pub const PROJECT_PROFILE_MODEL_RUN: &str = "project.profile_model_run";
+    pub const SCAN_AUTO_START: &str = "scan.auto_start";
+    pub const SCAN_AUTO_SKIPPED: &str = "scan.auto_skipped";
 }

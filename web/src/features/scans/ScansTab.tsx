@@ -2,7 +2,7 @@
 // against the ceiling and findings delta; "Start scan" for resolvers and admins.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { PlayIcon, ScanSearchIcon, SearchXIcon } from "lucide-react";
+import { BotIcon, PlayIcon, ScanSearchIcon, SearchXIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { getWsClient } from "@/api/connection";
@@ -14,6 +14,7 @@ import { ErrorState } from "@/components/feedback/ErrorState";
 import { Spinner } from "@/components/feedback/Spinner";
 import { useToast } from "@/components/feedback/Toaster";
 import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -29,6 +30,8 @@ import { NativeSelect } from "@/components/ui/input";
 import { RowsSkeleton } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
 import { useScanAvailability } from "./availability";
+import { ChainMarkers, ContinueAction, ContinueScanDialog } from "./Continue";
+import { continueAction } from "./continuation";
 import { startErrorText } from "./errors";
 import {
   availabilityOf,
@@ -41,6 +44,7 @@ import {
   readDelta,
   readEstimate,
   shortSha,
+  startedBySystem,
 } from "./logic";
 import {
   BudgetBar,
@@ -82,6 +86,7 @@ export function StartScanDialog({
   const config = useRpc("projects.scan_config.get", { project_id: project.id }, { enabled: open });
   const recent = useRpc("scans.list", { project_id: project.id, limit: 50 }, { enabled: open });
   const availability = useScanAvailability(project.id, open);
+  const continuable = availability.data?.continuable ?? null;
   const [picked, setPicked] = useState<ChoosableKind | null>(null);
   // Until the person chooses, the first type that can be started is selected.
   const kind = picked ?? firstAvailable(availability.data?.kinds, "full");
@@ -119,6 +124,20 @@ export function StartScanDialog({
             <DialogDescription>{t("scans.start_text")}</DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-4">
+            {continuable?.available ? (
+              <Alert tone="info">
+                <p>
+                  {t("scans.continue.start_hint")}{" "}
+                  <Link
+                    to={`/projects/${project.id}/scans/${continuable.scan_id}`}
+                    onClick={() => close(false)}
+                    className="font-medium whitespace-nowrap text-link underline-offset-2 hover:underline"
+                  >
+                    {t("scans.continue.start_hint_link")}
+                  </Link>
+                </p>
+              </Alert>
+            ) : null}
             <ScanKindChoice
               name="scan-kind"
               value={kind}
@@ -196,6 +215,9 @@ export function StartScanDialog({
 
 function ScanRow({ project, scan }: { project: Project; scan: ScanListItem }) {
   const { t, formatRelative, formatDateTime } = useI18n();
+  const me = useMe();
+  const [continuing, setContinuing] = useState(false);
+  const offered = continueAction(scan, project, me.user.role === "admin", t).mode !== "none";
   const dur = durationMs(scan.started_at, scan.finished_at);
   const delta = readDelta(scan.findings_delta);
   return (
@@ -207,18 +229,26 @@ function ScanRow({ project, scan }: { project: Project; scan: ScanListItem }) {
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <ScanStatusBadge status={scan.status} />
           {hasKindBadge(scan.kind) ? <ScanKindBadge kind={scan.kind} /> : null}
+          {startedBySystem(scan) ? (
+            <Badge tone="neutral" title={t("profile.system_hint")} data-testid="system-marker">
+              <BotIcon /> {t("profile.system_badge")}
+            </Badge>
+          ) : null}
           {scan.status === "running" ? (
             <span className="text-xs text-muted-foreground">
               {t(`scans.phase.${scan.phase}` as MessageKey)}
             </span>
           ) : null}
+          <ChainMarkers scan={scan} />
         </div>
         <div className="min-w-0 justify-self-end text-right text-[0.8125rem] text-muted-foreground md:justify-self-start md:text-left">
           <time dateTime={scan.created_at} title={formatDateTime(scan.created_at)}>
             {formatRelative(scan.created_at)}
           </time>
           <p className="truncate text-xs text-subtle-foreground">
-            {scan.kind === "reverify" ? `${t("scans.kind.reverify")} · ` : ""}
+            {scan.kind === "reverify" && scan.trigger !== "reverify"
+              ? `${t("scans.kind.reverify")} · `
+              : ""}
             {t(`scans.trigger.${scan.trigger}`)}
             {scan.requested_by ? ` · ${scan.requested_by.display_name}` : ""}
           </p>
@@ -232,16 +262,47 @@ function ScanRow({ project, scan }: { project: Project; scan: ScanListItem }) {
           {dur === null ? t("common.none") : formatDuration(dur)}
         </p>
         <div className="col-span-2 flex flex-col gap-1 md:col-span-1">
-          <BudgetBar budget={scan.budget} />
-          <p className="text-xs text-muted-foreground tabular-nums">
-            <CostText scan={scan} />
-          </p>
+          {/* A scan without a model budget (tools-only) has no cost to compare. */}
+          {scan.budget.cost_ceiling_micros > 0 ? (
+            <>
+              <BudgetBar budget={scan.budget} />
+              <p className="text-xs text-muted-foreground tabular-nums">
+                <CostText scan={scan} />
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t("scans.kind.no_model_needed")}</p>
+          )}
         </div>
         <div className="col-span-2 flex flex-wrap items-center gap-2 md:col-span-1 md:justify-end">
           <DeltaChips delta={delta} />
           {scan.threat_model_unapproved ? <DraftBadge /> : null}
         </div>
       </Link>
+      {scan.status === "partial" && scan.partial_reasons.includes("llm_refused") ? (
+        <p
+          className="px-4 pb-2.5 text-[0.8125rem] text-state-warn md:px-5"
+          data-testid="row-refused"
+        >
+          {t("scans.list.refused")}
+        </p>
+      ) : null}
+      {offered ? (
+        <div className="px-4 pb-3.5 md:px-5" data-testid="row-continue">
+          <ContinueAction
+            project={project}
+            scan={scan}
+            compact
+            onOpen={() => setContinuing(true)}
+          />
+          <ContinueScanDialog
+            project={project}
+            scan={scan}
+            open={continuing}
+            onOpenChange={setContinuing}
+          />
+        </div>
+      ) : null}
     </li>
   );
 }

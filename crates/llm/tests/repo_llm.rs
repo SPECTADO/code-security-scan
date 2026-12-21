@@ -131,7 +131,8 @@ fn input(
     AgentGroupConfigInput {
         project_id: project,
         agent_group: group,
-        fallback_models: models,
+        primary_model_id: models[0],
+        backup_model_ids: models[1..].to_vec(),
         ensemble_models: vec![],
         max_iterations: 20,
         max_output_tokens: None,
@@ -356,7 +357,7 @@ async fn group_configs_resolve_and_protect_their_models() {
     hunters.ensemble_models = vec![m2.id];
     let (before, stored) = agent_configs::upsert(&mut conn, &hunters).await.unwrap();
     assert!(before.is_none());
-    assert_eq!(stored.fallback_models, vec![m1.id, m2.id], "order kept");
+    assert_eq!(stored.chain(), vec![m1.id, m2.id], "order kept");
     let mut decision = input(Some(p), AgentGroup::Decision, vec![m1.id], by);
     decision.decision_engine = Some(DecisionEngine::StructuredLlm);
     agent_configs::upsert(&mut conn, &decision).await.unwrap();
@@ -368,9 +369,9 @@ async fn group_configs_resolve_and_protect_their_models() {
     )
     .await
     .unwrap();
-    assert_eq!(before.unwrap().fallback_models, vec![m1.id, m2.id]);
+    assert_eq!(before.unwrap().chain(), vec![m1.id, m2.id]);
     assert_eq!(again.id, stored.id);
-    assert_eq!(again.fallback_models, vec![m2.id]);
+    assert_eq!(again.chain(), vec![m2.id]);
 
     let list = agent_configs::list_for_project(&pool, p).await.unwrap();
     assert_eq!(
@@ -392,7 +393,7 @@ async fn group_configs_resolve_and_protect_their_models() {
     .await
     .unwrap_err();
     assert!(
-        matches!(&e, AppError::Client { fields, .. } if fields[0].field == "fallback_models"),
+        matches!(&e, AppError::Client { fields, .. } if fields[0].field == "primary_model_id"),
         "{e:?}"
     );
 
@@ -510,7 +511,7 @@ async fn concurrent_config_and_model_deletion_never_leave_a_dangling_id() {
         let dangling: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM agent_group_configs g
               WHERE g.project_id = $1
-                AND EXISTS (SELECT 1 FROM unnest(g.fallback_models) AS u(model_id)
+                AND EXISTS (SELECT 1 FROM unnest(g.ensemble_models || g.primary_model_id) AS u(model_id)
                              WHERE NOT EXISTS (SELECT 1 FROM llm_models m WHERE m.id = u.model_id))",
         )
         .bind(p)

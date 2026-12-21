@@ -5,6 +5,10 @@
 //! Everything is deterministic except the two tolerant LLM steps (Planner, first pass): when
 //! they fail, nothing is dropped, the plan is only ordered less well. Every unit of the snapshot
 //! is a primary target of at least one task ("nothing permanently excluded", § 6.6).
+//!
+//! A full continuation (§ 32.5.1) takes the earlier link's plan over
+//! ([`super::continuation::plan_full`]); only when the index snapshot changed is the ordinary
+//! plan built here, with the earlier link's done coverage carried over.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -105,11 +109,55 @@ struct Planned {
     input: HuntTaskInput,
 }
 
+/// The profile version a full scan recorded (`config_snapshot.profile_id`, § 31.9).
+fn profile_id_of(scan: &ScanRow) -> Option<uuid::Uuid> {
+    scan.config_snapshot
+        .get("profile_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<uuid::Uuid>().ok())
+}
+
+/// What the hunt hints are chosen from (§ 33.11): the technologies, map node ids and focus
+/// areas of one profile version.
+struct HintSource {
+    profile_id: uuid::Uuid,
+    technologies: Vec<api_types::profile::Technology>,
+    areas: Vec<api_types::profile::FocusArea>,
+    node_ids: BTreeSet<String>,
+}
+
+impl HintSource {
+    /// `None` when the version is gone (pruned, § 33.9) or holds nothing usable.
+    async fn load(env: &Arc<ScanEnv>, profile_id: uuid::Uuid) -> anyhow::Result<Option<Self>> {
+        use api_types::profile::{ArchitectureMap, ProfileModelLayer};
+        let Some(p) = app_core::repo::profiles::by_id(&env.pool, profile_id).await? else {
+            return Ok(None);
+        };
+        let technologies = serde_json::from_value(p.technologies).unwrap_or_default();
+        let map: Option<ArchitectureMap> = serde_json::from_value(p.architecture_map).ok();
+        let layer: Option<ProfileModelLayer> =
+            p.model_layer.and_then(|l| serde_json::from_value(l).ok());
+        Ok(Some(Self {
+            profile_id,
+            technologies,
+            areas: layer.map(|l| l.focus_areas).unwrap_or_default(),
+            node_ids: map
+                .map(|m| m.nodes.into_iter().map(|n| n.id).collect())
+                .unwrap_or_default(),
+        }))
+    }
+}
+
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
     match scan.kind {
         app_core::domain::ScanKind::Quick => return super::quick::plan(env, scan).await,
         app_core::domain::ScanKind::ToolsOnly => return super::tools_only::plan(env, scan).await,
         _ => {}
+    }
+    if scan.continues_scan_id.is_some()
+        && let Some(done) = super::continuation::plan_full(env, scan).await?
+    {
+        return Ok(done);
     }
     let cfg = scan.config();
     let snapshot = scan
@@ -345,6 +393,31 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         }
     }
 
+    // --- profile focus areas (§ 31.9): one tier up for their classes, never down ---
+    let focus = match profile_id_of(scan) {
+        Some(id) => crate::profile::FocusIndex::load(&env.pool, id)
+            .await
+            .unwrap_or_default(),
+        None => crate::profile::FocusIndex::default(),
+    };
+    // § 33.11: the hints of the same profile version, stored in each hunt's task input.
+    let hint_source = match profile_id_of(scan) {
+        Some(id) => HintSource::load(env, id).await.unwrap_or(None),
+        None => None,
+    };
+    let needs_dirs = !focus.is_empty() || hint_source.as_ref().is_some_and(|h| !h.areas.is_empty());
+    let unit_dir: HashMap<i64, String> = if !needs_dirs {
+        HashMap::new()
+    } else {
+        g.units
+            .iter()
+            .filter_map(|u| {
+                let f = files.get(&u.file_id)?;
+                app_core::profile::map::module_of(f.tier, &f.flags, &f.path).map(|d| (u.id, d))
+            })
+            .collect()
+    };
+
     // --- tasks ---
     let mut planned: Vec<Planned> = Vec::new();
     for (key, targets, ctx, ep) in &clusters {
@@ -368,7 +441,14 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             } else {
                 relevant.contains(&class)
             };
-            let t = if is_relevant { tier } else { 5 };
+            let mut t = if is_relevant { tier } else { 5 };
+            if t > 1
+                && targets
+                    .iter()
+                    .any(|u| unit_dir.get(u).is_some_and(|d| focus.raises(class, d)))
+            {
+                t -= 1;
+            }
             planned.push(Planned {
                 class,
                 key: format!("hunt:{}:{key}", class.as_str()),
@@ -382,6 +462,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                         target_units: targets.iter().map(|u| refs[u].clone()).collect(),
                         context_units: ctx.iter().map(|u| refs[u].clone()).collect(),
                         analyser_hit_ids: hit_list.clone(),
+                        profile_hints: None,
                     },
                     entry_points: ep.iter().cloned().collect(),
                 },
@@ -415,6 +496,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     target_units: Vec::new(),
                     context_units: Vec::new(),
                     analyser_hit_ids: ids.into_iter().take(50).collect(),
+                    profile_hints: None,
                 },
                 entry_points: Vec::new(),
             },
@@ -456,6 +538,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                         target_units: chunk.to_vec(),
                         context_units: Vec::new(),
                         analyser_hit_ids: Vec::new(),
+                        profile_hints: None,
                     },
                     entry_points: Vec::new(),
                 },
@@ -492,6 +575,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     target_units: targets,
                     context_units: Vec::new(),
                     analyser_hit_ids: ids.into_iter().take(50).collect(),
+                    profile_hints: None,
                 },
                 entry_points: Vec::new(),
             },
@@ -522,10 +606,37 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     target_units: targets,
                     context_units: Vec::new(),
                     analyser_hit_ids: Vec::new(),
+                    profile_hints: None,
                 },
                 entry_points: Vec::new(),
             },
         });
+    }
+
+    // --- profile hints (§ 33.11): chosen once here, so retries and replicas see the same ---
+    if let Some(src) = &hint_source {
+        let ids: BTreeSet<&str> = src.node_ids.iter().map(String::as_str).collect();
+        let node_of: HashMap<i64, String> = unit_dir
+            .iter()
+            .filter_map(|(u, d)| Some((*u, app_core::profile::map::node_for_dir(&ids, d)?)))
+            .collect();
+        for p in planned.iter_mut() {
+            let target_nodes: BTreeSet<String> = p
+                .input
+                .hunt
+                .target_units
+                .iter()
+                .filter_map(|r| by_ref.get(r.as_str()))
+                .filter_map(|u| node_of.get(u).cloned())
+                .collect();
+            p.input.hunt.profile_hints = agents::hints::select(
+                src.profile_id,
+                p.class,
+                &src.technologies,
+                &src.areas,
+                &target_nodes,
+            );
+        }
     }
 
     // --- coverage ---
@@ -535,7 +646,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             *planned_bits.entry(r.as_str()).or_default() |= class_bit(p.class);
         }
     }
-    let cov: Vec<CoverageRow> = g
+    let mut cov: Vec<CoverageRow> = g
         .units
         .iter()
         .map(|u| {
@@ -559,7 +670,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     // --- existing findings (tier 0, § 14.4) ---
     let rescans = rescan_existing(env, scan, snapshot, None).await?;
 
-    let new_tasks: Vec<NewTask> = planned
+    let mut new_tasks: Vec<NewTask> = planned
         .iter()
         .map(|p| {
             Ok(NewTask {
@@ -573,15 +684,35 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         })
         .chain(rescans.tasks.into_iter().map(Ok))
         .collect::<anyhow::Result<_>>()?;
-    let estimate = estimate(env, scan, &new_tasks, cov.len()).await?;
-    super::task::record_unreachable(env, scan).await?;
+    // A continuation whose snapshot changed (§ 32.5.1): what the earlier link did stays done.
+    let mut continuation = if scan.continues_scan_id.is_some() {
+        Some(super::continuation::adjust_fresh_plan(env, scan, &mut cov, &mut new_tasks).await?)
+    } else {
+        None
+    };
+    let units_open = cov
+        .iter()
+        .filter(|r| r.classes_done != r.classes_planned)
+        .count();
+    let estimate = estimate(env, scan, &new_tasks, Some(units_open)).await?;
     let mut conn = env.pool.acquire().await?;
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     coverage::insert_plan(&mut tx, scan.id, &cov).await?;
     tasks::insert_many(&mut tx, scan.id, &new_tasks).await?;
     scans::set_estimate(&mut tx, scan.id, &estimate).await?;
     tx.commit().await?;
-    Ok(Outcome::done(json!({
+    drop(conn);
+    if let (Some(c), Some(earlier)) = (
+        continuation.as_mut(),
+        super::continuation::earlier(env, scan).await?,
+    ) {
+        let mut remap = super::continuation::HitRemap::load(env, earlier.id, scan.id).await?;
+        c["candidates_carried"] =
+            json!(super::continuation::carry_candidates(env, scan, &earlier, &mut remap).await?);
+        c["hit_ids_remapped"] = json!(remap.remapped);
+        c["hit_ids_dropped"] = json!(remap.dropped);
+    }
+    let mut detail = json!({
         "units": g.units.len(),
         "tasks": new_tasks.len(),
         "flows": flows.len(),
@@ -589,7 +720,11 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         "library_mode": library_mode,
         "reused_verdicts": rescans.reused,
         "changed_since_decision": rescans.marked,
-    })))
+    });
+    if let Some(c) = continuation {
+        detail["continuation"] = c;
+    }
+    Ok(Outcome::done(detail))
 }
 
 async fn planner(
@@ -807,7 +942,8 @@ pub(super) async fn estimate(
     env: &ScanEnv,
     scan: &ScanRow,
     new_tasks: &[NewTask],
-    units: usize,
+    // Units the plan covers; `None` when the scan plans no units (quick scan): written as null.
+    units: Option<usize>,
 ) -> anyhow::Result<Value> {
     let ceiling = scan.cost_ceiling_micros.max(1);
     let mean: Option<i64> = sqlx::query_scalar(

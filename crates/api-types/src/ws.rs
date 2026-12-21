@@ -157,7 +157,8 @@ pub struct UnsubscribeParams {
 /// payload fields are checked against a closed schema by `app_core::events` (the worker publishes
 /// through `pg_notify`, the API validates every payload and derives the audience from the name).
 pub mod stage2_events {
-    /// `{project_id, scan_id}`.
+    /// `{project_id, scan_id, continues_scan_id?}`; `continues_scan_id` names the earlier scan
+    /// when the new scan is a continuation (§ 32.10).
     pub const SCAN_CREATED: &str = "scan.created";
     /// `{project_id, scan_id, status, phase}`.
     pub const SCAN_UPDATED: &str = "scan.updated";
@@ -200,6 +201,21 @@ pub mod stage2_events {
     pub const AGENT_CONFIG_UPDATED: &str = "agent_config.updated";
     /// `{}` (admins).
     pub const SCAN_SETTINGS_UPDATED: &str = "scan_settings.updated";
+    /// `{connector_id}` (admins): `llm.list_models` stored a new provider model list (§ 30.3).
+    pub const LLM_CONNECTOR_MODELS_LISTED: &str = "llm_connector.models_listed";
+    /// `{run_id}` (admins): a probe run changed status or recorded results (§ 30.7).
+    pub const LLM_PROBE_UPDATED: &str = "llm_probe.updated";
+    /// `{proposal_id?}` (admins): a proposal changed status or was applied (§ 34.13; renamed
+    /// from `llm_setup.updated`).
+    pub const LLM_ASSIGNMENT_UPDATED: &str = "llm_assignment.updated";
+    /// `{connector_id, model_id?}` (admins): a health transition or a put back of a model
+    /// (`model_id` set) or of a connector (§ 34.18).
+    pub const LLM_HEALTH_CHANGED: &str = "llm_health.changed";
+    /// `{}` (admins): the LLM settings or the decision model changed (§ 34.18).
+    pub const LLM_SETTINGS_UPDATED: &str = "llm_settings.updated";
+    /// `{project_id, profile_id}`: a profile version was created or its model layer changed
+    /// (§ 31.11).
+    pub const PROJECT_PROFILE_UPDATED: &str = "project.profile.updated";
 
     /// Every stage-2 event name.
     pub const ALL: &[&str] = &[
@@ -224,6 +240,12 @@ pub mod stage2_events {
         LLM_MODEL_UPDATED,
         AGENT_CONFIG_UPDATED,
         SCAN_SETTINGS_UPDATED,
+        LLM_CONNECTOR_MODELS_LISTED,
+        LLM_PROBE_UPDATED,
+        LLM_ASSIGNMENT_UPDATED,
+        LLM_HEALTH_CHANGED,
+        LLM_SETTINGS_UPDATED,
+        PROJECT_PROFILE_UPDATED,
     ];
 }
 

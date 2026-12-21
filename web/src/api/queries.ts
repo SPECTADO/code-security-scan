@@ -63,10 +63,13 @@ function invalidateMethods(qc: QueryClient, methods: readonly MethodName[]): voi
 
 /**
  * Stage-2 events (docs/design/stage2.md § 21.2): the method results each one can change. Coarse on
- * purpose (every params of the method); WP9/WP10 may narrow them to the event's ids.
+ * purpose (every params of the method); WP9/WP10 may narrow them to the event's ids. Whatever
+ * changes `scans.availability` also changes the `continuation` of `scans.get` / `scans.list`
+ * items (§ 32.4), so those are refetched too.
  */
 export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>> = {
-  "scan.created": ["scans.list", "scans.availability"],
+  // § 32: a continuation changes the earlier scan's `continued_by_scan_id` and chain.
+  "scan.created": ["scans.list", "scans.get", "scans.availability"],
   "scan.updated": ["scans.list", "scans.get", "scans.availability"],
   "scan.progress": ["scans.list", "scans.get", "scans.usage"],
   "scan.finished": [
@@ -102,22 +105,65 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
     "projects.scan_config.get",
     "projects.registries.list",
     "scans.availability",
+    "scans.list",
+    "scans.get",
   ],
   // ADR 0039: the worker's anonymous check changed `repo_visibility` / `scan_ready`.
-  "project.repo_visibility.updated": ["projects.list", "projects.get", "scans.availability"],
+  "project.repo_visibility.updated": [
+    "projects.list",
+    "projects.get",
+    "scans.availability",
+    "scans.list",
+    "scans.get",
+  ],
   "project.schedule.updated": ["projects.schedules.list"],
-  "llm_connector.created": ["llm_connectors.list", "scans.availability"],
-  "llm_connector.updated": ["llm_connectors.list", "llm_connectors.get", "scans.availability"],
+  "llm_connector.created": ["llm_connectors.list", "scans.availability", "scans.list", "scans.get"],
+  "llm_connector.updated": [
+    "llm_connectors.list",
+    "llm_connectors.get",
+    "scans.availability",
+    "scans.list",
+    "scans.get",
+  ],
   "llm_connector.deleted": [
     "llm_connectors.list",
     "llm_connectors.get",
     "llm_models.list",
     "scans.availability",
+    "scans.list",
+    "scans.get",
   ],
   "llm_connector.tested": ["llm_connectors.list", "llm_connectors.get"],
-  "llm_model.updated": ["llm_models.list", "agent_configs.get", "scans.availability"],
-  "agent_config.updated": ["agent_configs.get", "scans.availability"],
-  "scan_settings.updated": ["scan_settings.get", "scans.availability"],
+  "llm_model.updated": [
+    "llm_models.list",
+    "agent_configs.get",
+    "scans.availability",
+    "scans.list",
+    "scans.get",
+    "llm_connectors.provider_models",
+  ],
+  "agent_config.updated": ["agent_configs.get", "scans.availability", "scans.list", "scans.get"],
+  "scan_settings.updated": ["scan_settings.get", "scans.availability", "scans.list", "scans.get"],
+  // LLM settings (§ 30.13, § 34.16) and project profile (§ 31.11)
+  "llm_connector.models_listed": [
+    "llm_connectors.provider_models",
+    "llm_connectors.list",
+    "llm_settings.get",
+  ],
+  "llm_probe.updated": ["llm_probe.get", "llm_models.list", "llm_settings.get"],
+  "llm_assignment.updated": ["llm_assignment.get", "llm_settings.get", "agent_configs.get"],
+  "llm_health.changed": [
+    "llm_connectors.list",
+    "llm_connectors.get",
+    "llm_models.list",
+    "llm_settings.get",
+    "agent_configs.get",
+    "scans.availability",
+    "scans.list",
+    "scans.get",
+  ],
+  "llm_settings.updated": ["llm_settings.get", "llm_models.list"],
+  "project.profile.updated": ["projects.profile.get", "projects.profile.versions"],
 };
 
 /** Events are invalidation hints (ws-protocol.md § 7): refetch through authorised methods. */

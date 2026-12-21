@@ -72,7 +72,7 @@ export const common = {
   "nav.users": "Users",
   "nav.github_credentials": "GitHub credentials",
   "nav.audit_log": "Audit log",
-  "nav.llm": "LLM connectors",
+  "nav.llm": "LLM settings",
   "nav.scan_settings": "Scan settings",
   "nav.account": "Account",
   "nav.collapse": "Collapse sidebar",

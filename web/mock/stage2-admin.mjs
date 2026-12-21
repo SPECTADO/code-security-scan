@@ -69,6 +69,17 @@ export function createStage2AdminMock(ctx) {
   };
   const GATE_PASSED = false;
   let seeded = false;
+  // Hooks of mock/llm-settings.mjs: health, evaluation and decision marks live there (§ 34).
+  const ext = {
+    model: () => ({}),
+    connector: () => ({}),
+    onModelAdded: () => {},
+    onModelUpdated: () => {},
+    onModelDeleted: () => {},
+    /** `{ hasConnector, missing, outOfRotation }` additions for `scans.availability`. */
+    outOfRotation: () => null,
+    afterSeed: () => {},
+  };
 
   function mkModel(connector, name, display, extra = {}) {
     const m = {
@@ -220,7 +231,46 @@ export function createStage2AdminMock(ctx) {
       created_at: ago(6),
       updated_at: ago(6),
     };
-    connectors.push(or, ol);
+    // Two connectors whose provider refuses every call (§ 33): the credit ran out, and a key was
+    // revoked. The probe and the scans of the mock read this from `refusalOf` (onboarding mock).
+    const spare = {
+      ...or,
+      id: randomUUID(),
+      name: "openrouter-spare",
+      key_secret: "sk-or-v1-0000000000000000spar",
+      last_test_status: "ok",
+      last_tested_at: ago(0.3),
+      created_at: ago(8),
+      updated_at: ago(1),
+      last_failure: {
+        error_class: "insufficient_credit",
+        http_status: 402,
+        model_name: "openai/gpt-5",
+        message:
+          "Insufficient credits. This account never purchased credits. Make sure your key is on the correct account or org, and if so, purchase more at https://openrouter.ai/settings/credits",
+        at: ago(0.12),
+      },
+    };
+    const revoked = {
+      ...or,
+      id: randomUUID(),
+      name: "gateway-revoked",
+      kind: "openai_compat",
+      base_url: "https://llm-gateway.acme.example/v1",
+      key_secret: "sk-gw-0000000000000000rev1",
+      last_test_status: "ok",
+      last_tested_at: ago(4),
+      created_at: ago(7),
+      updated_at: ago(4),
+      last_failure: {
+        error_class: "auth",
+        http_status: 401,
+        model_name: "meta-llama/llama-3.3-70b-instruct",
+        message: "Invalid API key: the key was revoked or has expired.",
+        at: ago(1.4),
+      },
+    };
+    connectors.push(or, ol, spare, revoked);
     const sonnet = mkModel(or, "anthropic/claude-sonnet-4", "Claude Sonnet 4", {
       price_source: "openrouter",
     });
@@ -260,6 +310,58 @@ export function createStage2AdminMock(ctx) {
         updated_at: ago(3),
         ...extra,
       });
+    const meta = (m, entry, family, tier) =>
+      Object.assign(m, {
+        catalogue_entry: entry,
+        catalogue_version: "2026-12-20",
+        family,
+        tier,
+        tier_source: "catalogue",
+        param_sources: {
+          ...manualSources,
+          context_tokens: "provider",
+          max_output_tokens: "provider",
+          supports_tools: "provider",
+          supports_json_schema: "provider",
+          prices: "provider",
+        },
+      });
+    meta(sonnet, "claude-sonnet", "claude", "strong");
+    meta(mini, "gpt-5-mini", "gpt", "efficient");
+    meta(flash, "gemini-flash", "gemini", "efficient");
+    meta(qwen, "qwen3", "qwen", "efficient");
+    qwen.price_source = "self_hosted";
+    qwen.param_sources = {
+      ...manualSources,
+      context_tokens: "provider",
+      supports_tools: "provider",
+      prices: "default",
+    };
+    const gpt5 = mkModel(spare, "openai/gpt-5", "GPT-5 (spare account)", {
+      price_input: 1_250_000,
+      price_output: 10_000_000,
+      price_cache_read: 125_000,
+      price_cache_write: null,
+      price_source: "openrouter",
+    });
+    const haiku = mkModel(spare, "anthropic/claude-haiku-4", "Claude Haiku 4 (spare account)", {
+      price_input: 800_000,
+      price_output: 4_000_000,
+      price_cache_read: 80_000,
+      price_cache_write: 1_000_000,
+      price_source: "openrouter",
+    });
+    const llama = mkModel(revoked, "meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B (gateway)", {
+      supports_json_schema: false,
+      price_input: 130_000,
+      price_output: 380_000,
+      price_cache_read: null,
+      price_cache_write: null,
+      price_source: "manual",
+    });
+    meta(gpt5, "gpt-5", "gpt", "frontier");
+    meta(haiku, "claude-haiku", "claude", "efficient");
+    meta(llama, "llama-3.3", "llama", "efficient");
     cfg("mapping", [sonnet.id, mini.id]);
     cfg("planner", [mini.id]);
     cfg("first_pass", [mini.id]);
@@ -412,6 +514,7 @@ export function createStage2AdminMock(ctx) {
         created_at: ago(0.2),
       });
     }
+    ext.afterSeed();
   }
 
   // --- views -----------------------------------------------------------------------------------
@@ -431,11 +534,32 @@ export function createStage2AdminMock(ctx) {
     last_tested_at: c.last_tested_at,
     enabled: c.enabled,
     model_count: models.filter((m) => m.connector_id === c.id).length,
+    last_failure: c.last_failure ?? null,
+    ...ext.connector(c),
     created_by: c.created_by,
     created_at: c.created_at,
     updated_at: c.updated_at,
   });
-  const modelView = (m) => ({ ...m });
+  const manualSources = {
+    context_tokens: "manual",
+    max_output_tokens: "manual",
+    supports_tools: "manual",
+    supports_json_schema: "manual",
+    supports_sampling_params: "manual",
+    supports_seed: "manual",
+    prices: "manual",
+  };
+  const modelView = (m) => ({
+    price_as_of: null,
+    param_sources: manualSources,
+    catalogue_entry: null,
+    catalogue_version: null,
+    family: null,
+    tier: null,
+    tier_source: null,
+    ...m,
+    ...ext.model(m),
+  });
   const modelRef = (id) => {
     const m = models.find((x) => x.id === id);
     const c = m && connectors.find((x) => x.id === m.connector_id);
@@ -453,7 +577,8 @@ export function createStage2AdminMock(ctx) {
     id: g.id,
     project_id: g.project_id,
     agent_group: g.agent_group,
-    fallback_models: g.fallback.map(modelRef).filter(Boolean),
+    primary: modelRef(g.fallback[0]) ?? null,
+    backups: g.fallback.slice(1, 3).map(modelRef).filter(Boolean),
     ensemble_models: g.ensemble.map(modelRef).filter(Boolean),
     max_iterations: g.max_iterations,
     max_output_tokens: g.max_output_tokens,
@@ -801,9 +926,10 @@ export function createStage2AdminMock(ctx) {
       const glob = global.find((g) => g.agent_group === group);
       const cfg = own ?? glob ?? null;
       const problems = [];
-      if (!cfg || cfg.fallback_models.length === 0) {
+      const chain = cfg?.primary ? [cfg.primary, ...cfg.backups] : [];
+      if (chain.length === 0) {
         if (group !== "decision") problems.push("no_usable_model");
-      } else if (!cfg.fallback_models.some((m) => m.usable)) problems.push("no_usable_model");
+      } else if (!chain.some((m) => m.usable)) problems.push("no_usable_model");
       return {
         agent_group: group,
         source: own ? "project" : glob ? "global" : "none",
@@ -821,7 +947,11 @@ export function createStage2AdminMock(ctx) {
     const missing = groups.find((g) =>
       resolved.find((r) => r.agent_group === g)?.problems.includes("no_usable_model"),
     );
-    return { hasConnector, missing: missing ?? null };
+    return {
+      hasConnector,
+      missing: missing ?? null,
+      outOfRotation: missing ? null : ext.outOfRotation(resolved, groups),
+    };
   }
 
   const methods = {
@@ -996,6 +1126,7 @@ export function createStage2AdminMock(ctx) {
         updated_at: now(),
       };
       models.push(m);
+      ext.onModelAdded(m);
       audit(u, "llm_model.create", ["llm_model", m.id], m.model_name);
       publishAdmin("llm_model.updated", { connector_id: c.id });
       publishAdmin("llm_connector.updated", { connector_id: c.id });
@@ -1007,6 +1138,7 @@ export function createStage2AdminMock(ctx) {
       const m = models.find((x) => x.id === p.id);
       if (!m) throw err(404, "not_found");
       const patch = p.patch ?? {};
+      ext.onModelUpdated(m, patch);
       for (const k of [
         "display_name",
         "supports_tools",
@@ -1046,6 +1178,7 @@ export function createStage2AdminMock(ctx) {
       if (groupConfigs.some((g) => g.fallback.includes(m.id) || g.ensemble.includes(m.id)))
         throw err(409, "conflict");
       models.splice(models.indexOf(m), 1);
+      ext.onModelDeleted(m);
       audit(u, "llm_model.delete", ["llm_model", m.id], m.model_name);
       publishAdmin("llm_model.updated", { connector_id: m.connector_id });
       publishAdmin("llm_connector.updated", { connector_id: m.connector_id });
@@ -1087,13 +1220,20 @@ export function createStage2AdminMock(ctx) {
       seed();
       if (!GROUPS.includes(p.agent_group)) throw fieldError("agent_group", "invalid_format");
       if (p.project_id) projectFor(u, p.project_id, "admin");
-      const fallback = Array.isArray(p.fallback_models) ? p.fallback_models : [];
+      if (p.agent_group === "decision") throw fieldError("agent_group", "not_allowed_for_group");
+      const backups = Array.isArray(p.backup_model_ids) ? p.backup_model_ids : [];
+      if (typeof p.primary_model_id !== "string" || p.primary_model_id === "")
+        throw fieldError("primary_model_id", "required");
+      if (backups.length > 2) throw fieldError("backup_model_ids", "too_many");
+      const fallback = [p.primary_model_id, ...backups];
+      if (new Set(fallback).size !== fallback.length)
+        throw fieldError("backup_model_ids", "duplicate_id");
       const ensemble =
         WITH_ENSEMBLE.has(p.agent_group) && Array.isArray(p.ensemble_models)
           ? p.ensemble_models
           : [];
       for (const [field, list] of [
-        ["fallback_models", fallback],
+        ["primary_model_id", fallback],
         ["ensemble_models", ensemble],
       ]) {
         for (const id of list) {
@@ -1103,8 +1243,6 @@ export function createStage2AdminMock(ctx) {
             throw fieldError(field, "needs_tools");
         }
       }
-      if (fallback.length === 0 && p.agent_group !== "decision")
-        throw fieldError("fallback_models", "required");
       const max_iterations = p.max_iterations ?? 20;
       intIn(max_iterations, 1, 60, "max_iterations");
       const pid = p.project_id ?? null;
@@ -1548,5 +1686,23 @@ export function createStage2AdminMock(ctx) {
     },
   };
   Object.defineProperty(methods, "modelState", { value: modelState, enumerable: false });
+  // Shared state for mock/onboarding.mjs (the setup wizard works on the same connectors, models
+  // and group configurations).
+  Object.defineProperty(methods, "internals", {
+    value: {
+      seed,
+      connectors,
+      models,
+      groupConfigs,
+      groupView,
+      mkModel,
+      modelView,
+      modelRef,
+      resolveGroups,
+      ext,
+      GROUPS,
+    },
+    enumerable: false,
+  });
   return methods;
 }

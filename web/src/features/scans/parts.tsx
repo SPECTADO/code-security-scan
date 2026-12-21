@@ -19,10 +19,12 @@ import type {
   ScanKindAvailability,
   ScanStatus,
 } from "@/api/types";
+import { useMe } from "@/app/session";
 import { Spinner } from "@/components/feedback/Spinner";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { type MessageKey, useI18n } from "@/i18n";
+import { errorClassKey } from "@/lib/llmErrors";
 import { cn } from "@/lib/utils";
 import {
   availabilityOf,
@@ -353,68 +355,89 @@ function PhaseIcon({ status }: { status: PhaseStatus }) {
  */
 export function PhaseStepper({ scan }: { scan: Scan }) {
   const { t, formatNumber } = useI18n();
-  const phases = stepperPhases(scan);
+  const all = stepperPhases(scan);
+  // Phases this scan does not run are listed in one line below, not as steps of their own.
+  const phases = all.filter((p) => p.status !== "skipped");
+  const skipped = all.filter((p) => p.status === "skipped");
   return (
-    <ol
-      aria-label={t("scans.stepper")}
-      className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-3 lg:grid-cols-6"
-    >
-      {phases.map((p) => (
-        <li
-          key={p.phase}
-          aria-current={p.status === "running" ? "step" : undefined}
-          className={cn(
-            "flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2",
-            p.status === "running" && "bg-state-info/8",
-          )}
-        >
-          <PhaseIcon status={p.status} />
-          <div className="min-w-0 flex-1">
-            <p
-              className={cn(
-                "break-words text-[0.8125rem] leading-tight font-medium",
-                p.status === "pending" || p.status === "skipped"
-                  ? "text-muted-foreground"
-                  : "text-foreground",
-              )}
-            >
-              {t(`scans.phase.${p.phase}` as MessageKey)}
-            </p>
-            <p className="truncate text-xs text-muted-foreground tabular-nums">
-              {p.progress
-                ? t("scans.progress", {
-                    done: formatNumber(p.progress.done),
-                    total: formatNumber(p.progress.total),
-                  })
-                : t(`scans.phase_status.${p.status}` as MessageKey)}
-            </p>
-            {p.progress ? (
-              <div
-                role="progressbar"
-                aria-label={t(`scans.phase.${p.phase}` as MessageKey)}
-                aria-valuemin={0}
-                aria-valuemax={p.progress.total}
-                aria-valuenow={p.progress.done}
-                className="mt-1 h-1 overflow-hidden rounded-full bg-muted"
+    <div className="flex flex-col gap-3">
+      <ol
+        aria-label={t("scans.stepper")}
+        className="grid grid-cols-1 gap-x-2 gap-y-1 min-[26rem]:grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]"
+      >
+        {phases.map((p) => (
+          <li
+            key={p.phase}
+            aria-current={p.status === "running" ? "step" : undefined}
+            className={cn(
+              "flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-2",
+              p.status === "running" && "bg-state-info/8",
+            )}
+          >
+            <PhaseIcon status={p.status} />
+            <div className="min-w-0 flex-1">
+              <p
+                className={cn(
+                  "truncate text-[0.8125rem] leading-tight font-medium",
+                  p.status === "pending" ? "text-muted-foreground" : "text-foreground",
+                )}
+                title={t(`scans.phase.${p.phase}` as MessageKey)}
               >
+                {t(`scans.phase.${p.phase}` as MessageKey)}
+              </p>
+              <p className="truncate text-xs text-muted-foreground tabular-nums">
+                {p.progress
+                  ? t("scans.progress", {
+                      done: formatNumber(p.progress.done),
+                      total: formatNumber(p.progress.total),
+                    })
+                  : t(`scans.phase_status.${p.status}` as MessageKey)}
+              </p>
+              {p.progress ? (
                 <div
-                  className="h-full rounded-full bg-state-info"
-                  style={{ width: `${(p.progress.done / p.progress.total) * 100}%` }}
-                />
-              </div>
-            ) : null}
-          </div>
-        </li>
-      ))}
-    </ol>
+                  role="progressbar"
+                  aria-label={t(`scans.phase.${p.phase}` as MessageKey)}
+                  aria-valuemin={0}
+                  aria-valuemax={p.progress.total}
+                  aria-valuenow={p.progress.done}
+                  className="mt-1 h-1 overflow-hidden rounded-full bg-muted"
+                >
+                  <div
+                    className="h-full rounded-full bg-state-info"
+                    style={{ width: `${(p.progress.done / p.progress.total) * 100}%` }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {skipped.length > 0 ? (
+        <p className="px-2 text-xs text-muted-foreground">
+          {t("scans.stepper_skipped", {
+            phases: skipped.map((p) => t(`scans.phase.${p.phase}` as MessageKey)).join(", "),
+          })}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
 /** Banner of a partial scan: the reasons, and the pointer to what was not scanned (D1). */
-export function PartialBanner({ scan, onShow }: { scan: Scan; onShow: () => void }) {
+export function PartialBanner({
+  scan,
+  onShow,
+  onShowFailures,
+}: {
+  scan: Scan;
+  onShow: () => void;
+  onShowFailures?: () => void;
+}) {
   const { t } = useI18n();
+  const me = useMe();
   if (scan.status !== "partial") return null;
   const unreachable = readSummary(scan.summary)?.llmUnreachable ?? 0;
+  const refused = scan.partial_reasons.includes("llm_refused");
   return (
     <Alert tone="warn">
       <p className="font-medium text-foreground">{t("scans.partial.title")}</p>
@@ -431,13 +454,59 @@ export function PartialBanner({ scan, onShow }: { scan: Scan; onShow: () => void
           {t("scans.partial.llm_unreachable_detail", { n: unreachable || 1 })}
         </p>
       ) : null}
-      <button
-        type="button"
-        onClick={onShow}
-        className="mt-2 rounded text-[0.8125rem] font-medium text-link hover:underline"
-      >
-        {t("scans.partial.show")}
-      </button>
+      {refused ? <RefusalDetail scan={scan} /> : null}
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+        <button
+          type="button"
+          onClick={onShow}
+          className="rounded text-[0.8125rem] font-medium text-link hover:underline"
+        >
+          {t("scans.partial.show")}
+        </button>
+        {refused && onShowFailures ? (
+          <button
+            type="button"
+            onClick={onShowFailures}
+            className="rounded text-[0.8125rem] font-medium text-link hover:underline"
+          >
+            {t("scans.partial.show_failures")}
+          </button>
+        ) : null}
+        {me.user.role === "admin" &&
+        (refused || scan.partial_reasons.includes("llm_unreachable")) ? (
+          <Link to="/admin/llm" className="text-[0.8125rem] font-medium text-link hover:underline">
+            {t("llmx.sw_admin")}
+          </Link>
+        ) : null}
+      </div>
     </Alert>
+  );
+}
+
+/** What the provider refused (class in words, never its text), and that the scan can go on. */
+export function RefusalDetail({ scan }: { scan: Pick<Scan, "llm_refusals"> }) {
+  const { t } = useI18n();
+  return (
+    <div className="mt-1.5" data-testid="llm-refusals">
+      {scan.llm_refusals.length > 0 ? (
+        <ul className="list-disc pl-4">
+          {scan.llm_refusals.map((r) => {
+            const reason = t(errorClassKey(r.error_class));
+            return (
+              <li key={`${r.connector_id}:${r.model_id ?? ""}`}>
+                {r.model_id !== null
+                  ? t("scans.partial.llm_refused_model", {
+                      model: r.model_name ?? "?",
+                      reason,
+                    })
+                  : t("scans.partial.llm_refused_item", { reason })}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <p className="mt-1">{t("scans.partial.llm_refused_detail")}</p>
+      <p className="mt-1 font-medium text-foreground">{t("scans.partial.llm_refused_continue")}</p>
+    </div>
   );
 }

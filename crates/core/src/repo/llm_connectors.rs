@@ -317,7 +317,8 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
     if !models.is_empty() {
         let referenced: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM agent_group_configs
-                             WHERE fallback_models && $1::uuid[] OR ensemble_models && $1::uuid[])",
+                             WHERE primary_model_id = ANY ($1) OR backup1_model_id = ANY ($1)
+                                OR backup2_model_id = ANY ($1) OR ensemble_models && $1::uuid[])",
         )
         .bind(&models)
         .fetch_one(&mut *tx)
@@ -361,4 +362,55 @@ pub async fn record_test(
         return Err(AppError::not_found());
     }
     Ok(())
+}
+
+/// `(connector, class, status, model name, message, at)` of a connector's last failure.
+type FailureDb = (
+    Uuid,
+    String,
+    Option<i16>,
+    String,
+    Option<String>,
+    OffsetDateTime,
+);
+
+/// The most recent classified failed call of each connector of `ids`, from any purpose (§ 33.8):
+/// one probe of the partial index `llm_calls_connector_failure_idx` per connector. A later
+/// successful call does not clear it. `message` is the stored sanitised provider text.
+pub async fn last_failures(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> AppResult<std::collections::HashMap<Uuid, api_types::llm::LlmCallFailure>> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<FailureDb> = sqlx::query_as(
+        "SELECT c.id, f.error_class, f.http_status, f.model_name, f.error_message, f.created_at \
+             FROM unnest($1::uuid[]) AS c(id) \
+             CROSS JOIN LATERAL ( \
+               SELECT error_class, http_status, model_name, error_message, created_at \
+                 FROM llm_calls \
+                WHERE connector_id = c.id AND error_class IS NOT NULL \
+                ORDER BY id DESC LIMIT 1) f",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(id, class, http_status, model_name, message, at)| {
+            let error_class = crate::domain::LlmErrorClass::parse(&class).ok_or_else(|| {
+                AppError::Internal(format!("unknown call error class {class:?} in database"))
+            })?;
+            Ok((
+                id,
+                api_types::llm::LlmCallFailure {
+                    error_class,
+                    http_status,
+                    model_name,
+                    message,
+                    at,
+                },
+            ))
+        })
+        .collect()
 }

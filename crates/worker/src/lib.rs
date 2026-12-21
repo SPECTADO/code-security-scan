@@ -3,7 +3,10 @@
 //! orchestration ([`scan`], WP5).
 
 pub mod handlers;
+pub mod llm_health; // § 34.5
+pub mod llm_setup;
 pub mod maintenance;
+pub mod profile;
 pub mod repo_visibility;
 pub mod runner;
 pub mod scan;

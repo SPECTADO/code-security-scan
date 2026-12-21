@@ -208,7 +208,7 @@ async fn configure_groups(admin: &mut Client, groups: &[&str]) {
         admin
             .call(
                 "agent_configs.put",
-                json!({"agent_group": g, "fallback_models": [model]}),
+                json!({"agent_group": g, "primary_model_id": model}),
             )
             .await
             .expect(200);
@@ -1508,6 +1508,55 @@ async fn tools_only_scans_need_no_model_and_availability_mirrors_the_refusals() 
         .await;
     r.expect(200);
     assert_eq!(r.json()["effective"]["tools_only_scans_per_day"], 5);
+
+    // The profile model-layer ceiling (§ 31.8): global default USD 2, 0 allowed (off), bounded;
+    // the project override wins, `null` inherits.
+    let r = admin.client.call("scan_settings.get", json!({})).await;
+    r.expect(200);
+    assert_eq!(r.json()["profile_ceiling_micros"], 2_000_000);
+    assert_eq!(r.json()["auto_first_scan"], true);
+    admin
+        .client
+        .call(
+            "scan_settings.put",
+            json!({"profile_ceiling_micros": 100_000_001}),
+        )
+        .await
+        .expect_code(400, "validation_failed");
+    admin
+        .client
+        .call(
+            "scan_settings.put",
+            json!({"profile_ceiling_micros": 0, "auto_first_scan": false}),
+        )
+        .await
+        .expect(200);
+    let r = admin
+        .client
+        .call(
+            "projects.scan_config.put",
+            json!({"project_id": project, "patch": {"profile_ceiling_micros": -1}}),
+        )
+        .await;
+    r.expect_code(400, "validation_failed");
+    let r = admin
+        .client
+        .call(
+            "projects.scan_config.put",
+            json!({"project_id": project, "patch": {"profile_ceiling_micros": 500_000}}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["effective"]["profile_ceiling_micros"], 500_000);
+    let r = admin
+        .client
+        .call(
+            "projects.scan_config.put",
+            json!({"project_id": project, "patch": {"profile_ceiling_micros": null}}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["effective"]["profile_ceiling_micros"], 0);
     let r = resolver.client.call("scans.availability", q.clone()).await;
     assert_eq!(by_kind(&r.json(), "tools_only")["available"], true);
 

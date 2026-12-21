@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "file_name": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "file_name",
+    "code"
+  ],
+  "additionalProperties": false
+}

@@ -280,6 +280,9 @@ pub struct Apply<'a> {
     /// Package identity of a dependency finding (stored as its symbol).
     pub dependency: Option<String>,
     pub critic: &'a Result<CriticOutput, agents::AgentError>,
+    /// Whether a decided verdict may be written to the verdict cache: `false` when a backup
+    /// model answered (§ 34.7: the cache holds primary-model verdicts only).
+    pub cache: bool,
 }
 
 /// What happened to the candidate / finding.
@@ -521,8 +524,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
         }
     };
     // Verdict cache (§ 14.3): decided verdicts only.
-    // A kept finding's refutation is not cached: a later scan must judge it itself.
-    if let Some(o) = out
+    // A kept finding's refutation is not cached: a later scan must judge it itself. A verdict a
+    // backup model gave is not cached either (§ 34.7).
+    if a.cache
+        && let Some(o) = out
         && o.verdict != Verdict::Undecided
         && !matches!(applied, Applied::Kept(_))
     {

@@ -181,6 +181,8 @@ pub async fn create(
     let row = projects::insert(&mut tx, &new).await?;
     // ADR 0039: the worker (which has GitHub egress) checks whether the repository is public.
     app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(row.id)).await?;
+    // § 31.10: created with a credential = ready now (automatic tools-only scan).
+    projects::note_readiness(&mut tx, row.id, false).await?;
     let mut after = project_fields(&row);
     after.insert("slug".into(), row.slug.clone().into());
     audit::record(
@@ -280,6 +282,8 @@ pub async fn update(
     {
         app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(id)).await?;
     }
+    // § 31.10: a credential assigned to a project that was not ready makes it ready.
+    projects::note_readiness(&mut tx, id, change.before.scan_ready()).await?;
     let b = project_fields(&change.before);
     let a = project_fields(&change.after);
     let mut before = serde_json::Map::new();

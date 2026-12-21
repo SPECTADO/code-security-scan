@@ -216,6 +216,7 @@ export const AUDIT_ACTIONS = [
   "scan_schedule.delete",
   "scan.start",
   "scan.cancel",
+  "scan.continue",
   "scan.finish",
   "scan.schedule_skipped",
   "finding.state_change",
@@ -241,6 +242,28 @@ export const AUDIT_ACTIONS = [
   "sandbox.create",
   "sandbox.destroy",
   "bench.run",
+  "llm_connector.list_models",
+  "llm_model.import",
+  "llm_probe.finish",
+  "llm_model.out",
+  "llm_connector.out",
+  "llm_model.back",
+  "llm_connector.back",
+  "llm_model.put_back",
+  "llm_connector.put_back",
+  "llm_settings.update",
+  "llm_model.evaluate",
+  "llm_model.evaluate_missing",
+  "llm_model.evaluation_cancel",
+  "llm_assignment.propose",
+  "llm_assignment.apply",
+  "llm_assignment.auto_propose",
+  "llm_decision_model.set",
+  "project.profile_refresh",
+  "project.profile_cancel",
+  "project.profile_model_run",
+  "scan.auto_start",
+  "scan.auto_skipped",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -264,6 +287,11 @@ export const AUDIT_GROUPS = [
   "llm_payload",
   "sandbox",
   "bench",
+  "llm_probe",
+  "llm_setup",
+  "llm_settings",
+  "llm_assignment",
+  "llm_decision_model",
 ];
 
 export const AUDIT_TARGET_TYPES = [

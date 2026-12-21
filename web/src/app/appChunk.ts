@@ -7,7 +7,7 @@ export {
   UserDetailPage,
   UsersPage,
 } from "@/features/admin";
-export { AgentGroupsPage, LlmConnectorsPage } from "@/features/admin/llm";
+export { LlmSettingsPage } from "@/features/admin/llm";
 export { ScanSettingsPage } from "@/features/admin/scan-settings";
 export { ProjectDetailPage } from "@/features/projects/ProjectDetailPage";
 export { ProjectListPage } from "@/features/projects/ProjectListPage";

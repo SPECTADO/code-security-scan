@@ -9,1138 +9,7 @@
 //! worker as `scanner_worker` and drops the database afterwards. Without `TEST_DATABASE_URL`
 //! every test prints `SKIPPED` (fails with `REQUIRE_TEST_DATABASE=1` or `CI=true`).
 
-use std::collections::HashMap;
-use std::io::Cursor;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use agents::*;
-use api_types::llm::AgentGroup;
-use api_types::projects::RepoVisibility;
-use api_types::scans::AgentClass;
-use api_types::threat_models::{ThreatModelContent, TmApplication};
-use app_core::config::{ScanWorkerConfig, WorkerConfig};
-use app_core::domain::ScanTrigger;
-use app_core::jobs;
-use app_core::repo::llm_models::Prices;
-use app_core::repo::scans::SubmoduleRow;
-use app_core::repo::scans::{self, NewScan};
-use broker::client::{
-    BrokerError, ByteStream, Profile, SandboxClient, StartedStep, Step, StepStatus,
-};
-use llm::{
-    Capabilities, ChatModel, ChatRequest, ChatResponse, ContentBlock, LlmError, ModelHandle,
-    ResolvedGroup, ResolvedModel, StopReason, Usage,
-};
-use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection, Executor, PgConnection, PgPool};
-use uuid::Uuid;
-use worker::handlers::{self, JobHandler};
-use worker::scan::models::{GroupSnapshot, ModelProvider, ModelRef, ModelSnapshot};
-use worker::scan::source::{Fetched, SourceError, SourceProvider, SourceRequest, VisibilityCheck};
-use worker::scan::task::AgentsFactory;
-use worker::scan::{ScanEnv, Timing};
-
-const ROLES: [&str; 3] = ["scanner_owner", "scanner_app", "scanner_worker"];
-/// The secret planted in the fixture (a fake AWS-style key; gitleaks reports its span only).
-const SECRET: &str = concat!("AKIA", "QWERTYUIOPASDFGH");
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-
-// ---------------------------------------------------------------------------------------------
-// Database
-
-struct TempDb {
-    admin_url: String,
-    name: String,
-    /// Superuser pool (seeding and assertions).
-    pool: PgPool,
-    /// The worker's pool: every connection runs as `scanner_worker`.
-    worker: PgPool,
-    /// One of [`DB_SLOTS`]: held for the test's lifetime.
-    _slot: tokio::sync::SemaphorePermit<'static>,
-}
-
-/// Tests that may hold a database at once. Each opens up to [`WORKER_CONNECTIONS`] worker and
-/// five superuser connections; unbounded, the test threads together exceed the server's
-/// `max_connections` (100 by default) and fail with `PoolTimedOut`.
-static DB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
-const WORKER_CONNECTIONS: u32 = 20;
-
-impl TempDb {
-    async fn create() -> Option<Self> {
-        let admin_url = app_core::db::test_database_url()?;
-        let slot = DB_SLOTS.acquire().await.expect("semaphore open");
-        let mut admin = PgConnection::connect(&admin_url).await.expect("connect");
-        for role in ROLES {
-            let sql = format!(
-                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \
-                 THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
-            );
-            let _ = admin.execute(sqlx::AssertSqlSafe(sql)).await;
-        }
-        let name = format!("wp5_{}", Uuid::new_v4().simple());
-        admin
-            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-            .await
-            .expect("create database");
-        let mut url = url::Url::parse(&admin_url).expect("url");
-        url.set_path(&format!("/{name}"));
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect(url.as_str())
-            .await
-            .expect("connect");
-        app_core::db::migrate(&pool).await.expect("migrate");
-        let worker = PgPoolOptions::new()
-            .max_connections(WORKER_CONNECTIONS)
-            .after_connect(|c, _| {
-                Box::pin(async move {
-                    c.execute("SET ROLE scanner_worker").await?;
-                    Ok(())
-                })
-            })
-            .connect(url.as_str())
-            .await
-            .expect("connect worker pool");
-        Some(Self {
-            admin_url,
-            name,
-            pool,
-            worker,
-            _slot: slot,
-        })
-    }
-
-    async fn drop_db(self) {
-        self.worker.close().await;
-        self.pool.close().await;
-        let mut admin = PgConnection::connect(&self.admin_url)
-            .await
-            .expect("connect");
-        admin
-            .execute(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                self.name
-            )))
-            .await
-            .expect("drop database");
-    }
-}
-
-async fn seed_project(db: &TempDb, slug: &str, visibility: &str) -> Uuid {
-    sqlx::query_scalar(
-        "INSERT INTO projects (slug, name, repo_url, repo_visibility, repo_visibility_checked_at) \
-         VALUES ($1, $1, $2, $3, CASE WHEN $3 = 'unknown' THEN NULL ELSE now() END) RETURNING id",
-    )
-    .bind(slug)
-    .bind(format!("https://github.com/acme/{slug}"))
-    .bind(visibility)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap()
-}
-
-async fn settings(db: &TempDb, project: Uuid) -> app_core::repo::settings::EffectiveSettings {
-    let mut c = db.pool.acquire().await.unwrap();
-    app_core::repo::settings::effective(&mut c, project)
-        .await
-        .unwrap()
-}
-
-/// Creates a quick scan the way `scans.start {kind: "quick"}` does.
-async fn start_quick_scan(db: &TempDb, project: Uuid) -> Uuid {
-    let s = settings(db, project).await;
-    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s)
-        .with_kind(app_core::domain::ScanKind::Quick);
-    let mut c = db.pool.acquire().await.unwrap();
-    scans::create(&mut c, &new).await.unwrap().id
-}
-
-/// Creates a tools-only scan the way `scans.start {kind: "tools_only"}` does.
-async fn start_tools_only_scan(db: &TempDb, project: Uuid) -> Uuid {
-    let s = settings(db, project).await;
-    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s)
-        .with_kind(app_core::domain::ScanKind::ToolsOnly);
-    let mut c = db.pool.acquire().await.unwrap();
-    scans::create(&mut c, &new).await.unwrap().id
-}
-
-/// One enabled connector with one priced model configured for every agent group (what an
-/// administrator sets up before the first full scan).
-async fn seed_models(db: &TempDb) {
-    let connector: Uuid = sqlx::query_scalar(
-        "INSERT INTO llm_connectors (name, kind, base_url) \
-         VALUES ('Test', 'openai_compat', 'https://llm.example.com/v1') RETURNING id",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    let model: Uuid = sqlx::query_scalar(
-        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens, \
-           max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params, \
-           supports_seed, price_input, price_output) \
-         VALUES ($1, 'm', 'm', 8000, 1000, true, true, false, false, 1, 1) RETURNING id",
-    )
-    .bind(connector)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO agent_group_configs (project_id, agent_group, fallback_models) \
-         SELECT NULL, g, ARRAY[$1]::uuid[] FROM unnest(ARRAY['mapping', 'planner', 'first_pass', \
-           'hunters', 'critic', 'reporter', 'test_writer']) AS g \
-         ON CONFLICT (project_id, agent_group) DO UPDATE SET fallback_models = EXCLUDED.fallback_models",
-    )
-    .bind(model)
-    .execute(&db.pool)
-    .await
-    .unwrap();
-}
-
-/// Creates a full scan the way `scans.start` does (insert, first job, event).
-async fn start_scan(db: &TempDb, project: Uuid, ceiling: Option<i64>) -> Uuid {
-    start_scan_with(db, project, |s| {
-        if let Some(c) = ceiling {
-            s.cost_ceiling_micros = c;
-        }
-    })
-    .await
-}
-
-async fn start_scan_with(
-    db: &TempDb,
-    project: Uuid,
-    tweak: impl FnOnce(&mut app_core::repo::settings::EffectiveSettings),
-) -> Uuid {
-    let mut s = settings(db, project).await;
-    tweak(&mut s);
-    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s);
-    let mut c = db.pool.acquire().await.unwrap();
-    scans::create(&mut c, &new).await.unwrap().id
-}
-
-// ---------------------------------------------------------------------------------------------
-// Fixture
-
-struct Fixture {
-    dir: PathBuf,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("css-wp5-fixture-{}", Uuid::new_v4().simple()));
-        let src =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../indexer/tests/fixtures/ts-express");
-        copy_dir(&src, &dir);
-        std::fs::write(
-            dir.join("src/lib/config.ts"),
-            format!("export const KEY = \"{SECRET}\";\n"),
-        )
-        .unwrap();
-        Self { dir }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let t = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &t);
-        } else {
-            std::fs::copy(e.path(), &t).unwrap();
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Fakes
-
-#[derive(Default)]
-struct SandboxLog {
-    created: Vec<String>,
-    destroyed: Vec<String>,
-    killed: Vec<String>,
-    steps: Vec<String>,
-    uploads: usize,
-}
-
-struct FakeSandbox {
-    fixture: PathBuf,
-    log: Mutex<SandboxLog>,
-    next: AtomicUsize,
-    outputs: Mutex<HashMap<String, (Vec<u8>, i64)>>,
-    /// Steps (by name) that exit with code 1.
-    failing: Mutex<Vec<&'static str>>,
-}
-
-impl FakeSandbox {
-    fn new(fixture: &Path) -> Arc<Self> {
-        Arc::new(Self {
-            fixture: fixture.to_owned(),
-            log: Mutex::default(),
-            next: AtomicUsize::new(0),
-            outputs: Mutex::default(),
-            failing: Mutex::default(),
-        })
-    }
-
-    fn output(&self, step: &Step) -> (Vec<u8>, i64) {
-        match step {
-            Step::Index => {
-                let mut out = Vec::new();
-                indexer::index_tree(&self.fixture, &mut out).expect("index fixture");
-                (out, 0)
-            }
-            Step::Semgrep => (
-                json!({"version": "1.188.0", "results": [{
-                    "check_id": "css.js.sql-injection-template",
-                    "path": "/work/src/src/controllers/users.ts",
-                    "start": {"line": 10, "col": 3}, "end": {"line": 10, "col": 80},
-                    "extra": {"message": "Query built from a template literal.", "severity": "ERROR",
-                              "metadata": {"cwe": ["CWE-89: SQL Injection"], "confidence": "HIGH"}}
-                }], "errors": [], "paths": {"scanned": ["src/controllers/users.ts"]}})
-                .to_string()
-                .into_bytes(),
-                0,
-            ),
-            Step::Gitleaks => (
-                json!([{
-                    "RuleID": "aws-access-token", "Description": "AWS key",
-                    "StartLine": 1, "EndLine": 1, "StartColumn": 21, "EndColumn": 40,
-                    "Match": "REDACTED", "Secret": "REDACTED", "File": "/work/src/src/lib/config.ts"
-                }])
-                .to_string()
-                .into_bytes(),
-                0,
-            ),
-            Step::Trivy => (br#"{"SchemaVersion":2,"Results":[]}"#.to_vec(), 0),
-            Step::OsvScanner => (
-                json!({"results": [{
-                    "source": {"path": "/work/src/package-lock.json", "type": "lockfile"},
-                    "packages": [{
-                        "package": {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"},
-                        "groups": [{"ids": ["GHSA-p6mc-m468-83gw"], "aliases": ["CVE-2020-8203"],
-                                    "max_severity": "7.4"}],
-                        "vulnerabilities": [{"id": "GHSA-p6mc-m468-83gw",
-                            "summary": "Prototype pollution in lodash",
-                            "database_specific": {"cwe_ids": ["CWE-770"]},
-                            "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "4.17.19"}]}]}]}]
-                    }]
-                }]})
-                .to_string()
-                .into_bytes(),
-                1,
-            ),
-            Step::Gosec => (br#"{"Issues":[],"Stats":{}}"#.to_vec(), 0),
-            _ => (Vec::new(), 0),
-        }
-    }
-}
-
-fn step_name(step: &Step) -> String {
-    serde_json::to_value(step).unwrap()["step"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-#[async_trait::async_trait]
-impl SandboxClient for FakeSandbox {
-    async fn create(&self, scan_id: Uuid, _: Profile) -> Result<String, BrokerError> {
-        let id = format!("css-sbx-{}", scan_id.simple());
-        self.log.lock().unwrap().created.push(id.clone());
-        Ok(id)
-    }
-    async fn upload_source(&self, _: &str, mut tar: ByteStream) -> Result<(), BrokerError> {
-        let mut sink = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut tar, &mut sink)
-            .await
-            .map_err(|e| BrokerError::Unreachable(e.to_string()))?;
-        assert!(!sink.is_empty(), "an empty source tarball");
-        self.log.lock().unwrap().uploads += 1;
-        Ok(())
-    }
-    async fn start_step(&self, sandbox: &str, step: &Step) -> Result<StartedStep, BrokerError> {
-        let n = self.next.fetch_add(1, Ordering::SeqCst);
-        let id = format!("step-{n}");
-        self.log.lock().unwrap().steps.push(step_name(step));
-        let mut out = self.output(step);
-        if self
-            .failing
-            .lock()
-            .unwrap()
-            .contains(&step_name(step).as_str())
-        {
-            out.1 = 1;
-        }
-        self.outputs
-            .lock()
-            .unwrap()
-            .insert(format!("{sandbox}/{id}"), out);
-        Ok(StartedStep {
-            step_id: id,
-            proof_nonce: None,
-        })
-    }
-    async fn step_output(&self, sandbox: &str, step_id: &str) -> Result<ByteStream, BrokerError> {
-        let out = self
-            .outputs
-            .lock()
-            .unwrap()
-            .get(&format!("{sandbox}/{step_id}"))
-            .map(|o| o.0.clone())
-            .ok_or(BrokerError::NotFound)?;
-        Ok(Box::pin(Cursor::new(out)))
-    }
-    async fn step_status(&self, sandbox: &str, step_id: &str) -> Result<StepStatus, BrokerError> {
-        let code = self
-            .outputs
-            .lock()
-            .unwrap()
-            .get(&format!("{sandbox}/{step_id}"))
-            .map(|o| o.1)
-            .ok_or(BrokerError::NotFound)?;
-        Ok(StepStatus {
-            state: "exited".into(),
-            exit_code: Some(code),
-            oom_killed: false,
-            timed_out: false,
-            stdout_truncated: false,
-            stderr_tail: String::new(),
-            duration_ms: 5,
-        })
-    }
-    async fn put_test_file(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: Vec<u8>,
-    ) -> Result<(), BrokerError> {
-        Ok(())
-    }
-    async fn kill(&self, sandbox: &str) -> Result<(), BrokerError> {
-        self.log.lock().unwrap().killed.push(sandbox.into());
-        Ok(())
-    }
-    async fn destroy(&self, sandbox: &str) -> Result<(), BrokerError> {
-        self.log.lock().unwrap().destroyed.push(sandbox.into());
-        Ok(())
-    }
-    async fn health(&self) -> Result<(), BrokerError> {
-        Ok(())
-    }
-}
-
-struct FakeSource {
-    fixture: PathBuf,
-    fetches: AtomicUsize,
-    pinned: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl SourceProvider for FakeSource {
-    async fn fetch(&self, _: &SourceRequest, dest: &Path) -> Result<Fetched, SourceError> {
-        self.fetches.fetch_add(1, Ordering::SeqCst);
-        copy_dir(&self.fixture, dest);
-        Ok(Fetched {
-            commit_sha: COMMIT.into(),
-            submodules: Vec::new(),
-        })
-    }
-    async fn fetch_pinned(
-        &self,
-        _: &SourceRequest,
-        commit: &str,
-        _: &[SubmoduleRow],
-        dest: &Path,
-    ) -> Result<(), SourceError> {
-        assert_eq!(
-            commit, COMMIT,
-            "another replica must fetch the pinned commit"
-        );
-        self.pinned.fetch_add(1, Ordering::SeqCst);
-        copy_dir(&self.fixture, dest);
-        Ok(())
-    }
-}
-
-struct FakeVisibility(Mutex<RepoVisibility>);
-
-#[async_trait::async_trait]
-impl VisibilityCheck for FakeVisibility {
-    async fn check(&self, pool: &PgPool, project: Uuid) -> anyhow::Result<Option<RepoVisibility>> {
-        let v = *self.0.lock().unwrap();
-        sqlx::query("UPDATE projects SET repo_visibility = $2, repo_visibility_checked_at = now() WHERE id = $1")
-            .bind(project)
-            .bind(v.as_str())
-            .execute(pool)
-            .await?;
-        Ok(Some(v))
-    }
-}
-
-/// A chat model that answers every request with a short text and fixed usage, or (when
-/// `down`) cannot be reached at all.
-struct FakeChat {
-    caps: Capabilities,
-    down: bool,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl ChatModel for FakeChat {
-    fn capabilities(&self) -> &Capabilities {
-        &self.caps
-    }
-    async fn complete(
-        &self,
-        _: &ChatRequest,
-        cx: &llm::CallContext,
-    ) -> Result<ChatResponse, LlmError> {
-        if cx.cancel.is_cancelled() {
-            return Err(LlmError::Cancelled);
-        }
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.down {
-            return Err(LlmError::Transient("connection failed".into()));
-        }
-        Ok(ChatResponse {
-            content: vec![ContentBlock::Text { text: "ok".into() }],
-            stop_reason: StopReason::End,
-            usage: Some(Usage {
-                input_tokens: 1000,
-                output_tokens: 500,
-                ..Default::default()
-            }),
-            temperature_applied: false,
-            seed_applied: false,
-        })
-    }
-}
-
-const CHAT_GROUPS: [AgentGroup; 7] = [
-    AgentGroup::Mapping,
-    AgentGroup::Planner,
-    AgentGroup::FirstPass,
-    AgentGroup::Hunters,
-    AgentGroup::Critic,
-    AgentGroup::Reporter,
-    AgentGroup::TestWriter,
-];
-
-struct FakeModels {
-    model: ModelRef,
-    down: bool,
-    calls: Arc<AtomicUsize>,
-    /// Model resolutions (snapshot or groups) asked of the provider.
-    resolutions: AtomicUsize,
-}
-
-impl FakeModels {
-    fn new() -> Self {
-        Self {
-            model: ModelRef {
-                id: Uuid::new_v4(),
-                connector_id: Uuid::new_v4(),
-                model_name: "fake-model".into(),
-            },
-            down: false,
-            calls: Arc::default(),
-            resolutions: AtomicUsize::new(0),
-        }
-    }
-
-    /// A connector that refuses every connection.
-    fn unreachable() -> Self {
-        Self {
-            down: true,
-            ..Self::new()
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl ModelProvider for FakeModels {
-    async fn snapshot(&self, _: &PgPool, _: Uuid) -> anyhow::Result<ModelSnapshot> {
-        self.resolutions.fetch_add(1, Ordering::SeqCst);
-        Ok(ModelSnapshot {
-            groups: CHAT_GROUPS
-                .iter()
-                .map(|g| GroupSnapshot {
-                    group: *g,
-                    fallback: vec![self.model.clone()],
-                    ensemble: Vec::new(),
-                    max_iterations: 10,
-                    max_output_tokens: Some(1000),
-                })
-                .collect(),
-        })
-    }
-    async fn groups(&self, _: &PgPool, s: &ModelSnapshot) -> anyhow::Result<Vec<ResolvedGroup>> {
-        self.resolutions.fetch_add(1, Ordering::SeqCst);
-        let caps = Capabilities {
-            tools: true,
-            json_schema: true,
-            sampling: false,
-            seed: false,
-            context_tokens: 8000,
-            max_output_tokens: 1000,
-        };
-        Ok(s.groups
-            .iter()
-            .map(|g| ResolvedGroup {
-                group: g.group,
-                models: vec![ResolvedModel {
-                    id: self.model.id,
-                    connector_id: self.model.connector_id,
-                    model_name: self.model.model_name.clone(),
-                    // 10 USD per million tokens: one call (1000 in, 500 out) costs 15,000 micros.
-                    prices: Prices {
-                        input: Some(10_000_000),
-                        output: Some(10_000_000),
-                        cache_read: Some(0),
-                        cache_write: Some(0),
-                    },
-                    capabilities: caps.clone(),
-                    handle: ModelHandle::Chat(Arc::new(FakeChat {
-                        caps: caps.clone(),
-                        down: self.down,
-                        calls: self.calls.clone(),
-                    })),
-                }],
-                ensemble: Vec::new(),
-                max_iterations: 10,
-                max_output_tokens: Some(1000),
-            })
-            .collect())
-    }
-}
-
-/// Scripted agents: every call goes through the LLM client once (so budget, recording and
-/// cancellation are real), then returns a fixed answer.
-#[derive(Default)]
-struct Script {
-    calls: Mutex<Vec<String>>,
-    /// The hunt sleeps this long (cancellation during the hunt).
-    hunt_delay: Mutex<Duration>,
-    /// Every masking needle the factory was given.
-    needles: Mutex<Vec<String>>,
-    /// Re-examinations (a critic call with a finding) refute the finding as fixed.
-    reexamine_fixed: std::sync::atomic::AtomicBool,
-    /// Every Critic call refutes (not a real flaw, nothing fixed).
-    refute_all: std::sync::atomic::AtomicBool,
-}
-
-struct FakeAgents {
-    script: Arc<Script>,
-}
-
-struct FakeFactory {
-    script: Arc<Script>,
-}
-
-impl AgentsFactory for FakeFactory {
-    fn for_scan(&self, _: Uuid, _: AgentSettings, needles: Vec<String>) -> Arc<dyn Agents> {
-        // Once the analysers ran, the masking set holds the planted secret.
-        self.script.needles.lock().unwrap().extend(needles);
-        Arc::new(FakeAgents {
-            script: self.script.clone(),
-        })
-    }
-}
-
-fn prompt(id: &str) -> llm::PromptRef {
-    llm::PromptRef {
-        id: id.into(),
-        version: "1.0".into(),
-        hash: "0".repeat(64),
-    }
-}
-
-impl FakeAgents {
-    async fn call(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        group: AgentGroup,
-        what: &str,
-    ) -> Result<(), AgentError> {
-        self.script.calls.lock().unwrap().push(what.to_owned());
-        if cx.cancel.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
-        llm.run(
-            group,
-            ChatRequest {
-                // About 1,000 input tokens by the layer's estimate (bytes / 3), matching the usage the
-                // fake model reports, so the worst-case reservation covers the real cost.
-                system: "s".repeat(3000),
-                messages: vec![llm::Message {
-                    role: llm::Role::User,
-                    content: vec![ContentBlock::Text { text: what.into() }],
-                }],
-                tools: Vec::new(),
-                output_schema: None,
-                max_output_tokens: 500,
-                prompt: prompt(&format!("{what}/test")),
-            },
-        )
-        .await?;
-        Ok(())
-    }
-}
-
-#[async_trait::async_trait]
-impl Agents for FakeAgents {
-    async fn mapping(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        _: MappingInput,
-    ) -> Result<MappingOutput, AgentError> {
-        self.call(cx, llm, AgentGroup::Mapping, "mapping").await?;
-        Ok(MappingOutput {
-            app_map: json!({"summary": "users API"}),
-            draft: ThreatModelContent {
-                application: TmApplication {
-                    r#type: "web_api".into(),
-                    purpose: "user management".into(),
-                },
-                assets: Vec::new(),
-                trust_boundaries: Vec::new(),
-                entry_surfaces: Vec::new(),
-                roles: Vec::new(),
-                attacker_profiles: Vec::new(),
-                security_controls: Vec::new(),
-                not_a_vulnerability: Vec::new(),
-                assumptions: Vec::new(),
-            },
-            changes: Vec::new(),
-            promoted_entry_points: Vec::new(),
-        })
-    }
-    async fn planner(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        _: PlannerInput,
-    ) -> Result<PlannerOutput, AgentError> {
-        self.call(cx, llm, AgentGroup::Planner, "planner").await?;
-        Ok(PlannerOutput { flows: Vec::new() })
-    }
-    async fn first_pass(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        input: FirstPassInput,
-    ) -> Result<FirstPassOutput, AgentError> {
-        self.call(cx, llm, AgentGroup::FirstPass, "first_pass")
-            .await?;
-        Ok(FirstPassOutput {
-            units: input
-                .unit_refs
-                .into_iter()
-                .map(|u| UnitRelevance {
-                    unit_ref: u,
-                    relevant_classes: vec![AgentClass::Injection],
-                    attacker_input_reaches: true,
-                    suspicion: 50,
-                })
-                .collect(),
-            decision: None,
-        })
-    }
-    async fn hunt(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        input: HuntInput,
-    ) -> Result<HuntOutput, AgentError> {
-        let delay = *self.script.hunt_delay.lock().unwrap();
-        if !delay.is_zero() {
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = cx.cancel.cancelled() => return Err(AgentError::Cancelled),
-            }
-        }
-        self.call(
-            cx,
-            llm,
-            AgentGroup::Hunters,
-            &format!("hunt:{}", input.class),
-        )
-        .await?;
-        let hits_show = input
-            .target_units
-            .iter()
-            .any(|u| u.starts_with("src/controllers/users.ts#") && u.contains("show"));
-        let candidates = if input.class == AgentClass::Injection && hits_show {
-            vec![CandidateClaim {
-                cwe: "CWE-89".into(),
-                title: "SQL injection in show".into(),
-                location: CodeLocation {
-                    file_path: "src/controllers/users.ts".into(),
-                    start_line: Some(10),
-                    end_line: Some(10),
-                    unit_ref: None,
-                },
-                path: Vec::new(),
-                // Model output that repeats the secret: it must be masked before storage.
-                claim: format!(
-                    "req.params.id reaches the query; the config key {SECRET} is unrelated"
-                ),
-                preconditions: Vec::new(),
-                confidence: Some(80),
-                analyser_hit_ids: input.analyser_hit_ids.clone(),
-            }]
-        } else {
-            Vec::new()
-        };
-        Ok(HuntOutput {
-            candidates,
-            dismissed_hits: Vec::new(),
-        })
-    }
-    async fn critic(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        input: CriticInput,
-    ) -> Result<CriticOutput, AgentError> {
-        self.call(cx, llm, AgentGroup::Critic, "critic").await?;
-        if self.script.refute_all.load(Ordering::SeqCst) {
-            return Ok(CriticOutput {
-                verdict: Verdict::Refuted,
-                undecided_reason: None,
-                note: Some("the value never reaches a sink".into()),
-                exploit_path: None,
-                controls: Vec::new(),
-                facts: None,
-                fixed: None,
-            });
-        }
-        if input.finding_id.is_some() && self.script.reexamine_fixed.load(Ordering::SeqCst) {
-            return Ok(CriticOutput {
-                verdict: Verdict::Refuted,
-                undecided_reason: None,
-                note: Some("the query now uses placeholders".into()),
-                exploit_path: None,
-                controls: Vec::new(),
-                facts: None,
-                fixed: Some(true),
-            });
-        }
-        Ok(CriticOutput {
-            verdict: Verdict::Exploitable,
-            undecided_reason: None,
-            note: Some(format!("confirmed; never print {SECRET}")),
-            exploit_path: None,
-            controls: Vec::new(),
-            facts: Some(worker::scan::verdicts::default_facts()),
-            fixed: None,
-        })
-    }
-    async fn test_write(
-        &self,
-        _: &AgentContext,
-        _: &llm::LlmClient,
-        _: TestWriteInput,
-    ) -> Result<TestWriteOutput, AgentError> {
-        Err(AgentError::Tool(
-            "isolated tests are off in these tests".into(),
-        ))
-    }
-    async fn report(
-        &self,
-        cx: &AgentContext,
-        llm: &llm::LlmClient,
-        _: ReportInput,
-    ) -> Result<ReportOutput, AgentError> {
-        self.call(cx, llm, AgentGroup::Reporter, "report").await?;
-        Ok(ReportOutput {
-            title: "SQL injection in GET /users/:id".into(),
-            description: format!("The id parameter is concatenated. Key seen: {SECRET}"),
-            impact: "Read any row.".into(),
-            fix_proposal: "Use placeholders.".into(),
-            language: "en".into(),
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Harness
-
-struct Harness {
-    env: Arc<ScanEnv>,
-    sandbox: Arc<FakeSandbox>,
-    source: Arc<FakeSource>,
-    visibility: Arc<FakeVisibility>,
-    script: Arc<Script>,
-    scratch: PathBuf,
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.scratch);
-    }
-}
-
-fn harness(
-    db: &TempDb,
-    fixture: &Fixture,
-    models: Arc<FakeModels>,
-    script: Arc<Script>,
-) -> Harness {
-    let scratch = std::env::temp_dir().join(format!("css-wp5-scratch-{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let sandbox = FakeSandbox::new(&fixture.dir);
-    let source = Arc::new(FakeSource {
-        fixture: fixture.dir.clone(),
-        fetches: AtomicUsize::new(0),
-        pinned: AtomicUsize::new(0),
-    });
-    let visibility = Arc::new(FakeVisibility(Mutex::new(RepoVisibility::Public)));
-    let env = Arc::new(ScanEnv {
-        pool: db.worker.clone(),
-        cfg: ScanWorkerConfig {
-            broker_url: "http://unused".into(),
-            broker_token_file: "/nonexistent".into(),
-            scratch_dir: scratch.clone(),
-            max_repo_bytes: 64 * 1024 * 1024,
-            max_files: 10_000,
-            agent_concurrency: 4,
-            bench_apps_dir: None,
-        },
-        keyring: None,
-        sandbox: sandbox.clone(),
-        agents: Arc::new(FakeFactory {
-            script: script.clone(),
-        }),
-        models,
-        sources: source.clone(),
-        visibility: visibility.clone(),
-        timing: Timing {
-            dispatch_tick: Duration::from_millis(50),
-            step_poll: Duration::from_millis(10),
-            progress_throttle: Duration::from_millis(0),
-            cancel_poll: Duration::from_millis(50),
-            max_parallel_tasks: 4,
-            step_timeout: Duration::from_secs(30),
-            clone_timeout: Duration::from_secs(30),
-            retry_policy: Some(llm::RetryPolicy {
-                attempts_per_model: 1,
-                backoff_base: Duration::from_millis(1),
-                backoff_cap: Duration::from_millis(5),
-                retry_after_cap: Duration::from_millis(5),
-                budget_poll: Duration::from_millis(20),
-                budget_max_wait: Duration::from_millis(500),
-            }),
-        },
-        runtime: Default::default(),
-    });
-    Harness {
-        env,
-        sandbox,
-        source,
-        visibility,
-        script,
-        scratch,
-    }
-}
-
-fn h_needles(h: &Harness) -> Vec<String> {
-    h.script.needles.lock().unwrap().clone()
-}
-
-fn worker_cfg(id: &str) -> WorkerConfig {
-    WorkerConfig {
-        worker_id: id.into(),
-        queues: vec!["scan".into(), "agent".into(), "default".into()],
-        concurrency: 8,
-        poll_interval: Duration::from_millis(20),
-        lease: Duration::from_secs(30),
-    }
-}
-
-async fn scan_status(db: &TempDb, scan: Uuid) -> (String, Option<String>, String) {
-    let (status, error, phase): (String, Option<String>, String) =
-        sqlx::query_as("SELECT status, error_code, phase FROM scans WHERE id = $1")
-            .bind(scan)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    (status, error, phase)
-}
-
-async fn cleanup_ended(db: &TempDb, scan: Uuid) -> bool {
-    let s: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM scan_phases WHERE scan_id = $1 AND phase = 'cleanup'",
-    )
-    .bind(scan)
-    .fetch_optional(&db.pool)
-    .await
-    .unwrap();
-    matches!(s.as_deref(), Some("done" | "failed" | "skipped"))
-}
-
-/// Runs the queues like `main` does (each job in its own task) until the scan ended and its
-/// cleanup ran, or `stop_before` names the next job's kind (that job is then left claimed and
-/// returned, as if the replica crashed while running it). `before` runs before each job.
-async fn drive(
-    db: &TempDb,
-    h: &Harness,
-    worker_id: &str,
-    scan: Uuid,
-    stop_before: Option<&str>,
-    before: &(dyn Fn(&str) -> Option<Hook> + Sync),
-) -> Option<jobs::Job> {
-    let cfg = worker_cfg(worker_id);
-    let registry: Arc<HashMap<&'static str, Arc<dyn JobHandler>>> = Arc::new(
-        handlers::stage2_registry(h.env.clone(), llm::StackAddresses::new(Vec::new())),
-    );
-    let mut running = tokio::task::JoinSet::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            let jobs: Vec<(String, String, i32, Option<String>)> = sqlx::query_as(
-                "SELECT kind, status, attempts, last_error FROM jobs ORDER BY created_at",
-            )
-            .fetch_all(&db.pool)
-            .await
-            .unwrap();
-            let tasks: Vec<(String, String, Option<String>)> =
-                sqlx::query_as("SELECT task_key, status, error FROM scan_tasks WHERE scan_id = $1")
-                    .bind(scan)
-                    .fetch_all(&db.pool)
-                    .await
-                    .unwrap_or_default();
-            panic!(
-                "scan did not finish in time: {:?}\nphases {:?}\njobs {jobs:#?}\ntasks {tasks:#?}",
-                scan_status(db, scan).await,
-                phases(db, scan).await
-            );
-        }
-        if cleanup_ended(db, scan).await && running.is_empty() {
-            return None;
-        }
-        let mut got = false;
-        for q in ["scan", "agent", "default"] {
-            if let Some(job) = jobs::dequeue(&h.env.pool, q, &cfg.worker_id, cfg.lease)
-                .await
-                .unwrap()
-            {
-                got = true;
-                if stop_before == Some(job.kind.as_str()) {
-                    running.abort_all();
-                    return Some(job);
-                }
-                match before(&job.kind) {
-                    Some(Hook::ScanSql(sql)) => {
-                        sqlx::query(sql).bind(scan).execute(&db.pool).await.unwrap();
-                    }
-                    Some(Hook::FailJob) => {
-                        // The job dies for good without touching its task (e.g. an
-                        // unrecoverable panic on every attempt): only reconciliation helps.
-                        sqlx::query(
-                            "UPDATE jobs SET status = 'failed', attempts = max_attempts, \
-                               locked_by = NULL, locked_at = NULL, lease_expires_at = NULL, \
-                               last_error = 'killed by the test', finished_at = now() WHERE id = $1",
-                        )
-                        .bind(job.id)
-                        .execute(&db.pool)
-                        .await
-                        .unwrap();
-                        continue;
-                    }
-                    None => {}
-                }
-                let (pool, cfg, registry) = (h.env.pool.clone(), cfg.clone(), registry.clone());
-                running.spawn(async move {
-                    worker::runner::process(&pool, &cfg, &registry, job).await;
-                });
-            }
-        }
-        while let Some(r) = running.try_join_next() {
-            r.unwrap();
-        }
-        if !got {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-/// What the driver does before a job of a given kind.
-enum Hook {
-    /// Runs this statement with the scan id as `$1`, then the job.
-    ScanSql(&'static str),
-    /// Fails the job permanently instead of running it.
-    FailJob,
-}
-
-fn no_hook(_: &str) -> Option<Hook> {
-    None
-}
-
-async fn phases(db: &TempDb, scan: Uuid) -> HashMap<String, String> {
-    sqlx::query_as::<_, (String, String)>(
-        "SELECT phase, status FROM scan_phases WHERE scan_id = $1",
-    )
-    .bind(scan)
-    .fetch_all(&db.pool)
-    .await
-    .unwrap()
-    .into_iter()
-    .collect()
-}
-
-/// Every table row (as text) that contains `needle`, outside the tables that legitimately hold
-/// source text or secrets: `secrets` (encrypted), the index of the source tree.
-async fn tables_containing(db: &TempDb, needle: &str) -> Vec<String> {
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name::text FROM information_schema.tables \
-         WHERE table_schema = 'public' AND table_type = 'BASE TABLE'",
-    )
-    .fetch_all(&db.pool)
-    .await
-    .unwrap();
-    let mut out = Vec::new();
-    for t in tables {
-        let sql = format!("SELECT count(*) FROM {t} x WHERE x::text LIKE '%' || $1 || '%'");
-        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(needle)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-        if n > 0 {
-            out.push(t);
-        }
-    }
-    out
-}
-
-macro_rules! db_or_skip {
-    () => {
-        match TempDb::create().await {
-            Some(db) => db,
-            None => {
-                eprintln!("SKIPPED: TEST_DATABASE_URL not set");
-                return;
-            }
-        }
-    };
-}
+include!("support/scan_harness.rs");
 
 // ---------------------------------------------------------------------------------------------
 // Tests
@@ -2013,6 +882,19 @@ async fn a_quick_scan_verifies_analyser_hits_without_mapping_or_hunters() {
     assert!(statement.contains("gosec"), "{statement}");
     assert_eq!(summary["new"], 3);
 
+    // No approved threat model and no draft used: not marked as judged against an unapproved
+    // draft; the estimate has no unit count (no unit is planned) but counts the candidates.
+    let (tm, unapproved, estimate): (Option<Uuid>, bool, serde_json::Value) = sqlx::query_as(
+        "SELECT threat_model_version_id, threat_model_unapproved, estimate FROM scans WHERE id = $1",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((tm, unapproved), (None, false));
+    assert!(estimate["units"].is_null(), "{estimate}");
+    assert_eq!(estimate["candidates"], 3, "{estimate}");
+
     // Masking holds in a quick scan too.
     let leaks = tables_containing(&db, SECRET).await;
     assert!(leaks.is_empty(), "the secret was stored in {leaks:?}");
@@ -2114,11 +996,12 @@ async fn a_quick_scan_never_closes_a_finding_its_analysers_do_not_cover() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partial() {
+async fn an_unreachable_llm_connector_takes_the_model_out_and_ends_the_scan_partial() {
     let db = db_or_skip!();
     let fixture = Fixture::new();
     let models = Arc::new(FakeModels::unreachable());
-    let connector = models.model.connector_id;
+    register_models(&db, &models).await;
+    let (model, connector) = (models.model.id, models.model.connector_id);
     let calls = models.calls.clone();
     let h = harness(&db, &fixture, models, Arc::default());
     let project = seed_project(&db, "app", "public").await;
@@ -2126,20 +1009,31 @@ async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partia
 
     assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
 
-    let (status, partial, snapshot): (String, Vec<String>, serde_json::Value) =
-        sqlx::query_as("SELECT status, partial_reasons, config_snapshot FROM scans WHERE id = $1")
-            .bind(scan)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
+    let (status, partial, snapshot, summary) = scan_end(&db, scan).await;
     assert_eq!(status, "partial", "{:?}", phases(&db, scan).await);
     assert!(
         partial.contains(&"llm_unreachable".to_owned()),
         "{partial:?}"
     );
-    assert_eq!(snapshot["llm_unreachable"], json!([connector.to_string()]));
-    // The connector stopped being called once its circuit opened (5 consecutive connection
-    // failures, plus at most the calls already in flight on parallel tasks).
+    assert!(!partial.contains(&"llm_refused".to_owned()), "{partial:?}");
+    // § 34.9: the scan snapshot keys are no longer written; the summary still names the
+    // connector (derived from the `group_exhausted` events).
+    assert!(snapshot.get("llm_unreachable").is_none(), "{snapshot}");
+    assert_eq!(
+        summary["llm_unreachable_connectors"],
+        json!([connector.to_string()])
+    );
+    // § 34.4: three soft failures in a row take the model out instance-wide (the connector row
+    // stays healthy); at most the calls already in flight on parallel tasks follow.
+    let row = app_core::repo::llm_health::get(&db.pool, app_core::llm_health::Kind::Model, model)
+        .await
+        .unwrap();
+    assert_eq!(row.state, api_types::llm::HealthState::OutSoft);
+    let c =
+        app_core::repo::llm_health::get(&db.pool, app_core::llm_health::Kind::Connector, connector)
+            .await
+            .unwrap();
+    assert!(c.is_healthy());
     let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_tasks WHERE scan_id = $1")
         .bind(scan)
         .fetch_one(&db.pool)
@@ -2147,10 +1041,24 @@ async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partia
         .unwrap();
     let n = calls.load(Ordering::SeqCst);
     assert!(
-        (5..=5 + 4).contains(&n),
+        (3..=3 + 4).contains(&n),
         "{n} connection attempts for {tasks} tasks"
     );
     assert!(tasks > n as i64, "{tasks} tasks, {n} calls");
+    // The out episode is in the scan's model events, without provider text.
+    let kinds: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT DISTINCT kind, error_class FROM scan_model_events WHERE scan_id = $1",
+    )
+    .bind(scan)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        kinds.iter().all(|(k, c)| k == "group_exhausted"
+            && c.as_deref().is_some_and(|c| !c.starts_with("insufficient"))),
+        "{kinds:?}"
+    );
+    assert!(!kinds.is_empty());
     // Each failed call was recorded; nothing stays reserved.
     let reserved: i64 = sqlx::query_scalar("SELECT cost_reserved_micros FROM scans WHERE id = $1")
         .bind(scan)
@@ -2158,6 +1066,326 @@ async fn an_unreachable_llm_connector_opens_the_circuit_and_ends_the_scan_partia
         .await
         .unwrap();
     assert_eq!(reserved, 0);
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Provider refusals (§ 33.4, § 33.6, ADR 0047) with instance-wide health (§ 34, ADR 0049)
+
+/// `(status, partial_reasons, config_snapshot, summary)` of a scan.
+async fn scan_end(
+    db: &TempDb,
+    scan: Uuid,
+) -> (String, Vec<String>, serde_json::Value, serde_json::Value) {
+    sqlx::query_as(
+        "SELECT status, partial_reasons, config_snapshot, coalesce(summary, 'null') \
+         FROM scans WHERE id = $1",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
+/// `(error_class, http_status, count)` of the scan's failed calls.
+async fn failed_calls(db: &TempDb, scan: Uuid) -> Vec<(Option<String>, Option<i16>, i64)> {
+    sqlx::query_as(
+        "SELECT error_class, http_status, count(*) FROM llm_calls \
+         WHERE scan_id = $1 AND outcome <> 'ok' GROUP BY 1, 2 ORDER BY 1, 2",
+    )
+    .bind(scan)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+}
+
+/// Asserts what every scan stopped by a credit refusal shows, and returns the 402s answered.
+async fn assert_stopped_by_refusal(db: &TempDb, scan: Uuid, models: &FakeModels) -> usize {
+    let (status, partial, snapshot, summary) = scan_end(db, scan).await;
+    assert_eq!(status, "partial", "{:?}", phases(db, scan).await);
+    assert!(partial.contains(&"llm_refused".to_owned()), "{partial:?}");
+    let entry = json!([{"connector_id": models.model.connector_id.to_string(),
+                        "model_id": null, "error_class": "insufficient_credit"}]);
+    assert!(snapshot.get("llm_refused").is_none(), "{snapshot}");
+    assert_eq!(summary["llm_refused"], entry);
+    // § 34.4: one credit refusal takes the connector out at once; at most the calls already in
+    // flight on the other parallel tasks (max_parallel_tasks = 4) follow.
+    let refused = models.behaviour.refused.load(Ordering::SeqCst);
+    assert!((1..=1 + 3).contains(&refused), "{refused} refused calls");
+    let c = app_core::repo::llm_health::get(
+        &db.pool,
+        app_core::llm_health::Kind::Connector,
+        models.model.connector_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(c.state, api_types::llm::HealthState::OutHard);
+    assert_eq!(
+        c.out_count, 1,
+        "one out episode however many calls were refused"
+    );
+    // Every refused attempt is recorded with its class and status, nothing else failed.
+    assert_eq!(
+        failed_calls(db, scan).await,
+        vec![(
+            Some("insufficient_credit".into()),
+            Some(402),
+            refused as i64
+        )]
+    );
+    // Nothing stays reserved.
+    let reserved: i64 = sqlx::query_scalar("SELECT cost_reserved_micros FROM scans WHERE id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(reserved, 0);
+    // § 32.4: the partial scan stays continuable (by its static reasons).
+    let row = scans::get(&db.pool, scan).await.unwrap().unwrap();
+    let mut c = db.pool.acquire().await.unwrap();
+    let reason =
+        app_core::continuation::static_reason(&mut c, &row, time::OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+    assert_eq!(reason, None, "continuable");
+    refused
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_scan_stops_when_the_provider_refuses_for_credit_and_its_continuation_runs() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new());
+    register_models(&db, &models).await;
+    // The credit runs out after the first Hunter call.
+    models
+        .behaviour
+        .refuse_after_task_calls
+        .store(1, Ordering::SeqCst);
+    let h = harness(&db, &fixture, models.clone(), Arc::default());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let refused = assert_stopped_by_refusal(&db, scan, &models).await;
+    let calls_at_end = models.calls.load(Ordering::SeqCst);
+    // The rest of the hunt was failed without a call (§ 33.6, § 34.8): more tasks than refused
+    // calls, most with the note `llm refused`.
+    let (tasks, refused_tasks): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE error = 'llm refused') FROM scan_tasks \
+         WHERE scan_id = $1 AND kind = 'hunt'",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(refused_tasks > 0, "{refused_tasks} of {tasks}");
+    assert!(
+        tasks > refused as i64 + 1,
+        "{tasks} tasks, {refused} refused calls"
+    );
+    // The dispatcher failed the queued rest without dispatching it (no job).
+    let never_dispatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scan_tasks WHERE scan_id = $1 AND kind = 'hunt' \
+           AND error = 'llm refused' AND job_id IS NULL",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(never_dispatched > 0, "{never_dispatched} of {tasks}");
+    let (_, partial, _, _) = scan_end(&db, scan).await;
+    assert!(partial.contains(&"tasks_failed".to_owned()), "{partial:?}");
+
+    // § 34.8: while the only model of the needed groups is out for a hard refusal, a start is
+    // refused (`models_out_of_rotation`) ...
+    let block = app_core::availability::model_block(
+        &db.pool,
+        project,
+        app_core::domain::ScanKind::Full,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            block,
+            Some(app_core::availability::ModelBlock::ModelsOutOfRotation(_))
+        ),
+        "{block:?}"
+    );
+    // ... until an admin tops up the credit and puts the connector back; then the continuation
+    // calls the provider again.
+    models.behaviour.top_up();
+    let admin = seed_admin(&db).await;
+    let mut c = db.pool.acquire().await.unwrap();
+    app_core::repo::llm_health::put_back(
+        &mut c,
+        app_core::llm_health::Kind::Connector,
+        models.model.connector_id,
+        admin,
+    )
+    .await
+    .unwrap()
+    .expect("was out");
+    drop(c);
+    assert_eq!(
+        app_core::availability::model_block(
+            &db.pool,
+            project,
+            app_core::domain::ScanKind::Full,
+            false
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    let row = scans::get(&db.pool, scan).await.unwrap().unwrap();
+    let s = settings(&db, row.project_id).await;
+    let next = {
+        let mut c = db.pool.acquire().await.unwrap();
+        scans::create(&mut c, &NewScan::continuation(&row, None, &s))
+            .await
+            .unwrap()
+            .id
+    };
+    assert!(drive(&db, &h, "w1", next, None, &no_hook).await.is_none());
+    let (status, partial, _, summary) = scan_end(&db, next).await;
+    assert!(
+        models.calls.load(Ordering::SeqCst) > calls_at_end,
+        "the continuation called the provider"
+    );
+    assert!(summary.get("llm_refused").is_none(), "{summary}");
+    assert!(
+        !partial.contains(&"llm_refused".to_owned()),
+        "{status} {partial:?}"
+    );
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// An instance administrator (for a put back).
+async fn seed_admin(db: &TempDb) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (username, display_name, role) \
+         VALUES ('admin-' || left(gen_random_uuid()::text, 8), 'Admin', 'admin') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quick_scan_stops_when_the_provider_refuses_for_credit() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new());
+    register_models(&db, &models).await;
+    // Every Critic call is refused.
+    models
+        .behaviour
+        .refuse_after_task_calls
+        .store(0, Ordering::SeqCst);
+    let h = harness(&db, &fixture, models.clone(), Arc::default());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_quick_scan(&db, project).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    assert_stopped_by_refusal(&db, scan, &models).await;
+    // The Critic's fail-safe (D3): candidates that reached it are not dropped.
+    let unverified: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM candidates WHERE scan_id = $1 AND status <> 'pending'",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(unverified > 0);
+    // Every Critic task ran its fail-safe path (§ 33.6): the candidate became a `needs_review`
+    // finding. A Critic task failed by the dispatcher without running would leave the candidate
+    // `unverified_budget` (no finding), which hides it.
+    let (not_verified, needs_review): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE c.status <> 'verified'), \
+                count(*) FILTER (WHERE f.outcome = 'needs_review') \
+         FROM candidates c LEFT JOIN findings f ON f.id = c.finding_id \
+         WHERE c.scan_id = $1 AND c.status NOT IN ('merged')",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(not_verified, 0, "candidates left without a verdict");
+    assert!(needs_review > 0);
+    let critic_failed_unrun: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM scan_tasks WHERE scan_id = $1 AND kind = 'critic' \
+           AND status = 'failed' AND job_id IS NULL",
+    )
+    .bind(scan)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        critic_failed_unrun, 0,
+        "Critic tasks failed without running"
+    );
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rate_limit_burst_never_takes_a_model_out() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new());
+    register_models(&db, &models).await;
+    // Ten 429s in a row (more than the soft threshold), then normal answers; three attempts
+    // per model, so the inline phases absorb most of the burst and the hunt tasks retry
+    // through the rest.
+    models
+        .behaviour
+        .rate_limit_burst
+        .store(10, Ordering::SeqCst);
+    let h = harness_with_attempts(&db, &fixture, models.clone(), Arc::default(), 3);
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let (_, partial, _, summary) = scan_end(&db, scan).await;
+    assert_eq!(models.behaviour.rate_limited.load(Ordering::SeqCst), 10);
+    assert!(!partial.contains(&"llm_refused".to_owned()), "{partial:?}");
+    assert!(
+        !partial.contains(&"llm_unreachable".to_owned()),
+        "{partial:?}"
+    );
+    assert!(summary.get("llm_refused").is_none(), "{summary}");
+    // § 34.4: rate limits are neutral: no health row changed, no model event.
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM llm_model_health WHERE state <> 'healthy' \
+                   OR soft_failures > 0) \
+              + (SELECT count(*) FROM llm_connector_health WHERE state <> 'healthy')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+    let events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM scan_model_events WHERE scan_id = $1")
+            .bind(scan)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(events, 0);
+    // The provider kept being called after the burst.
+    assert!(models.calls.load(Ordering::SeqCst) > 10);
+    let failed = failed_calls(&db, scan).await;
+    assert_eq!(failed, vec![(Some("rate_limited".into()), Some(429), 10)]);
     drop(h);
     drop(fixture);
     db.drop_db().await;
@@ -2356,6 +1584,16 @@ async fn a_tools_only_scan_stores_unverified_findings_without_any_model() {
     );
     assert_eq!(summary["new"], 2, "only counted findings are new findings");
     assert_eq!(summary["unverified_new"], 3, "{summary}");
+    let unapproved: bool =
+        sqlx::query_scalar("SELECT threat_model_unapproved FROM scans WHERE id = $1")
+            .bind(scan)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        !unapproved,
+        "no threat model exists, so no unapproved draft was used"
+    );
     let created: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action = 'finding.created' \
            AND summary->>'outcome' = 'unverified'",

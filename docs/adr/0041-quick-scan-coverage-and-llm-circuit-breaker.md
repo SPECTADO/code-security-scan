@@ -1,6 +1,9 @@
 # 0041 — Quick-scan coverage rule and per-scan LLM circuit breaker
 
 - **Status:** Proposed (implemented; awaiting the user's review)
+- **Note (2026-12-21):** the per-scan LLM circuit breaker (connection rule) is replaced by the
+  instance-wide model health of [0049](0049-model-failover-and-reworked-llm-settings.md); the
+  quick-scan coverage rule is unchanged.
 - **Date:** 2026-12-20
 - **Deciders:** Claude (implementation of ADR 0040); to be confirmed by Ladislav Soukup
 

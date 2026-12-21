@@ -62,6 +62,7 @@
     "scan.cancel",
     "scan.finish",
     "scan.schedule_skipped",
+    "scan.continue",
     "finding.state_change",
     "finding.assign",
     "finding.comment",
@@ -84,7 +85,29 @@
     "llm_payload.view",
     "sandbox.create",
     "sandbox.destroy",
-    "bench.run"
+    "bench.run",
+    "llm_connector.list_models",
+    "llm_model.import",
+    "llm_probe.finish",
+    "llm_model.out",
+    "llm_connector.out",
+    "llm_model.back",
+    "llm_connector.back",
+    "llm_model.put_back",
+    "llm_connector.put_back",
+    "llm_settings.update",
+    "llm_model.evaluate",
+    "llm_model.evaluate_missing",
+    "llm_model.evaluation_cancel",
+    "llm_assignment.propose",
+    "llm_assignment.apply",
+    "llm_assignment.auto_propose",
+    "llm_decision_model.set",
+    "project.profile_refresh",
+    "project.profile_cancel",
+    "project.profile_model_run",
+    "scan.auto_start",
+    "scan.auto_skipped"
   ],
   "enums": {
     "ActorKind": [
@@ -220,6 +243,14 @@
       "shadow",
       "active"
     ],
+    "DecisionModelWarning": [
+      "not_a_decision_model"
+    ],
+    "DecisionSource": [
+      "connector",
+      "catalogue",
+      "manual"
+    ],
     "ErrorCode": [
       "bad_request",
       "validation_failed",
@@ -251,6 +282,29 @@
       "not_implemented",
       "service_unavailable"
     ],
+    "EvaluateRefusalReason": [
+      "unpriced",
+      "disabled",
+      "already_queued",
+      "running"
+    ],
+    "EvaluationReason": [
+      "provider_refused",
+      "provider_failed",
+      "budget_exhausted",
+      "cancelled",
+      "no_applicable_group",
+      "internal_error"
+    ],
+    "EvaluationStatus": [
+      "none",
+      "waiting_for_price",
+      "queued",
+      "running",
+      "evaluated",
+      "not_evaluated",
+      "outdated"
+    ],
     "EventActorKind": [
       "user",
       "system"
@@ -262,6 +316,17 @@
       "control",
       "config",
       "test"
+    ],
+    "ExclusionReason": [
+      "disabled",
+      "connector_disabled",
+      "unpriced",
+      "no_tools",
+      "context_too_small",
+      "output_too_small",
+      "decision_engine_only",
+      "probe_schema_failed",
+      "out_of_rotation"
     ],
     "FindingEventKind": [
       "created",
@@ -314,6 +379,20 @@
       "admin",
       "user"
     ],
+    "HealthBackVia": [
+      "trial",
+      "admin"
+    ],
+    "HealthCause": [
+      "model",
+      "connector"
+    ],
+    "HealthState": [
+      "healthy",
+      "out_soft",
+      "out_hard",
+      "trial"
+    ],
     "HitDisposition": [
       "pending",
       "used_in_candidate",
@@ -324,6 +403,11 @@
       "none",
       "low",
       "high"
+    ],
+    "ImportSkipReason": [
+      "already_imported",
+      "not_listed",
+      "invalid"
     ],
     "LlmCallOutcome": [
       "ok",
@@ -341,13 +425,76 @@
       "ollama",
       "systemone"
     ],
+    "LlmErrorClass": [
+      "insufficient_credit",
+      "auth",
+      "model_not_found",
+      "bad_request",
+      "rate_limited",
+      "context_overflow",
+      "timeout",
+      "connection",
+      "server_error",
+      "malformed_response",
+      "content_policy",
+      "blocked_by_network_policy",
+      "other"
+    ],
     "Locale": [
       "en",
       "cs"
     ],
+    "MapEdgeKind": [
+      "import",
+      "call",
+      "uses_service",
+      "uses_datastore",
+      "serves"
+    ],
+    "MapNodeKind": [
+      "module",
+      "group",
+      "external_service",
+      "datastore",
+      "client"
+    ],
     "MemberLevel": [
       "reader",
       "resolver"
+    ],
+    "ModelListError": [
+      "blocked_by_network_policy",
+      "timeout",
+      "unavailable",
+      "rate_limited",
+      "unauthorised",
+      "not_found",
+      "rejected",
+      "malformed",
+      "error"
+    ],
+    "ModelListStatus": [
+      "never",
+      "ok",
+      "failed"
+    ],
+    "ModelRole": [
+      "primary",
+      "backup_1",
+      "backup_2"
+    ],
+    "ModelSwitchKind": [
+      "switched",
+      "restored",
+      "group_exhausted",
+      "decision_fixed_rule"
+    ],
+    "ModelTier": [
+      "frontier",
+      "strong",
+      "efficient",
+      "small",
+      "decision"
     ],
     "NeedsReviewReason": [
       "critic_undecided",
@@ -363,12 +510,20 @@
       "expired",
       "withdrawn"
     ],
+    "ParamSource": [
+      "manual",
+      "provider",
+      "catalogue",
+      "estimate",
+      "default"
+    ],
     "PartialReason": [
       "budget_exhausted",
       "token_limit",
       "time_limit",
       "tasks_failed",
-      "llm_unreachable"
+      "llm_unreachable",
+      "llm_refused"
     ],
     "PhaseStatus": [
       "pending",
@@ -379,12 +534,75 @@
     ],
     "PriceSource": [
       "manual",
-      "openrouter"
+      "openrouter",
+      "catalogue",
+      "self_hosted"
     ],
     "PrivilegesRequired": [
       "none",
       "user",
       "privileged"
+    ],
+    "ProbeModelState": [
+      "waiting",
+      "in_progress",
+      "measured",
+      "refused",
+      "not_run",
+      "skipped_budget",
+      "cancelled"
+    ],
+    "ProbeOrigin": [
+      "manual",
+      "auto"
+    ],
+    "ProbeOutcome": [
+      "passed",
+      "failed",
+      "schema_invalid",
+      "refused",
+      "error",
+      "not_run",
+      "skipped_budget",
+      "skipped_capability",
+      "cancelled"
+    ],
+    "ProbeRunStatus": [
+      "queued",
+      "running",
+      "completed",
+      "partial",
+      "failed",
+      "cancelled"
+    ],
+    "ProfileModelStatus": [
+      "none",
+      "queued",
+      "running",
+      "complete",
+      "partial",
+      "failed",
+      "skipped_no_model",
+      "skipped_zero_budget",
+      "deferred_daily_limit",
+      "cancelled"
+    ],
+    "ProfileRunStatus": [
+      "queued",
+      "running",
+      "completed",
+      "partial",
+      "failed",
+      "cancelled"
+    ],
+    "ProfileRunTrigger": [
+      "auto",
+      "manual"
+    ],
+    "ProfileWaitingFor": [
+      "project_not_ready",
+      "first_scan",
+      "no_scan"
     ],
     "ProjectAccess": [
       "reader",
@@ -396,6 +614,54 @@
       "off",
       "shadow",
       "active"
+    ],
+    "ProposalOrigin": [
+      "admin",
+      "auto"
+    ],
+    "ProposalReason": [
+      "probe_score_high",
+      "probe_score_low",
+      "not_probed",
+      "tier_fits",
+      "tier_below_need",
+      "tier_above_need",
+      "tier_estimated",
+      "cheap",
+      "expensive",
+      "large_context",
+      "fast",
+      "slow",
+      "different_family_from_hunters",
+      "other_provider_backup",
+      "referee_fit",
+      "referee_no_fit",
+      "referee_unanswered",
+      "probe_not_run",
+      "out_soft_now"
+    ],
+    "ProposalStatus": [
+      "queued",
+      "running",
+      "ready",
+      "failed",
+      "applied",
+      "superseded",
+      "cancelled"
+    ],
+    "ProposalWarning": [
+      "no_candidate",
+      "one_backup",
+      "no_backup",
+      "backups_same_provider",
+      "same_family_as_hunters",
+      "unpriced_ignored",
+      "referee_failed_rule_used",
+      "nothing_probed"
+    ],
+    "RankMethod": [
+      "rule",
+      "referee"
     ],
     "Reachability": [
       "network",
@@ -417,6 +683,22 @@
       "false_positive",
       "reverify"
     ],
+    "ScanContinueReason": [
+      "not_allowed",
+      "kind_not_continuable",
+      "not_unfinished",
+      "no_usable_work",
+      "already_continued",
+      "superseded",
+      "too_old",
+      "data_pruned",
+      "project_not_ready",
+      "cap_reached",
+      "no_connector",
+      "no_usable_models",
+      "models_out_of_rotation",
+      "scan_active"
+    ],
     "ScanErrorCode": [
       "repository_not_public",
       "repository_visibility_unknown",
@@ -425,7 +707,8 @@
       "clone_failed",
       "index_failed",
       "no_usable_models",
-      "internal"
+      "internal",
+      "commit_unavailable"
     ],
     "ScanKind": [
       "full",
@@ -461,15 +744,23 @@
       "manual",
       "schedule",
       "bench",
-      "reverify"
+      "reverify",
+      "auto"
     ],
     "ScanUnavailableReason": [
       "no_connector",
       "no_usable_models",
+      "models_out_of_rotation",
       "project_not_ready",
       "cap_reached",
       "scan_active",
       "not_allowed"
+    ],
+    "SeatReason": [
+      "best_score",
+      "other_provider",
+      "next_best",
+      "hand_picked"
     ],
     "SecondFactorMethod": [
       "totp",
@@ -532,6 +823,43 @@
       "skipped_time",
       "cancelled"
     ],
+    "TechCategory": [
+      "language",
+      "runtime",
+      "web_framework",
+      "frontend_framework",
+      "api_style",
+      "orm",
+      "database_driver",
+      "datastore",
+      "auth",
+      "validation",
+      "templating",
+      "queue",
+      "cloud_sdk",
+      "container",
+      "orchestration",
+      "ci",
+      "iac",
+      "test_framework",
+      "package_manager",
+      "build_tool"
+    ],
+    "TechConfidence": [
+      "strong",
+      "declared",
+      "used"
+    ],
+    "TechEvidenceKind": [
+      "manifest_dependency",
+      "lockfile",
+      "file_present",
+      "entry_point",
+      "import",
+      "marker",
+      "config_file",
+      "language"
+    ],
     "TestFramework": [
       "vitest",
       "jest",
@@ -562,6 +890,11 @@
       "rejected",
       "superseded"
     ],
+    "TierSource": [
+      "catalogue",
+      "estimate",
+      "manual"
+    ],
     "TmChangeKind": [
       "added",
       "removed",
@@ -591,6 +924,13 @@
     "TmSensitivity": [
       "sensitive",
       "highly_sensitive"
+    ],
+    "UsageRole": [
+      "primary",
+      "backup_1",
+      "backup_2",
+      "ensemble",
+      "other"
     ],
     "UserInteraction": [
       "none",
@@ -705,6 +1045,18 @@
       "params": "UpdateGithubCredentialParams",
       "result": "GithubCredential"
     },
+    "llm_assignment.apply": {
+      "params": "ApplyAssignmentParams",
+      "result": "AgentConfigsResponse"
+    },
+    "llm_assignment.get": {
+      "params": "AssignmentGetParams",
+      "result": "AssignmentGetResult"
+    },
+    "llm_assignment.propose": {
+      "params": "ProposeAssignmentParams",
+      "result": "AssignmentProposal"
+    },
     "llm_connectors.create": {
       "params": "CreateLlmConnectorRequest",
       "result": "LlmConnector"
@@ -721,6 +1073,18 @@
       "params": "NoParams",
       "result": "LlmConnector[]"
     },
+    "llm_connectors.list_models": {
+      "params": "IdParams",
+      "result": "JobAccepted"
+    },
+    "llm_connectors.provider_models": {
+      "params": "ProviderModelsQuery",
+      "result": "ProviderModelList"
+    },
+    "llm_connectors.put_back": {
+      "params": "IdParams",
+      "result": "ConnectorHealth"
+    },
     "llm_connectors.test": {
       "params": "IdParams",
       "result": "JobAccepted"
@@ -728,6 +1092,10 @@
     "llm_connectors.update": {
       "params": "UpdateLlmConnectorParams",
       "result": "LlmConnector"
+    },
+    "llm_decision_model.set": {
+      "params": "SetDecisionModelParams",
+      "result": "DecisionModelSummary"
     },
     "llm_models.create": {
       "params": "CreateLlmModelRequest",
@@ -737,6 +1105,22 @@
       "params": "IdParams",
       "result": "OkResponse"
     },
+    "llm_models.evaluate": {
+      "params": "EvaluateModelsParams",
+      "result": "EvaluateModelsResult"
+    },
+    "llm_models.evaluate_missing": {
+      "params": "NoParams",
+      "result": "EvaluateMissingResult"
+    },
+    "llm_models.evaluation_cancel": {
+      "params": "EvaluationCancelParams",
+      "result": "ModelEvaluation"
+    },
+    "llm_models.import": {
+      "params": "ImportModelsParams",
+      "result": "ImportModelsResult"
+    },
     "llm_models.import_prices": {
       "params": "ConnectorIdParams",
       "result": "JobAccepted"
@@ -745,9 +1129,25 @@
       "params": "LlmModelListQuery",
       "result": "LlmModel[]"
     },
+    "llm_models.put_back": {
+      "params": "IdParams",
+      "result": "ModelHealth"
+    },
     "llm_models.update": {
       "params": "UpdateLlmModelParams",
       "result": "LlmModel"
+    },
+    "llm_probe.get": {
+      "params": "IdParams",
+      "result": "ProbeRun"
+    },
+    "llm_settings.get": {
+      "params": "NoParams",
+      "result": "LlmSettings"
+    },
+    "llm_settings.update": {
+      "params": "UpdateLlmSettingsParams",
+      "result": "LlmSettings"
     },
     "me.get": {
       "params": "NoParams",
@@ -825,6 +1225,22 @@
       "params": "MemberRefParams",
       "result": "OkResponse"
     },
+    "projects.profile.cancel": {
+      "params": "ProjectIdParams",
+      "result": "OkResponse"
+    },
+    "projects.profile.get": {
+      "params": "ProfileGetParams",
+      "result": "ProfileResponse"
+    },
+    "projects.profile.refresh": {
+      "params": "RefreshProfileParams",
+      "result": "JobAccepted"
+    },
+    "projects.profile.versions": {
+      "params": "ProjectIdParams",
+      "result": "ProfileVersionSummary[]"
+    },
     "projects.registries.delete": {
       "params": "IdParams",
       "result": "OkResponse"
@@ -884,6 +1300,10 @@
     "scans.candidates": {
       "params": "ScanItemsQuery",
       "result": "Page<Candidate>"
+    },
+    "scans.continue": {
+      "params": "ContinueScanParams",
+      "result": "Scan"
     },
     "scans.coverage": {
       "params": "ScanCoverageQuery",
@@ -1011,7 +1431,13 @@
     "llm_connector.tested",
     "llm_model.updated",
     "agent_config.updated",
-    "scan_settings.updated"
+    "scan_settings.updated",
+    "llm_connector.models_listed",
+    "llm_probe.updated",
+    "llm_assignment.updated",
+    "llm_health.changed",
+    "llm_settings.updated",
+    "project.profile.updated"
   ],
   "types": {
     "AdminResetPasswordParams": {
@@ -1048,8 +1474,7 @@
         "global": [
           {
             "agent_group": "mapping",
-            "decision_engine": "systemone",
-            "ensemble_models": [
+            "backups": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1059,7 +1484,8 @@
                 "usable": true
               }
             ],
-            "fallback_models": [
+            "decision_engine": "systemone",
+            "ensemble_models": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1072,6 +1498,14 @@
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
             "max_output_tokens": 1,
+            "primary": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
             "project_id": "09090909-0909-0909-0909-090909090909",
             "updated_at": "2026-12-18T10:00:00Z",
             "updated_by": {
@@ -1084,8 +1518,7 @@
         "project_overrides": [
           {
             "agent_group": "mapping",
-            "decision_engine": "systemone",
-            "ensemble_models": [
+            "backups": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1095,7 +1528,8 @@
                 "usable": true
               }
             ],
-            "fallback_models": [
+            "decision_engine": "systemone",
+            "ensemble_models": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1108,6 +1542,14 @@
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
             "max_output_tokens": 1,
+            "primary": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
             "project_id": "09090909-0909-0909-0909-090909090909",
             "updated_at": "2026-12-18T10:00:00Z",
             "updated_by": {
@@ -1122,8 +1564,7 @@
             "agent_group": "mapping",
             "config": {
               "agent_group": "mapping",
-              "decision_engine": "systemone",
-              "ensemble_models": [
+              "backups": [
                 {
                   "connector_id": "09090909-0909-0909-0909-090909090909",
                   "connector_name": "x",
@@ -1133,7 +1574,8 @@
                   "usable": true
                 }
               ],
-              "fallback_models": [
+              "decision_engine": "systemone",
+              "ensemble_models": [
                 {
                   "connector_id": "09090909-0909-0909-0909-090909090909",
                   "connector_name": "x",
@@ -1146,6 +1588,14 @@
               "id": "09090909-0909-0909-0909-090909090909",
               "max_iterations": 1,
               "max_output_tokens": 1,
+              "primary": {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              },
               "project_id": "09090909-0909-0909-0909-090909090909",
               "updated_at": "2026-12-18T10:00:00Z",
               "updated_by": {
@@ -1165,8 +1615,7 @@
         "global": [
           {
             "agent_group": "mapping",
-            "decision_engine": "systemone",
-            "ensemble_models": [
+            "backups": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1176,7 +1625,8 @@
                 "usable": true
               }
             ],
-            "fallback_models": [
+            "decision_engine": "systemone",
+            "ensemble_models": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1189,6 +1639,14 @@
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
             "max_output_tokens": 1,
+            "primary": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
             "project_id": "09090909-0909-0909-0909-090909090909",
             "updated_at": "2026-12-18T10:00:00Z",
             "updated_by": {
@@ -1201,8 +1659,7 @@
         "project_overrides": [
           {
             "agent_group": "mapping",
-            "decision_engine": "systemone",
-            "ensemble_models": [
+            "backups": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1212,7 +1669,8 @@
                 "usable": true
               }
             ],
-            "fallback_models": [
+            "decision_engine": "systemone",
+            "ensemble_models": [
               {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1225,6 +1683,14 @@
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
             "max_output_tokens": 1,
+            "primary": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
             "project_id": "09090909-0909-0909-0909-090909090909",
             "updated_at": "2026-12-18T10:00:00Z",
             "updated_by": {
@@ -1239,8 +1705,7 @@
             "agent_group": "mapping",
             "config": {
               "agent_group": "mapping",
-              "decision_engine": "systemone",
-              "ensemble_models": [
+              "backups": [
                 {
                   "connector_id": "09090909-0909-0909-0909-090909090909",
                   "connector_name": "x",
@@ -1250,7 +1715,8 @@
                   "usable": true
                 }
               ],
-              "fallback_models": [
+              "decision_engine": "systemone",
+              "ensemble_models": [
                 {
                   "connector_id": "09090909-0909-0909-0909-090909090909",
                   "connector_name": "x",
@@ -1263,6 +1729,14 @@
               "id": "09090909-0909-0909-0909-090909090909",
               "max_iterations": 1,
               "max_output_tokens": 1,
+              "primary": {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              },
               "project_id": "09090909-0909-0909-0909-090909090909",
               "updated_at": "2026-12-18T10:00:00Z",
               "updated_by": {
@@ -1285,8 +1759,7 @@
       "direction": "response",
       "full": {
         "agent_group": "mapping",
-        "decision_engine": "systemone",
-        "ensemble_models": [
+        "backups": [
           {
             "connector_id": "09090909-0909-0909-0909-090909090909",
             "connector_name": "x",
@@ -1296,7 +1769,8 @@
             "usable": true
           }
         ],
-        "fallback_models": [
+        "decision_engine": "systemone",
+        "ensemble_models": [
           {
             "connector_id": "09090909-0909-0909-0909-090909090909",
             "connector_name": "x",
@@ -1309,6 +1783,14 @@
         "id": "09090909-0909-0909-0909-090909090909",
         "max_iterations": 1,
         "max_output_tokens": 1,
+        "primary": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
         "project_id": "09090909-0909-0909-0909-090909090909",
         "updated_at": "2026-12-18T10:00:00Z",
         "updated_by": {
@@ -1319,8 +1801,7 @@
       },
       "minimal": {
         "agent_group": "mapping",
-        "decision_engine": null,
-        "ensemble_models": [
+        "backups": [
           {
             "connector_id": "09090909-0909-0909-0909-090909090909",
             "connector_name": "x",
@@ -1330,7 +1811,8 @@
             "usable": true
           }
         ],
-        "fallback_models": [
+        "decision_engine": null,
+        "ensemble_models": [
           {
             "connector_id": "09090909-0909-0909-0909-090909090909",
             "connector_name": "x",
@@ -1343,6 +1825,14 @@
         "id": "09090909-0909-0909-0909-090909090909",
         "max_iterations": 1,
         "max_output_tokens": null,
+        "primary": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
         "project_id": null,
         "updated_at": "2026-12-18T10:00:00Z",
         "updated_by": null
@@ -1359,6 +1849,53 @@
         "project_id",
         "updated_by"
       ]
+    },
+    "AgentRole": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "needs": {
+          "decision_engine_allowed": true,
+          "min_context_tokens": 1,
+          "min_output_tokens": 1,
+          "optional": true,
+          "preferred_tiers": [
+            "strong"
+          ],
+          "tools": true
+        },
+        "summary": {
+          "cs": "x",
+          "en": "x"
+        },
+        "title": {
+          "cs": "x",
+          "en": "x"
+        }
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "needs": {
+          "decision_engine_allowed": true,
+          "min_context_tokens": 1,
+          "min_output_tokens": 1,
+          "optional": true,
+          "preferred_tiers": [
+            "strong"
+          ],
+          "tools": true
+        },
+        "summary": {
+          "cs": "x",
+          "en": "x"
+        },
+        "title": {
+          "cs": "x",
+          "en": "x"
+        }
+      },
+      "nullable": [],
+      "omittable": []
     },
     "AnalyserHitInfo": {
       "direction": "response",
@@ -1470,6 +2007,54 @@
         "retry_after_seconds"
       ]
     },
+    "ApplyAssignmentGroup": {
+      "direction": "request",
+      "full": {
+        "agent_group": "critic",
+        "backup_model_ids": [
+          "08080808-0808-0808-0808-080808080808"
+        ],
+        "primary_model_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "backup_model_ids": [],
+        "primary_model_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": [
+        "backup_model_ids"
+      ]
+    },
+    "ApplyAssignmentParams": {
+      "direction": "request",
+      "full": {
+        "groups": [
+          {
+            "agent_group": "critic",
+            "backup_model_ids": [
+              "08080808-0808-0808-0808-080808080808"
+            ],
+            "primary_model_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "proposal_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "groups": [
+          {
+            "agent_group": "critic",
+            "backup_model_ids": [
+              "08080808-0808-0808-0808-080808080808"
+            ],
+            "primary_model_id": "09090909-0909-0909-0909-090909090909"
+          }
+        ],
+        "proposal_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "ApproveThreatModelParams": {
       "direction": "request",
       "full": {
@@ -1563,6 +2148,97 @@
         "note"
       ]
     },
+    "ArchitectureMap": {
+      "direction": "response",
+      "full": {
+        "collapsed": true,
+        "edges": [
+          {
+            "from": "x",
+            "kind": "import",
+            "to": "x",
+            "weight": 1
+          }
+        ],
+        "nodes": [
+          {
+            "entry_points": 1,
+            "files": 1,
+            "id": "x",
+            "kind": "module",
+            "label": "x",
+            "language": "x",
+            "parent": "x",
+            "path": "x",
+            "sinks": 1,
+            "tech": [
+              "x"
+            ],
+            "units": 1
+          }
+        ],
+        "omitted": {
+          "edges": 1,
+          "nodes": 1,
+          "routes": 1
+        },
+        "routes": [
+          {
+            "framework": "x",
+            "kind": "x",
+            "method": "x",
+            "node": "x",
+            "route": "x"
+          }
+        ],
+        "version": 1
+      },
+      "minimal": {
+        "collapsed": true,
+        "edges": [
+          {
+            "from": "x",
+            "kind": "import",
+            "to": "x",
+            "weight": 1
+          }
+        ],
+        "nodes": [
+          {
+            "entry_points": 1,
+            "files": 1,
+            "id": "x",
+            "kind": "module",
+            "label": "x",
+            "language": "x",
+            "parent": "x",
+            "path": "x",
+            "sinks": 1,
+            "tech": [
+              "x"
+            ],
+            "units": 1
+          }
+        ],
+        "omitted": {
+          "edges": 1,
+          "nodes": 1,
+          "routes": 1
+        },
+        "routes": [
+          {
+            "framework": "x",
+            "kind": "x",
+            "method": "x",
+            "node": "x",
+            "route": "x"
+          }
+        ],
+        "version": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "AssignFindingParams": {
       "direction": "request",
       "full": {
@@ -1578,6 +2254,375 @@
       ],
       "omittable": [
         "assignee_id"
+      ]
+    },
+    "AssignmentGetParams": {
+      "direction": "request",
+      "full": {
+        "proposal_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "proposal_id": null
+      },
+      "nullable": [
+        "proposal_id"
+      ],
+      "omittable": [
+        "proposal_id"
+      ]
+    },
+    "AssignmentGetResult": {
+      "direction": "response",
+      "full": {
+        "proposal": {
+          "applied_at": "2026-12-18T10:00:00Z",
+          "applied_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "better_groups": [
+            "critic"
+          ],
+          "catalogue_version": "2026-12-20",
+          "cost_ceiling_micros": 1,
+          "cost_spent_micros": 1,
+          "created_at": "2026-12-18T10:00:00Z",
+          "error": "x",
+          "finished_at": "2026-12-18T10:00:00Z",
+          "groups": [
+            {
+              "agent_group": "critic",
+              "backups": [
+                {
+                  "headline": "other_provider",
+                  "model": {
+                    "connector_id": "09090909-0909-0909-0909-090909090909",
+                    "connector_name": "x",
+                    "display_name": "x",
+                    "id": "09090909-0909-0909-0909-090909090909",
+                    "model_name": "x",
+                    "usable": true
+                  },
+                  "reasons": [
+                    "other_provider_backup"
+                  ],
+                  "role": "backup_1",
+                  "score": 1
+                }
+              ],
+              "better": true,
+              "candidates": [
+                {
+                  "excluded": "no_tools",
+                  "facts": {
+                    "aptitude": 1,
+                    "context_tokens": 1,
+                    "family": "x",
+                    "max_output_tokens": 1,
+                    "median_latency_ms": 1,
+                    "price_input": 1,
+                    "price_output": 1,
+                    "supports_json_schema": true,
+                    "supports_tools": true,
+                    "tier": "strong",
+                    "tier_source": "estimate"
+                  },
+                  "model": {
+                    "connector_id": "09090909-0909-0909-0909-090909090909",
+                    "connector_name": "x",
+                    "display_name": "x",
+                    "id": "09090909-0909-0909-0909-090909090909",
+                    "model_name": "x",
+                    "usable": true
+                  },
+                  "rank": 1,
+                  "reasons": [
+                    "tier_fits"
+                  ],
+                  "referee_permille": 1,
+                  "rule_score": 1
+                }
+              ],
+              "primary": {
+                "headline": "other_provider",
+                "model": {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                },
+                "reasons": [
+                  "other_provider_backup"
+                ],
+                "role": "backup_1",
+                "score": 1
+              },
+              "warnings": [
+                "one_backup"
+              ]
+            }
+          ],
+          "id": "09090909-0909-0909-0909-090909090909",
+          "legacy": true,
+          "method": "referee",
+          "method_applied": "rule",
+          "origin": "auto",
+          "rank_rule_version": 2,
+          "referee_model": {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          },
+          "requested_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "status": "ready"
+        }
+      },
+      "minimal": {
+        "proposal": null
+      },
+      "nullable": [
+        "proposal"
+      ],
+      "omittable": [
+        "proposal"
+      ]
+    },
+    "AssignmentProposal": {
+      "direction": "response",
+      "full": {
+        "applied_at": "2026-12-18T10:00:00Z",
+        "applied_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "better_groups": [
+          "critic"
+        ],
+        "catalogue_version": "2026-12-20",
+        "cost_ceiling_micros": 1,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "error": "x",
+        "finished_at": "2026-12-18T10:00:00Z",
+        "groups": [
+          {
+            "agent_group": "critic",
+            "backups": [
+              {
+                "headline": "other_provider",
+                "model": {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                },
+                "reasons": [
+                  "other_provider_backup"
+                ],
+                "role": "backup_1",
+                "score": 1
+              }
+            ],
+            "better": true,
+            "candidates": [
+              {
+                "excluded": "no_tools",
+                "facts": {
+                  "aptitude": 1,
+                  "context_tokens": 1,
+                  "family": "x",
+                  "max_output_tokens": 1,
+                  "median_latency_ms": 1,
+                  "price_input": 1,
+                  "price_output": 1,
+                  "supports_json_schema": true,
+                  "supports_tools": true,
+                  "tier": "strong",
+                  "tier_source": "estimate"
+                },
+                "model": {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                },
+                "rank": 1,
+                "reasons": [
+                  "tier_fits"
+                ],
+                "referee_permille": 1,
+                "rule_score": 1
+              }
+            ],
+            "primary": {
+              "headline": "other_provider",
+              "model": {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              },
+              "reasons": [
+                "other_provider_backup"
+              ],
+              "role": "backup_1",
+              "score": 1
+            },
+            "warnings": [
+              "one_backup"
+            ]
+          }
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "legacy": true,
+        "method": "referee",
+        "method_applied": "rule",
+        "origin": "auto",
+        "rank_rule_version": 2,
+        "referee_model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "status": "ready"
+      },
+      "minimal": {
+        "applied_at": null,
+        "applied_by": null,
+        "better_groups": [
+          "critic"
+        ],
+        "catalogue_version": "2026-12-20",
+        "cost_ceiling_micros": 1,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "error": null,
+        "finished_at": null,
+        "groups": [
+          {
+            "agent_group": "critic",
+            "backups": [
+              {
+                "headline": "other_provider",
+                "model": {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                },
+                "reasons": [
+                  "other_provider_backup"
+                ],
+                "role": "backup_1",
+                "score": 1
+              }
+            ],
+            "better": true,
+            "candidates": [
+              {
+                "excluded": "no_tools",
+                "facts": {
+                  "aptitude": 1,
+                  "context_tokens": 1,
+                  "family": "x",
+                  "max_output_tokens": 1,
+                  "median_latency_ms": 1,
+                  "price_input": 1,
+                  "price_output": 1,
+                  "supports_json_schema": true,
+                  "supports_tools": true,
+                  "tier": "strong",
+                  "tier_source": "estimate"
+                },
+                "model": {
+                  "connector_id": "09090909-0909-0909-0909-090909090909",
+                  "connector_name": "x",
+                  "display_name": "x",
+                  "id": "09090909-0909-0909-0909-090909090909",
+                  "model_name": "x",
+                  "usable": true
+                },
+                "rank": 1,
+                "reasons": [
+                  "tier_fits"
+                ],
+                "referee_permille": 1,
+                "rule_score": 1
+              }
+            ],
+            "primary": {
+              "headline": "other_provider",
+              "model": {
+                "connector_id": "09090909-0909-0909-0909-090909090909",
+                "connector_name": "x",
+                "display_name": "x",
+                "id": "09090909-0909-0909-0909-090909090909",
+                "model_name": "x",
+                "usable": true
+              },
+              "reasons": [
+                "other_provider_backup"
+              ],
+              "role": "backup_1",
+              "score": 1
+            },
+            "warnings": [
+              "one_backup"
+            ]
+          }
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "legacy": true,
+        "method": "referee",
+        "method_applied": null,
+        "origin": "auto",
+        "rank_rule_version": 2,
+        "referee_model": null,
+        "requested_by": null,
+        "status": "ready"
+      },
+      "nullable": [
+        "applied_at",
+        "applied_by",
+        "error",
+        "finished_at",
+        "method_applied",
+        "referee_model",
+        "requested_by"
+      ],
+      "omittable": [
+        "applied_by",
+        "error",
+        "method_applied",
+        "referee_model",
+        "requested_by"
       ]
     },
     "AuditActor": {
@@ -1761,6 +2806,37 @@
         "next_before_id"
       ]
     },
+    "CallFailureRow": {
+      "direction": "response",
+      "full": {
+        "agent_group": "hunters",
+        "calls": 1,
+        "error_class": "insufficient_credit",
+        "http_status": 402,
+        "last_at": "2026-12-18T10:00:00Z",
+        "message": "x",
+        "model_name": "x"
+      },
+      "minimal": {
+        "agent_group": "hunters",
+        "calls": 1,
+        "error_class": null,
+        "http_status": null,
+        "last_at": "2026-12-18T10:00:00Z",
+        "message": null,
+        "model_name": "x"
+      },
+      "nullable": [
+        "error_class",
+        "http_status",
+        "message"
+      ],
+      "omittable": [
+        "error_class",
+        "http_status",
+        "message"
+      ]
+    },
     "Candidate": {
       "direction": "response",
       "full": {
@@ -1806,6 +2882,76 @@
         "symbol"
       ]
     },
+    "CandidateFacts": {
+      "direction": "response",
+      "full": {
+        "aptitude": 1,
+        "context_tokens": 1,
+        "family": "x",
+        "max_output_tokens": 1,
+        "median_latency_ms": 1,
+        "price_input": 1,
+        "price_output": 1,
+        "supports_json_schema": true,
+        "supports_tools": true,
+        "tier": "strong",
+        "tier_source": "estimate"
+      },
+      "minimal": {
+        "aptitude": null,
+        "context_tokens": 1,
+        "family": null,
+        "max_output_tokens": 1,
+        "median_latency_ms": null,
+        "price_input": null,
+        "price_output": null,
+        "supports_json_schema": true,
+        "supports_tools": true,
+        "tier": null,
+        "tier_source": null
+      },
+      "nullable": [
+        "aptitude",
+        "family",
+        "median_latency_ms",
+        "price_input",
+        "price_output",
+        "tier",
+        "tier_source"
+      ],
+      "omittable": [
+        "aptitude",
+        "family",
+        "median_latency_ms",
+        "price_input",
+        "price_output",
+        "tier",
+        "tier_source"
+      ]
+    },
+    "CatalogueMatch": {
+      "direction": "response",
+      "full": {
+        "entry": "x",
+        "family": "x",
+        "open_weights": true,
+        "price_as_of": "2026-12-01",
+        "tier": "efficient"
+      },
+      "minimal": {
+        "entry": "x",
+        "family": "x",
+        "open_weights": true,
+        "price_as_of": null,
+        "tier": "efficient"
+      },
+      "nullable": [
+        "price_as_of"
+      ],
+      "omittable": [
+        "price_as_of"
+      ]
+    },
     "ChangePasswordRequest": {
       "direction": "request",
       "full": {
@@ -1836,6 +2982,54 @@
         "status"
       ]
     },
+    "ConnectorHealth": {
+      "direction": "response",
+      "full": {
+        "back_at": "2026-12-18T10:00:00Z",
+        "back_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "back_via": "admin",
+        "out_count": 1,
+        "out_since": "2026-12-18T10:00:00Z",
+        "out_until": "2026-12-18T10:00:00Z",
+        "reason_class": "insufficient_credit",
+        "reason_http_status": 402,
+        "reason_message": "x",
+        "state": "out_hard"
+      },
+      "minimal": {
+        "back_at": null,
+        "back_by": null,
+        "back_via": null,
+        "out_count": 1,
+        "out_since": null,
+        "out_until": null,
+        "reason_class": null,
+        "reason_http_status": null,
+        "reason_message": null,
+        "state": "out_hard"
+      },
+      "nullable": [
+        "back_at",
+        "back_by",
+        "back_via",
+        "out_since",
+        "out_until",
+        "reason_class",
+        "reason_http_status",
+        "reason_message"
+      ],
+      "omittable": [
+        "back_by",
+        "back_via",
+        "reason_class",
+        "reason_http_status",
+        "reason_message"
+      ]
+    },
     "ConnectorIdParams": {
       "direction": "request",
       "full": {
@@ -1843,6 +3037,17 @@
       },
       "minimal": {
         "connector_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ContinueScanParams": {
+      "direction": "request",
+      "full": {
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "scan_id": "09090909-0909-0909-0909-090909090909"
       },
       "nullable": [],
       "omittable": []
@@ -2190,6 +3395,80 @@
         "note"
       ]
     },
+    "DecisionModelSummary": {
+      "direction": "response",
+      "full": {
+        "decision_source": "catalogue",
+        "evaluation": {
+          "ceiling_micros": 500000,
+          "decision_version": 1,
+          "error_class": "insufficient_credit",
+          "evaluated_at": "2026-12-18T10:00:00Z",
+          "groups": [
+            {
+              "agent_group": "critic",
+              "aptitude": 1,
+              "median_latency_ms": 1
+            }
+          ],
+          "reason": "provider_refused",
+          "requested_at": "2026-12-18T10:00:00Z",
+          "run_id": "09090909-0909-0909-0909-090909090909",
+          "score": 1,
+          "status": "not_evaluated",
+          "version": 1,
+          "waiting_for_provider": true
+        },
+        "health": {
+          "back_at": "2026-12-18T10:00:00Z",
+          "back_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "back_via": "trial",
+          "cause": "model",
+          "out_count": 1,
+          "out_since": "2026-12-18T10:00:00Z",
+          "out_until": "2026-12-18T10:00:00Z",
+          "reason_class": "rate_limited",
+          "reason_http_status": 429,
+          "reason_message": "x",
+          "soft_failures": 1,
+          "state": "out_soft"
+        },
+        "model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "warning": "not_a_decision_model"
+      },
+      "minimal": {
+        "decision_source": null,
+        "evaluation": null,
+        "health": null,
+        "model": null,
+        "warning": null
+      },
+      "nullable": [
+        "decision_source",
+        "evaluation",
+        "health",
+        "model",
+        "warning"
+      ],
+      "omittable": [
+        "decision_source",
+        "evaluation",
+        "health",
+        "model",
+        "warning"
+      ]
+    },
     "DeleteAgentOverrideParams": {
       "direction": "request",
       "full": {
@@ -2378,6 +3657,7 @@
         "decision_mode": "off",
         "isolated_tests": true,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
@@ -2389,6 +3669,7 @@
         "decision_mode": "off",
         "isolated_tests": true,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": null,
         "tools_only_scans_per_day": 1,
@@ -2430,6 +3711,116 @@
           "request_id": "req-1",
           "retry_after_seconds": 30
         }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EvaluateMissingResult": {
+      "direction": "response",
+      "full": {
+        "ceiling_total_micros": 1,
+        "queued": 1
+      },
+      "minimal": {
+        "ceiling_total_micros": 1,
+        "queued": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EvaluateModelsParams": {
+      "direction": "request",
+      "full": {
+        "ceiling_micros": 500000,
+        "model_ids": [
+          "09090909-0909-0909-0909-090909090909"
+        ]
+      },
+      "minimal": {
+        "ceiling_micros": null,
+        "model_ids": [
+          "09090909-0909-0909-0909-090909090909"
+        ]
+      },
+      "nullable": [
+        "ceiling_micros"
+      ],
+      "omittable": [
+        "ceiling_micros"
+      ]
+    },
+    "EvaluateModelsResult": {
+      "direction": "response",
+      "full": {
+        "queued": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "refused": [
+          {
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "reason": "unpriced"
+          }
+        ]
+      },
+      "minimal": {
+        "queued": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "refused": [
+          {
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "reason": "unpriced"
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EvaluateRefusal": {
+      "direction": "response",
+      "full": {
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "unpriced"
+      },
+      "minimal": {
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "reason": "unpriced"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EvaluationCancelParams": {
+      "direction": "request",
+      "full": {
+        "model_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "model_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "EvaluationCounts": {
+      "direction": "response",
+      "full": {
+        "evaluated": 1,
+        "missing": 1,
+        "none": 1,
+        "not_evaluated": 1,
+        "outdated": 1,
+        "queued": 1,
+        "running": 1,
+        "waiting_for_price": 1
+      },
+      "minimal": {
+        "evaluated": 1,
+        "missing": 1,
+        "none": 1,
+        "not_evaluated": 1,
+        "outdated": 1,
+        "queued": 1,
+        "running": 1,
+        "waiting_for_price": 1
       },
       "nullable": [],
       "omittable": []
@@ -3601,6 +4992,33 @@
         "last_result"
       ]
     },
+    "FocusArea": {
+      "direction": "response",
+      "full": {
+        "classes": [
+          "injection"
+        ],
+        "node_ids": [
+          "x"
+        ],
+        "priority": 1,
+        "reason": "x",
+        "title": "x"
+      },
+      "minimal": {
+        "classes": [
+          "injection"
+        ],
+        "node_ids": [
+          "x"
+        ],
+        "priority": 1,
+        "reason": "x",
+        "title": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "GithubCredential": {
       "direction": "response",
       "full": {
@@ -3658,6 +5076,165 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "GroupEvaluation": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "aptitude": 1,
+        "median_latency_ms": 1
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "aptitude": 1,
+        "median_latency_ms": null
+      },
+      "nullable": [
+        "median_latency_ms"
+      ],
+      "omittable": [
+        "median_latency_ms"
+      ]
+    },
+    "GroupProposal": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "backups": [
+          {
+            "headline": "other_provider",
+            "model": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
+            "reasons": [
+              "other_provider_backup"
+            ],
+            "role": "backup_1",
+            "score": 1
+          }
+        ],
+        "better": true,
+        "candidates": [
+          {
+            "excluded": "no_tools",
+            "facts": {
+              "aptitude": 1,
+              "context_tokens": 1,
+              "family": "x",
+              "max_output_tokens": 1,
+              "median_latency_ms": 1,
+              "price_input": 1,
+              "price_output": 1,
+              "supports_json_schema": true,
+              "supports_tools": true,
+              "tier": "strong",
+              "tier_source": "estimate"
+            },
+            "model": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
+            "rank": 1,
+            "reasons": [
+              "tier_fits"
+            ],
+            "referee_permille": 1,
+            "rule_score": 1
+          }
+        ],
+        "primary": {
+          "headline": "other_provider",
+          "model": {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          },
+          "reasons": [
+            "other_provider_backup"
+          ],
+          "role": "backup_1",
+          "score": 1
+        },
+        "warnings": [
+          "one_backup"
+        ]
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "backups": [
+          {
+            "headline": "other_provider",
+            "model": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
+            "reasons": [
+              "other_provider_backup"
+            ],
+            "role": "backup_1",
+            "score": 1
+          }
+        ],
+        "better": true,
+        "candidates": [
+          {
+            "excluded": "no_tools",
+            "facts": {
+              "aptitude": 1,
+              "context_tokens": 1,
+              "family": "x",
+              "max_output_tokens": 1,
+              "median_latency_ms": 1,
+              "price_input": 1,
+              "price_output": 1,
+              "supports_json_schema": true,
+              "supports_tools": true,
+              "tier": "strong",
+              "tier_source": "estimate"
+            },
+            "model": {
+              "connector_id": "09090909-0909-0909-0909-090909090909",
+              "connector_name": "x",
+              "display_name": "x",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "model_name": "x",
+              "usable": true
+            },
+            "rank": 1,
+            "reasons": [
+              "tier_fits"
+            ],
+            "referee_permille": 1,
+            "rule_score": 1
+          }
+        ],
+        "primary": null,
+        "warnings": [
+          "one_backup"
+        ]
+      },
+      "nullable": [
+        "primary"
+      ],
+      "omittable": [
+        "primary"
+      ]
     },
     "HealthResponse": {
       "direction": "response",
@@ -3720,6 +5297,246 @@
       "nullable": [],
       "omittable": []
     },
+    "ImportModelItem": {
+      "direction": "request",
+      "full": {
+        "enabled": true,
+        "model_name": "x"
+      },
+      "minimal": {
+        "enabled": null,
+        "model_name": "x"
+      },
+      "nullable": [
+        "enabled"
+      ],
+      "omittable": [
+        "enabled"
+      ]
+    },
+    "ImportModelsParams": {
+      "direction": "request",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "models": [
+          {
+            "enabled": true,
+            "model_name": "x"
+          }
+        ],
+        "self_hosted_zero_price": true
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "models": [
+          {
+            "enabled": true,
+            "model_name": "x"
+          }
+        ],
+        "self_hosted_zero_price": null
+      },
+      "nullable": [
+        "self_hosted_zero_price"
+      ],
+      "omittable": [
+        "self_hosted_zero_price"
+      ]
+    },
+    "ImportModelsResult": {
+      "direction": "response",
+      "full": {
+        "evaluation_queued": 1,
+        "imported": [
+          {
+            "catalogue_entry": "x",
+            "catalogue_version": "x",
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "context_tokens": 1,
+            "created_at": "2026-12-18T10:00:00Z",
+            "decision_source": "manual",
+            "display_name": "x",
+            "enabled": true,
+            "evaluation": {
+              "ceiling_micros": 500000,
+              "decision_version": 1,
+              "error_class": "insufficient_credit",
+              "evaluated_at": "2026-12-18T10:00:00Z",
+              "groups": [
+                {
+                  "agent_group": "critic",
+                  "aptitude": 1,
+                  "median_latency_ms": 1
+                }
+              ],
+              "reason": "provider_refused",
+              "requested_at": "2026-12-18T10:00:00Z",
+              "run_id": "09090909-0909-0909-0909-090909090909",
+              "score": 1,
+              "status": "not_evaluated",
+              "version": 1,
+              "waiting_for_provider": true
+            },
+            "family": "x",
+            "health": {
+              "back_at": "2026-12-18T10:00:00Z",
+              "back_by": {
+                "display_name": "Alice",
+                "id": "01010101-0101-0101-0101-010101010101",
+                "username": "alice"
+              },
+              "back_via": "trial",
+              "cause": "model",
+              "out_count": 1,
+              "out_since": "2026-12-18T10:00:00Z",
+              "out_until": "2026-12-18T10:00:00Z",
+              "reason_class": "rate_limited",
+              "reason_http_status": 429,
+              "reason_message": "x",
+              "soft_failures": 1,
+              "state": "out_soft"
+            },
+            "id": "09090909-0909-0909-0909-090909090909",
+            "marked_decision": true,
+            "max_output_tokens": 1,
+            "model_name": "x",
+            "param_sources": {
+              "context_tokens": "manual",
+              "max_output_tokens": "manual",
+              "prices": "manual",
+              "supports_json_schema": "manual",
+              "supports_sampling_params": "manual",
+              "supports_seed": "manual",
+              "supports_tools": "manual"
+            },
+            "price_as_of": "2026-12-01",
+            "price_cache_read": 1,
+            "price_cache_write": 1,
+            "price_input": 1,
+            "price_output": 1,
+            "price_source": "manual",
+            "price_updated_at": "2026-12-18T10:00:00Z",
+            "supports_json_schema": true,
+            "supports_sampling_params": true,
+            "supports_seed": true,
+            "supports_tools": true,
+            "tier": "strong",
+            "tier_source": "catalogue",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "weights_digest": "x"
+          }
+        ],
+        "skipped": [
+          {
+            "model_name": "x",
+            "reason": "already_imported"
+          }
+        ]
+      },
+      "minimal": {
+        "evaluation_queued": 1,
+        "imported": [
+          {
+            "catalogue_entry": "x",
+            "catalogue_version": "x",
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "context_tokens": 1,
+            "created_at": "2026-12-18T10:00:00Z",
+            "decision_source": "manual",
+            "display_name": "x",
+            "enabled": true,
+            "evaluation": {
+              "ceiling_micros": 500000,
+              "decision_version": 1,
+              "error_class": "insufficient_credit",
+              "evaluated_at": "2026-12-18T10:00:00Z",
+              "groups": [
+                {
+                  "agent_group": "critic",
+                  "aptitude": 1,
+                  "median_latency_ms": 1
+                }
+              ],
+              "reason": "provider_refused",
+              "requested_at": "2026-12-18T10:00:00Z",
+              "run_id": "09090909-0909-0909-0909-090909090909",
+              "score": 1,
+              "status": "not_evaluated",
+              "version": 1,
+              "waiting_for_provider": true
+            },
+            "family": "x",
+            "health": {
+              "back_at": "2026-12-18T10:00:00Z",
+              "back_by": {
+                "display_name": "Alice",
+                "id": "01010101-0101-0101-0101-010101010101",
+                "username": "alice"
+              },
+              "back_via": "trial",
+              "cause": "model",
+              "out_count": 1,
+              "out_since": "2026-12-18T10:00:00Z",
+              "out_until": "2026-12-18T10:00:00Z",
+              "reason_class": "rate_limited",
+              "reason_http_status": 429,
+              "reason_message": "x",
+              "soft_failures": 1,
+              "state": "out_soft"
+            },
+            "id": "09090909-0909-0909-0909-090909090909",
+            "marked_decision": true,
+            "max_output_tokens": 1,
+            "model_name": "x",
+            "param_sources": {
+              "context_tokens": "manual",
+              "max_output_tokens": "manual",
+              "prices": "manual",
+              "supports_json_schema": "manual",
+              "supports_sampling_params": "manual",
+              "supports_seed": "manual",
+              "supports_tools": "manual"
+            },
+            "price_as_of": "2026-12-01",
+            "price_cache_read": 1,
+            "price_cache_write": 1,
+            "price_input": 1,
+            "price_output": 1,
+            "price_source": "manual",
+            "price_updated_at": "2026-12-18T10:00:00Z",
+            "supports_json_schema": true,
+            "supports_sampling_params": true,
+            "supports_seed": true,
+            "supports_tools": true,
+            "tier": "strong",
+            "tier_source": "catalogue",
+            "updated_at": "2026-12-18T10:00:00Z",
+            "weights_digest": "x"
+          }
+        ],
+        "skipped": [
+          {
+            "model_name": "x",
+            "reason": "already_imported"
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ImportSkipped": {
+      "direction": "response",
+      "full": {
+        "model_name": "x",
+        "reason": "already_imported"
+      },
+      "minimal": {
+        "model_name": "x",
+        "reason": "already_imported"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "JobAccepted": {
       "direction": "response",
       "full": {
@@ -3731,15 +5548,72 @@
       "nullable": [],
       "omittable": []
     },
+    "KindCount": {
+      "direction": "response",
+      "full": {
+        "count": 1,
+        "kind": "x"
+      },
+      "minimal": {
+        "count": 1,
+        "kind": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "LanguageStat": {
+      "direction": "response",
+      "full": {
+        "files": 1,
+        "language": "x",
+        "lines": 1
+      },
+      "minimal": {
+        "files": 1,
+        "language": "x",
+        "lines": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "LlmCallFailure": {
+      "direction": "response",
+      "full": {
+        "at": "2026-12-18T10:00:00Z",
+        "error_class": "insufficient_credit",
+        "http_status": 402,
+        "message": "x",
+        "model_name": "x"
+      },
+      "minimal": {
+        "at": "2026-12-18T10:00:00Z",
+        "error_class": "insufficient_credit",
+        "http_status": null,
+        "message": null,
+        "model_name": "x"
+      },
+      "nullable": [
+        "http_status",
+        "message"
+      ],
+      "omittable": [
+        "http_status",
+        "message"
+      ]
+    },
     "LlmCallInfo": {
       "direction": "response",
       "full": {
         "agent_group": "mapping",
         "attempt": 1,
+        "chain_position": 1,
         "cost_micros": 1,
         "cost_source": "computed",
         "created_at": "2026-12-18T10:00:00Z",
+        "error_class": "auth",
+        "error_message": "x",
         "has_payload": true,
+        "http_status": 401,
         "id": 1,
         "input_tokens": 1,
         "latency_ms": 1,
@@ -3750,15 +5624,20 @@
         "prompt_version": "x",
         "seed_applied": true,
         "task_id": "09090909-0909-0909-0909-090909090909",
-        "temperature_applied": true
+        "temperature_applied": true,
+        "trial": true
       },
       "minimal": {
         "agent_group": "mapping",
         "attempt": 1,
+        "chain_position": null,
         "cost_micros": 1,
         "cost_source": "computed",
         "created_at": "2026-12-18T10:00:00Z",
+        "error_class": null,
+        "error_message": null,
         "has_payload": true,
+        "http_status": null,
         "id": 1,
         "input_tokens": null,
         "latency_ms": 1,
@@ -3769,14 +5648,23 @@
         "prompt_version": "x",
         "seed_applied": true,
         "task_id": null,
-        "temperature_applied": true
+        "temperature_applied": true,
+        "trial": true
       },
       "nullable": [
+        "chain_position",
+        "error_class",
+        "error_message",
+        "http_status",
         "input_tokens",
         "output_tokens",
         "task_id"
       ],
       "omittable": [
+        "chain_position",
+        "error_class",
+        "error_message",
+        "http_status",
         "input_tokens",
         "output_tokens",
         "task_id"
@@ -3810,10 +5698,14 @@
           {
             "agent_group": "mapping",
             "attempt": 1,
+            "chain_position": 1,
             "cost_micros": 1,
             "cost_source": "computed",
             "created_at": "2026-12-18T10:00:00Z",
+            "error_class": "auth",
+            "error_message": "x",
             "has_payload": true,
+            "http_status": 401,
             "id": 1,
             "input_tokens": 1,
             "latency_ms": 1,
@@ -3824,7 +5716,8 @@
             "prompt_version": "x",
             "seed_applied": true,
             "task_id": "09090909-0909-0909-0909-090909090909",
-            "temperature_applied": true
+            "temperature_applied": true,
+            "trial": true
           }
         ],
         "next_before_id": 1
@@ -3834,10 +5727,14 @@
           {
             "agent_group": "mapping",
             "attempt": 1,
+            "chain_position": 1,
             "cost_micros": 1,
             "cost_source": "computed",
             "created_at": "2026-12-18T10:00:00Z",
+            "error_class": "auth",
+            "error_message": "x",
             "has_payload": true,
+            "http_status": 401,
             "id": 1,
             "input_tokens": 1,
             "latency_ms": 1,
@@ -3848,7 +5745,8 @@
             "prompt_version": "x",
             "seed_applied": true,
             "task_id": "09090909-0909-0909-0909-090909090909",
-            "temperature_applied": true
+            "temperature_applied": true,
+            "trial": true
           }
         ],
         "next_before_id": null
@@ -3873,9 +5771,32 @@
           "username": "alice"
         },
         "enabled": true,
+        "health": {
+          "back_at": "2026-12-18T10:00:00Z",
+          "back_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "back_via": "admin",
+          "out_count": 1,
+          "out_since": "2026-12-18T10:00:00Z",
+          "out_until": "2026-12-18T10:00:00Z",
+          "reason_class": "insufficient_credit",
+          "reason_http_status": 402,
+          "reason_message": "x",
+          "state": "out_hard"
+        },
         "id": "09090909-0909-0909-0909-090909090909",
         "key_hint": "x",
         "kind": "openai_compat",
+        "last_failure": {
+          "at": "2026-12-18T10:00:00Z",
+          "error_class": "insufficient_credit",
+          "http_status": 402,
+          "message": "x",
+          "model_name": "x"
+        },
         "last_test_details": {
           "k": 1
         },
@@ -3895,9 +5816,26 @@
         "created_at": "2026-12-18T10:00:00Z",
         "created_by": null,
         "enabled": true,
+        "health": {
+          "back_at": "2026-12-18T10:00:00Z",
+          "back_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "back_via": "admin",
+          "out_count": 1,
+          "out_since": "2026-12-18T10:00:00Z",
+          "out_until": "2026-12-18T10:00:00Z",
+          "reason_class": "insufficient_credit",
+          "reason_http_status": 402,
+          "reason_message": "x",
+          "state": "out_hard"
+        },
         "id": "09090909-0909-0909-0909-090909090909",
         "key_hint": null,
         "kind": "openai_compat",
+        "last_failure": null,
         "last_test_details": null,
         "last_test_status": "untested",
         "last_tested_at": null,
@@ -3912,6 +5850,7 @@
         "anthropic_version",
         "created_by",
         "key_hint",
+        "last_failure",
         "last_test_details",
         "last_tested_at",
         "systemone_path"
@@ -3920,6 +5859,7 @@
         "anthropic_version",
         "created_by",
         "key_hint",
+        "last_failure",
         "last_test_details",
         "systemone_path"
       ]
@@ -3927,14 +5867,67 @@
     "LlmModel": {
       "direction": "response",
       "full": {
+        "catalogue_entry": "x",
+        "catalogue_version": "x",
         "connector_id": "09090909-0909-0909-0909-090909090909",
         "context_tokens": 1,
         "created_at": "2026-12-18T10:00:00Z",
+        "decision_source": "manual",
         "display_name": "x",
         "enabled": true,
+        "evaluation": {
+          "ceiling_micros": 500000,
+          "decision_version": 1,
+          "error_class": "insufficient_credit",
+          "evaluated_at": "2026-12-18T10:00:00Z",
+          "groups": [
+            {
+              "agent_group": "critic",
+              "aptitude": 1,
+              "median_latency_ms": 1
+            }
+          ],
+          "reason": "provider_refused",
+          "requested_at": "2026-12-18T10:00:00Z",
+          "run_id": "09090909-0909-0909-0909-090909090909",
+          "score": 1,
+          "status": "not_evaluated",
+          "version": 1,
+          "waiting_for_provider": true
+        },
+        "family": "x",
+        "health": {
+          "back_at": "2026-12-18T10:00:00Z",
+          "back_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "back_via": "trial",
+          "cause": "model",
+          "out_count": 1,
+          "out_since": "2026-12-18T10:00:00Z",
+          "out_until": "2026-12-18T10:00:00Z",
+          "reason_class": "rate_limited",
+          "reason_http_status": 429,
+          "reason_message": "x",
+          "soft_failures": 1,
+          "state": "out_soft"
+        },
         "id": "09090909-0909-0909-0909-090909090909",
+        "marked_decision": true,
         "max_output_tokens": 1,
         "model_name": "x",
+        "param_sources": {
+          "context_tokens": "manual",
+          "max_output_tokens": "manual",
+          "prices": "manual",
+          "supports_json_schema": "manual",
+          "supports_sampling_params": "manual",
+          "supports_seed": "manual",
+          "supports_tools": "manual"
+        },
+        "price_as_of": "2026-12-01",
         "price_cache_read": 1,
         "price_cache_write": 1,
         "price_input": 1,
@@ -3945,18 +5938,73 @@
         "supports_sampling_params": true,
         "supports_seed": true,
         "supports_tools": true,
+        "tier": "strong",
+        "tier_source": "catalogue",
         "updated_at": "2026-12-18T10:00:00Z",
         "weights_digest": "x"
       },
       "minimal": {
+        "catalogue_entry": null,
+        "catalogue_version": null,
         "connector_id": "09090909-0909-0909-0909-090909090909",
         "context_tokens": 1,
         "created_at": "2026-12-18T10:00:00Z",
+        "decision_source": null,
         "display_name": "x",
         "enabled": true,
+        "evaluation": {
+          "ceiling_micros": 500000,
+          "decision_version": 1,
+          "error_class": "insufficient_credit",
+          "evaluated_at": "2026-12-18T10:00:00Z",
+          "groups": [
+            {
+              "agent_group": "critic",
+              "aptitude": 1,
+              "median_latency_ms": 1
+            }
+          ],
+          "reason": "provider_refused",
+          "requested_at": "2026-12-18T10:00:00Z",
+          "run_id": "09090909-0909-0909-0909-090909090909",
+          "score": 1,
+          "status": "not_evaluated",
+          "version": 1,
+          "waiting_for_provider": true
+        },
+        "family": null,
+        "health": {
+          "back_at": "2026-12-18T10:00:00Z",
+          "back_by": {
+            "display_name": "Alice",
+            "id": "01010101-0101-0101-0101-010101010101",
+            "username": "alice"
+          },
+          "back_via": "trial",
+          "cause": "model",
+          "out_count": 1,
+          "out_since": "2026-12-18T10:00:00Z",
+          "out_until": "2026-12-18T10:00:00Z",
+          "reason_class": "rate_limited",
+          "reason_http_status": 429,
+          "reason_message": "x",
+          "soft_failures": 1,
+          "state": "out_soft"
+        },
         "id": "09090909-0909-0909-0909-090909090909",
+        "marked_decision": true,
         "max_output_tokens": 1,
         "model_name": "x",
+        "param_sources": {
+          "context_tokens": "manual",
+          "max_output_tokens": "manual",
+          "prices": "manual",
+          "supports_json_schema": "manual",
+          "supports_sampling_params": "manual",
+          "supports_seed": "manual",
+          "supports_tools": "manual"
+        },
+        "price_as_of": null,
         "price_cache_read": null,
         "price_cache_write": null,
         "price_input": null,
@@ -3967,22 +6015,38 @@
         "supports_sampling_params": true,
         "supports_seed": true,
         "supports_tools": true,
+        "tier": null,
+        "tier_source": null,
         "updated_at": "2026-12-18T10:00:00Z",
         "weights_digest": null
       },
       "nullable": [
+        "catalogue_entry",
+        "catalogue_version",
+        "decision_source",
+        "family",
+        "price_as_of",
         "price_cache_read",
         "price_cache_write",
         "price_input",
         "price_output",
         "price_updated_at",
+        "tier",
+        "tier_source",
         "weights_digest"
       ],
       "omittable": [
+        "catalogue_entry",
+        "catalogue_version",
+        "decision_source",
+        "family",
+        "price_as_of",
         "price_cache_read",
         "price_cache_write",
         "price_input",
         "price_output",
+        "tier",
+        "tier_source",
         "weights_digest"
       ]
     },
@@ -4035,6 +6099,257 @@
       "nullable": [],
       "omittable": []
     },
+    "LlmRefusal": {
+      "direction": "response",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "error_class": "model_not_found",
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x"
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "error_class": "model_not_found",
+        "model_id": null,
+        "model_name": null
+      },
+      "nullable": [
+        "model_id",
+        "model_name"
+      ],
+      "omittable": [
+        "model_id",
+        "model_name"
+      ]
+    },
+    "LlmSettings": {
+      "direction": "response",
+      "full": {
+        "auto_evaluate": true,
+        "better_proposal_id": "09090909-0909-0909-0909-090909090909",
+        "catalogue_version": "2026-12-20",
+        "ceiling_max_micros": 5000000,
+        "ceiling_min_micros": 50000,
+        "configured_groups": [
+          "critic"
+        ],
+        "counts": {
+          "evaluated": 1,
+          "missing": 1,
+          "none": 1,
+          "not_evaluated": 1,
+          "outdated": 1,
+          "queued": 1,
+          "running": 1,
+          "waiting_for_price": 1
+        },
+        "decision_model": {
+          "decision_source": "catalogue",
+          "evaluation": {
+            "ceiling_micros": 500000,
+            "decision_version": 1,
+            "error_class": "insufficient_credit",
+            "evaluated_at": "2026-12-18T10:00:00Z",
+            "groups": [
+              {
+                "agent_group": "critic",
+                "aptitude": 1,
+                "median_latency_ms": 1
+              }
+            ],
+            "reason": "provider_refused",
+            "requested_at": "2026-12-18T10:00:00Z",
+            "run_id": "09090909-0909-0909-0909-090909090909",
+            "score": 1,
+            "status": "not_evaluated",
+            "version": 1,
+            "waiting_for_provider": true
+          },
+          "health": {
+            "back_at": "2026-12-18T10:00:00Z",
+            "back_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "back_via": "trial",
+            "cause": "model",
+            "out_count": 1,
+            "out_since": "2026-12-18T10:00:00Z",
+            "out_until": "2026-12-18T10:00:00Z",
+            "reason_class": "rate_limited",
+            "reason_http_status": 429,
+            "reason_message": "x",
+            "soft_failures": 1,
+            "state": "out_soft"
+          },
+          "model": {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          },
+          "warning": "not_a_decision_model"
+        },
+        "decision_probe_version": 1,
+        "evaluation_ceiling_micros": 500000,
+        "evaluation_spent_30d_micros": 1,
+        "probe_version": 1,
+        "rank_rule_version": 2,
+        "roles": [
+          {
+            "agent_group": "critic",
+            "needs": {
+              "decision_engine_allowed": true,
+              "min_context_tokens": 1,
+              "min_output_tokens": 1,
+              "optional": true,
+              "preferred_tiers": [
+                "strong"
+              ],
+              "tools": true
+            },
+            "summary": {
+              "cs": "x",
+              "en": "x"
+            },
+            "title": {
+              "cs": "x",
+              "en": "x"
+            }
+          }
+        ],
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        }
+      },
+      "minimal": {
+        "auto_evaluate": true,
+        "better_proposal_id": null,
+        "catalogue_version": "2026-12-20",
+        "ceiling_max_micros": 5000000,
+        "ceiling_min_micros": 50000,
+        "configured_groups": [
+          "critic"
+        ],
+        "counts": {
+          "evaluated": 1,
+          "missing": 1,
+          "none": 1,
+          "not_evaluated": 1,
+          "outdated": 1,
+          "queued": 1,
+          "running": 1,
+          "waiting_for_price": 1
+        },
+        "decision_model": {
+          "decision_source": "catalogue",
+          "evaluation": {
+            "ceiling_micros": 500000,
+            "decision_version": 1,
+            "error_class": "insufficient_credit",
+            "evaluated_at": "2026-12-18T10:00:00Z",
+            "groups": [
+              {
+                "agent_group": "critic",
+                "aptitude": 1,
+                "median_latency_ms": 1
+              }
+            ],
+            "reason": "provider_refused",
+            "requested_at": "2026-12-18T10:00:00Z",
+            "run_id": "09090909-0909-0909-0909-090909090909",
+            "score": 1,
+            "status": "not_evaluated",
+            "version": 1,
+            "waiting_for_provider": true
+          },
+          "health": {
+            "back_at": "2026-12-18T10:00:00Z",
+            "back_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            },
+            "back_via": "trial",
+            "cause": "model",
+            "out_count": 1,
+            "out_since": "2026-12-18T10:00:00Z",
+            "out_until": "2026-12-18T10:00:00Z",
+            "reason_class": "rate_limited",
+            "reason_http_status": 429,
+            "reason_message": "x",
+            "soft_failures": 1,
+            "state": "out_soft"
+          },
+          "model": {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          },
+          "warning": "not_a_decision_model"
+        },
+        "decision_probe_version": 1,
+        "evaluation_ceiling_micros": 500000,
+        "evaluation_spent_30d_micros": 1,
+        "probe_version": 1,
+        "rank_rule_version": 2,
+        "roles": [
+          {
+            "agent_group": "critic",
+            "needs": {
+              "decision_engine_allowed": true,
+              "min_context_tokens": 1,
+              "min_output_tokens": 1,
+              "optional": true,
+              "preferred_tiers": [
+                "strong"
+              ],
+              "tools": true
+            },
+            "summary": {
+              "cs": "x",
+              "en": "x"
+            },
+            "title": {
+              "cs": "x",
+              "en": "x"
+            }
+          }
+        ],
+        "updated_at": "2026-12-18T10:00:00Z",
+        "updated_by": null
+      },
+      "nullable": [
+        "better_proposal_id",
+        "updated_by"
+      ],
+      "omittable": [
+        "better_proposal_id",
+        "updated_by"
+      ]
+    },
+    "LocalizedText": {
+      "direction": "response",
+      "full": {
+        "cs": "x",
+        "en": "x"
+      },
+      "minimal": {
+        "cs": "x",
+        "en": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "LoginResponse": {
       "direction": "response",
       "full": {
@@ -4078,6 +6393,108 @@
       "omittable": [
         "me",
         "second_factor_methods"
+      ]
+    },
+    "MapEdge": {
+      "direction": "response",
+      "full": {
+        "from": "x",
+        "kind": "import",
+        "to": "x",
+        "weight": 1
+      },
+      "minimal": {
+        "from": "x",
+        "kind": "import",
+        "to": "x",
+        "weight": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "MapNode": {
+      "direction": "response",
+      "full": {
+        "entry_points": 1,
+        "files": 1,
+        "id": "x",
+        "kind": "module",
+        "label": "x",
+        "language": "x",
+        "parent": "x",
+        "path": "x",
+        "sinks": 1,
+        "tech": [
+          "x"
+        ],
+        "units": 1
+      },
+      "minimal": {
+        "entry_points": 1,
+        "files": 1,
+        "id": "x",
+        "kind": "module",
+        "label": "x",
+        "language": null,
+        "parent": null,
+        "path": null,
+        "sinks": 1,
+        "tech": [
+          "x"
+        ],
+        "units": 1
+      },
+      "nullable": [
+        "language",
+        "parent",
+        "path"
+      ],
+      "omittable": [
+        "language",
+        "parent",
+        "path"
+      ]
+    },
+    "MapOmitted": {
+      "direction": "response",
+      "full": {
+        "edges": 1,
+        "nodes": 1,
+        "routes": 1
+      },
+      "minimal": {
+        "edges": 1,
+        "nodes": 1,
+        "routes": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "MapRoute": {
+      "direction": "response",
+      "full": {
+        "framework": "x",
+        "kind": "x",
+        "method": "x",
+        "node": "x",
+        "route": "x"
+      },
+      "minimal": {
+        "framework": null,
+        "kind": "x",
+        "method": null,
+        "node": "x",
+        "route": null
+      },
+      "nullable": [
+        "framework",
+        "method",
+        "route"
+      ],
+      "omittable": [
+        "framework",
+        "method",
+        "route"
       ]
     },
     "MeResponse": {
@@ -4150,6 +6567,181 @@
       "nullable": [],
       "omittable": []
     },
+    "ModelAptitude": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "cost_micros": 1,
+        "measured_at": "2026-12-18T10:00:00Z",
+        "median_latency_ms": 1,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "passed": 1,
+        "run_id": "09090909-0909-0909-0909-090909090909",
+        "score": 1,
+        "tasks": 1
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "cost_micros": 1,
+        "measured_at": "2026-12-18T10:00:00Z",
+        "median_latency_ms": null,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "passed": 1,
+        "run_id": "09090909-0909-0909-0909-090909090909",
+        "score": 1,
+        "tasks": 1
+      },
+      "nullable": [
+        "median_latency_ms"
+      ],
+      "omittable": [
+        "median_latency_ms"
+      ]
+    },
+    "ModelEvaluation": {
+      "direction": "response",
+      "full": {
+        "ceiling_micros": 500000,
+        "decision_version": 1,
+        "error_class": "insufficient_credit",
+        "evaluated_at": "2026-12-18T10:00:00Z",
+        "groups": [
+          {
+            "agent_group": "critic",
+            "aptitude": 1,
+            "median_latency_ms": 1
+          }
+        ],
+        "reason": "provider_refused",
+        "requested_at": "2026-12-18T10:00:00Z",
+        "run_id": "09090909-0909-0909-0909-090909090909",
+        "score": 1,
+        "status": "not_evaluated",
+        "version": 1,
+        "waiting_for_provider": true
+      },
+      "minimal": {
+        "ceiling_micros": null,
+        "decision_version": null,
+        "error_class": null,
+        "evaluated_at": null,
+        "groups": [
+          {
+            "agent_group": "critic",
+            "aptitude": 1,
+            "median_latency_ms": 1
+          }
+        ],
+        "reason": null,
+        "requested_at": null,
+        "run_id": null,
+        "score": null,
+        "status": "not_evaluated",
+        "version": null,
+        "waiting_for_provider": true
+      },
+      "nullable": [
+        "ceiling_micros",
+        "decision_version",
+        "error_class",
+        "evaluated_at",
+        "reason",
+        "requested_at",
+        "run_id",
+        "score",
+        "version"
+      ],
+      "omittable": [
+        "ceiling_micros",
+        "decision_version",
+        "error_class",
+        "reason",
+        "run_id",
+        "score",
+        "version"
+      ]
+    },
+    "ModelHealth": {
+      "direction": "response",
+      "full": {
+        "back_at": "2026-12-18T10:00:00Z",
+        "back_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "back_via": "trial",
+        "cause": "model",
+        "out_count": 1,
+        "out_since": "2026-12-18T10:00:00Z",
+        "out_until": "2026-12-18T10:00:00Z",
+        "reason_class": "rate_limited",
+        "reason_http_status": 429,
+        "reason_message": "x",
+        "soft_failures": 1,
+        "state": "out_soft"
+      },
+      "minimal": {
+        "back_at": null,
+        "back_by": null,
+        "back_via": null,
+        "cause": null,
+        "out_count": 1,
+        "out_since": null,
+        "out_until": null,
+        "reason_class": null,
+        "reason_http_status": null,
+        "reason_message": null,
+        "soft_failures": 1,
+        "state": "out_soft"
+      },
+      "nullable": [
+        "back_at",
+        "back_by",
+        "back_via",
+        "cause",
+        "out_since",
+        "out_until",
+        "reason_class",
+        "reason_http_status",
+        "reason_message"
+      ],
+      "omittable": [
+        "back_by",
+        "back_via",
+        "cause",
+        "reason_class",
+        "reason_http_status",
+        "reason_message"
+      ]
+    },
+    "ModelPrices": {
+      "direction": "response",
+      "full": {
+        "cache_read": 1,
+        "cache_write": 1,
+        "input": 1,
+        "output": 1
+      },
+      "minimal": {
+        "cache_read": null,
+        "cache_write": null,
+        "input": null,
+        "output": null
+      },
+      "nullable": [
+        "cache_read",
+        "cache_write",
+        "input",
+        "output"
+      ],
+      "omittable": [
+        "cache_read",
+        "cache_write",
+        "input",
+        "output"
+      ]
+    },
     "ModelRef": {
       "direction": "response",
       "full": {
@@ -4167,6 +6759,77 @@
         "id": "09090909-0909-0909-0909-090909090909",
         "model_name": "x",
         "usable": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ModelSwitch": {
+      "direction": "response",
+      "full": {
+        "agent_group": "hunters",
+        "at": "2026-12-18T10:00:00Z",
+        "cause": "model",
+        "error_class": "rate_limited",
+        "from_model_id": "09090909-0909-0909-0909-090909090909",
+        "from_model_name": "x",
+        "from_role": "primary",
+        "http_status": 429,
+        "kind": "switched",
+        "out_until": "2026-12-18T10:00:00Z",
+        "to_model_id": "08080808-0808-0808-0808-080808080808",
+        "to_model_name": "x",
+        "to_role": "backup_1"
+      },
+      "minimal": {
+        "agent_group": "hunters",
+        "at": "2026-12-18T10:00:00Z",
+        "cause": null,
+        "error_class": null,
+        "from_model_id": null,
+        "from_model_name": null,
+        "from_role": null,
+        "http_status": null,
+        "kind": "switched",
+        "out_until": null,
+        "to_model_id": null,
+        "to_model_name": null,
+        "to_role": null
+      },
+      "nullable": [
+        "cause",
+        "error_class",
+        "from_model_id",
+        "from_model_name",
+        "from_role",
+        "http_status",
+        "out_until",
+        "to_model_id",
+        "to_model_name",
+        "to_role"
+      ],
+      "omittable": [
+        "cause",
+        "error_class",
+        "from_model_id",
+        "from_model_name",
+        "from_role",
+        "http_status",
+        "to_model_id",
+        "to_model_name",
+        "to_role"
+      ]
+    },
+    "ModuleDescription": {
+      "direction": "response",
+      "full": {
+        "description": "x",
+        "name": "x",
+        "node_id": "x"
+      },
+      "minimal": {
+        "description": "x",
+        "name": "x",
+        "node_id": "x"
       },
       "nullable": [],
       "omittable": []
@@ -4482,6 +7145,37 @@
       "nullable": [],
       "omittable": []
     },
+    "ParamSources": {
+      "direction": "response",
+      "full": {
+        "context_tokens": "manual",
+        "max_output_tokens": "manual",
+        "prices": "manual",
+        "supports_json_schema": "manual",
+        "supports_sampling_params": "manual",
+        "supports_seed": "manual",
+        "supports_tools": "manual"
+      },
+      "minimal": {
+        "context_tokens": "manual",
+        "max_output_tokens": "manual",
+        "prices": "manual",
+        "supports_json_schema": "manual",
+        "supports_sampling_params": "manual",
+        "supports_seed": "manual",
+        "supports_tools": "manual"
+      },
+      "nullable": [],
+      "omittable": [
+        "context_tokens",
+        "max_output_tokens",
+        "prices",
+        "supports_json_schema",
+        "supports_sampling_params",
+        "supports_seed",
+        "supports_tools"
+      ]
+    },
     "Passkey": {
       "direction": "response",
       "full": {
@@ -4646,6 +7340,626 @@
         "nonce"
       ]
     },
+    "ProbeCheck": {
+      "direction": "response",
+      "full": {
+        "check": "x",
+        "passed": true
+      },
+      "minimal": {
+        "check": "x",
+        "passed": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ProbeModelSummary": {
+      "direction": "response",
+      "full": {
+        "error_class": "insufficient_credit",
+        "error_message": "x",
+        "http_status": 402,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "not_run_tasks": 1,
+        "planned_tasks": 1,
+        "ran_tasks": 1,
+        "skipped_tasks": 1,
+        "state": "refused"
+      },
+      "minimal": {
+        "error_class": null,
+        "error_message": null,
+        "http_status": null,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "not_run_tasks": 1,
+        "planned_tasks": 1,
+        "ran_tasks": 1,
+        "skipped_tasks": 1,
+        "state": "refused"
+      },
+      "nullable": [
+        "error_class",
+        "error_message",
+        "http_status"
+      ],
+      "omittable": [
+        "error_class",
+        "error_message",
+        "http_status"
+      ]
+    },
+    "ProbeResult": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "checks": [
+          {
+            "check": "x",
+            "passed": true
+          }
+        ],
+        "cost_micros": 1,
+        "error_class": "insufficient_credit",
+        "latency_ms": 1,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "outcome": "not_run",
+        "score": 1,
+        "task_id": "x"
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "checks": [
+          {
+            "check": "x",
+            "passed": true
+          }
+        ],
+        "cost_micros": 1,
+        "error_class": null,
+        "latency_ms": null,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "outcome": "not_run",
+        "score": 1,
+        "task_id": "x"
+      },
+      "nullable": [
+        "error_class",
+        "latency_ms"
+      ],
+      "omittable": [
+        "error_class",
+        "latency_ms"
+      ]
+    },
+    "ProbeRun": {
+      "direction": "response",
+      "full": {
+        "aptitude": [
+          {
+            "agent_group": "critic",
+            "cost_micros": 1,
+            "measured_at": "2026-12-18T10:00:00Z",
+            "median_latency_ms": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "passed": 1,
+            "run_id": "09090909-0909-0909-0909-090909090909",
+            "score": 1,
+            "tasks": 1
+          }
+        ],
+        "cancel_requested": true,
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_reserved_micros": 1,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "decision_version": 1,
+        "error": "x",
+        "finished_at": "2026-12-18T10:00:00Z",
+        "groups": [
+          "critic"
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_ids": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "models": [
+          {
+            "error_class": "insufficient_credit",
+            "error_message": "x",
+            "http_status": 402,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "not_run_tasks": 1,
+            "planned_tasks": 1,
+            "ran_tasks": 1,
+            "skipped_tasks": 1,
+            "state": "refused"
+          }
+        ],
+        "origin": "auto",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "probe_version": 1,
+        "requested_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        },
+        "results": [
+          {
+            "agent_group": "critic",
+            "checks": [
+              {
+                "check": "x",
+                "passed": true
+              }
+            ],
+            "cost_micros": 1,
+            "error_class": "insufficient_credit",
+            "latency_ms": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "outcome": "not_run",
+            "score": 1,
+            "task_id": "x"
+          }
+        ],
+        "started_at": "2026-12-18T10:00:00Z",
+        "status": "partial",
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "minimal": {
+        "aptitude": [
+          {
+            "agent_group": "critic",
+            "cost_micros": 1,
+            "measured_at": "2026-12-18T10:00:00Z",
+            "median_latency_ms": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "passed": 1,
+            "run_id": "09090909-0909-0909-0909-090909090909",
+            "score": 1,
+            "tasks": 1
+          }
+        ],
+        "cancel_requested": true,
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_reserved_micros": 1,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "decision_version": null,
+        "error": null,
+        "finished_at": null,
+        "groups": [
+          "critic"
+        ],
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_ids": [
+          "09090909-0909-0909-0909-090909090909"
+        ],
+        "models": [
+          {
+            "error_class": "insufficient_credit",
+            "error_message": "x",
+            "http_status": 402,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "not_run_tasks": 1,
+            "planned_tasks": 1,
+            "ran_tasks": 1,
+            "skipped_tasks": 1,
+            "state": "refused"
+          }
+        ],
+        "origin": "auto",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "probe_version": 1,
+        "requested_by": null,
+        "results": [
+          {
+            "agent_group": "critic",
+            "checks": [
+              {
+                "check": "x",
+                "passed": true
+              }
+            ],
+            "cost_micros": 1,
+            "error_class": "insufficient_credit",
+            "latency_ms": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "outcome": "not_run",
+            "score": 1,
+            "task_id": "x"
+          }
+        ],
+        "started_at": null,
+        "status": "partial",
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "nullable": [
+        "decision_version",
+        "error",
+        "finished_at",
+        "requested_by",
+        "started_at"
+      ],
+      "omittable": [
+        "decision_version",
+        "error",
+        "requested_by"
+      ]
+    },
+    "ProfileGetParams": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "version_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "version_id": null
+      },
+      "nullable": [
+        "version_id"
+      ],
+      "omittable": [
+        "version_id"
+      ]
+    },
+    "ProfileModelLayer": {
+      "direction": "response",
+      "full": {
+        "focus_areas": [
+          {
+            "classes": [
+              "injection"
+            ],
+            "node_ids": [
+              "x"
+            ],
+            "priority": 1,
+            "reason": "x",
+            "title": "x"
+          }
+        ],
+        "generated_at": "2026-12-18T10:00:00Z",
+        "model_name": "x",
+        "modules": [
+          {
+            "description": "x",
+            "name": "x",
+            "node_id": "x"
+          }
+        ],
+        "partial": true,
+        "stale": true,
+        "summary": "x"
+      },
+      "minimal": {
+        "focus_areas": [
+          {
+            "classes": [
+              "injection"
+            ],
+            "node_ids": [
+              "x"
+            ],
+            "priority": 1,
+            "reason": "x",
+            "title": "x"
+          }
+        ],
+        "generated_at": "2026-12-18T10:00:00Z",
+        "model_name": "x",
+        "modules": [
+          {
+            "description": "x",
+            "name": "x",
+            "node_id": "x"
+          }
+        ],
+        "partial": true,
+        "stale": true,
+        "summary": "x"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ProfileResponse": {
+      "direction": "response",
+      "full": {
+        "profile": {
+          "architecture_map": {
+            "collapsed": true,
+            "edges": [
+              {
+                "from": "x",
+                "kind": "import",
+                "to": "x",
+                "weight": 1
+              }
+            ],
+            "nodes": [
+              {
+                "entry_points": 1,
+                "files": 1,
+                "id": "x",
+                "kind": "module",
+                "label": "x",
+                "language": "x",
+                "parent": "x",
+                "path": "x",
+                "sinks": 1,
+                "tech": [
+                  "x"
+                ],
+                "units": 1
+              }
+            ],
+            "omitted": {
+              "edges": 1,
+              "nodes": 1,
+              "routes": 1
+            },
+            "routes": [
+              {
+                "framework": "x",
+                "kind": "x",
+                "method": "x",
+                "node": "x",
+                "route": "x"
+              }
+            ],
+            "version": 1
+          },
+          "commit_sha": "x",
+          "created_at": "2026-12-18T10:00:00Z",
+          "detector_version": 1,
+          "effective_ceiling_micros": 1,
+          "id": "09090909-0909-0909-0909-090909090909",
+          "last_run": {
+            "cost_ceiling_micros": 1,
+            "cost_incomplete": true,
+            "cost_spent_micros": 1,
+            "created_at": "2026-12-18T10:00:00Z",
+            "finished_at": "2026-12-18T10:00:00Z",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "partial_reasons": [
+              "budget_exhausted"
+            ],
+            "status": "completed",
+            "tokens_in": 1,
+            "tokens_out": 1,
+            "trigger": "auto"
+          },
+          "model_layer": {
+            "focus_areas": [
+              {
+                "classes": [
+                  "injection"
+                ],
+                "node_ids": [
+                  "x"
+                ],
+                "priority": 1,
+                "reason": "x",
+                "title": "x"
+              }
+            ],
+            "generated_at": "2026-12-18T10:00:00Z",
+            "model_name": "x",
+            "modules": [
+              {
+                "description": "x",
+                "name": "x",
+                "node_id": "x"
+              }
+            ],
+            "partial": true,
+            "stale": true,
+            "summary": "x"
+          },
+          "model_status": "complete",
+          "next_model_run_after": "2026-12-18T10:00:00Z",
+          "project_id": "09090909-0909-0909-0909-090909090909",
+          "source_scan_id": "09090909-0909-0909-0909-090909090909",
+          "stats": {
+            "entry_points": 1,
+            "entry_points_by_kind": [
+              {
+                "count": 1,
+                "kind": "x"
+              }
+            ],
+            "files": 1,
+            "generated_files": 1,
+            "languages": [
+              {
+                "files": 1,
+                "language": "x",
+                "lines": 1
+              }
+            ],
+            "library_mode": true,
+            "lines": 1,
+            "manifests_missing": true,
+            "sinks_by_kind": [
+              {
+                "count": 1,
+                "kind": "x"
+              }
+            ],
+            "test_files": 1,
+            "units": 1,
+            "vendored_files": 1
+          },
+          "technologies": [
+            {
+              "category": "web_framework",
+              "confidence": "strong",
+              "evidence": [
+                {
+                  "detail": "x",
+                  "kind": "manifest_dependency",
+                  "path": "x"
+                }
+              ],
+              "id": "x",
+              "name": "x",
+              "version": "x"
+            }
+          ],
+          "version_no": 1
+        },
+        "waiting_for": "first_scan"
+      },
+      "minimal": {
+        "profile": null,
+        "waiting_for": null
+      },
+      "nullable": [
+        "profile",
+        "waiting_for"
+      ],
+      "omittable": [
+        "profile",
+        "waiting_for"
+      ]
+    },
+    "ProfileRunInfo": {
+      "direction": "response",
+      "full": {
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "finished_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "status": "completed",
+        "tokens_in": 1,
+        "tokens_out": 1,
+        "trigger": "auto"
+      },
+      "minimal": {
+        "cost_ceiling_micros": 1,
+        "cost_incomplete": true,
+        "cost_spent_micros": 1,
+        "created_at": "2026-12-18T10:00:00Z",
+        "finished_at": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_name": null,
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "status": "completed",
+        "tokens_in": 1,
+        "tokens_out": 1,
+        "trigger": "auto"
+      },
+      "nullable": [
+        "finished_at",
+        "model_name"
+      ],
+      "omittable": [
+        "model_name"
+      ]
+    },
+    "ProfileStats": {
+      "direction": "response",
+      "full": {
+        "entry_points": 1,
+        "entry_points_by_kind": [
+          {
+            "count": 1,
+            "kind": "x"
+          }
+        ],
+        "files": 1,
+        "generated_files": 1,
+        "languages": [
+          {
+            "files": 1,
+            "language": "x",
+            "lines": 1
+          }
+        ],
+        "library_mode": true,
+        "lines": 1,
+        "manifests_missing": true,
+        "sinks_by_kind": [
+          {
+            "count": 1,
+            "kind": "x"
+          }
+        ],
+        "test_files": 1,
+        "units": 1,
+        "vendored_files": 1
+      },
+      "minimal": {
+        "entry_points": 1,
+        "entry_points_by_kind": [
+          {
+            "count": 1,
+            "kind": "x"
+          }
+        ],
+        "files": 1,
+        "generated_files": 1,
+        "languages": [
+          {
+            "files": 1,
+            "language": "x",
+            "lines": 1
+          }
+        ],
+        "library_mode": true,
+        "lines": 1,
+        "manifests_missing": true,
+        "sinks_by_kind": [
+          {
+            "count": 1,
+            "kind": "x"
+          }
+        ],
+        "test_files": 1,
+        "units": 1,
+        "vendored_files": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ProfileVersionSummary": {
+      "direction": "response",
+      "full": {
+        "commit_sha": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_status": "partial",
+        "technologies": 1,
+        "version_no": 1
+      },
+      "minimal": {
+        "commit_sha": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_status": "partial",
+        "technologies": 1,
+        "version_no": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "Project": {
       "direction": "response",
       "full": {
@@ -4764,6 +8078,267 @@
         "added_by"
       ]
     },
+    "ProjectProfile": {
+      "direction": "response",
+      "full": {
+        "architecture_map": {
+          "collapsed": true,
+          "edges": [
+            {
+              "from": "x",
+              "kind": "import",
+              "to": "x",
+              "weight": 1
+            }
+          ],
+          "nodes": [
+            {
+              "entry_points": 1,
+              "files": 1,
+              "id": "x",
+              "kind": "module",
+              "label": "x",
+              "language": "x",
+              "parent": "x",
+              "path": "x",
+              "sinks": 1,
+              "tech": [
+                "x"
+              ],
+              "units": 1
+            }
+          ],
+          "omitted": {
+            "edges": 1,
+            "nodes": 1,
+            "routes": 1
+          },
+          "routes": [
+            {
+              "framework": "x",
+              "kind": "x",
+              "method": "x",
+              "node": "x",
+              "route": "x"
+            }
+          ],
+          "version": 1
+        },
+        "commit_sha": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "detector_version": 1,
+        "effective_ceiling_micros": 1,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "last_run": {
+          "cost_ceiling_micros": 1,
+          "cost_incomplete": true,
+          "cost_spent_micros": 1,
+          "created_at": "2026-12-18T10:00:00Z",
+          "finished_at": "2026-12-18T10:00:00Z",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "partial_reasons": [
+            "budget_exhausted"
+          ],
+          "status": "completed",
+          "tokens_in": 1,
+          "tokens_out": 1,
+          "trigger": "auto"
+        },
+        "model_layer": {
+          "focus_areas": [
+            {
+              "classes": [
+                "injection"
+              ],
+              "node_ids": [
+                "x"
+              ],
+              "priority": 1,
+              "reason": "x",
+              "title": "x"
+            }
+          ],
+          "generated_at": "2026-12-18T10:00:00Z",
+          "model_name": "x",
+          "modules": [
+            {
+              "description": "x",
+              "name": "x",
+              "node_id": "x"
+            }
+          ],
+          "partial": true,
+          "stale": true,
+          "summary": "x"
+        },
+        "model_status": "complete",
+        "next_model_run_after": "2026-12-18T10:00:00Z",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "source_scan_id": "09090909-0909-0909-0909-090909090909",
+        "stats": {
+          "entry_points": 1,
+          "entry_points_by_kind": [
+            {
+              "count": 1,
+              "kind": "x"
+            }
+          ],
+          "files": 1,
+          "generated_files": 1,
+          "languages": [
+            {
+              "files": 1,
+              "language": "x",
+              "lines": 1
+            }
+          ],
+          "library_mode": true,
+          "lines": 1,
+          "manifests_missing": true,
+          "sinks_by_kind": [
+            {
+              "count": 1,
+              "kind": "x"
+            }
+          ],
+          "test_files": 1,
+          "units": 1,
+          "vendored_files": 1
+        },
+        "technologies": [
+          {
+            "category": "web_framework",
+            "confidence": "strong",
+            "evidence": [
+              {
+                "detail": "x",
+                "kind": "manifest_dependency",
+                "path": "x"
+              }
+            ],
+            "id": "x",
+            "name": "x",
+            "version": "x"
+          }
+        ],
+        "version_no": 1
+      },
+      "minimal": {
+        "architecture_map": {
+          "collapsed": true,
+          "edges": [
+            {
+              "from": "x",
+              "kind": "import",
+              "to": "x",
+              "weight": 1
+            }
+          ],
+          "nodes": [
+            {
+              "entry_points": 1,
+              "files": 1,
+              "id": "x",
+              "kind": "module",
+              "label": "x",
+              "language": "x",
+              "parent": "x",
+              "path": "x",
+              "sinks": 1,
+              "tech": [
+                "x"
+              ],
+              "units": 1
+            }
+          ],
+          "omitted": {
+            "edges": 1,
+            "nodes": 1,
+            "routes": 1
+          },
+          "routes": [
+            {
+              "framework": "x",
+              "kind": "x",
+              "method": "x",
+              "node": "x",
+              "route": "x"
+            }
+          ],
+          "version": 1
+        },
+        "commit_sha": "x",
+        "created_at": "2026-12-18T10:00:00Z",
+        "detector_version": 1,
+        "effective_ceiling_micros": 1,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "last_run": null,
+        "model_layer": null,
+        "model_status": "complete",
+        "next_model_run_after": null,
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "source_scan_id": null,
+        "stats": {
+          "entry_points": 1,
+          "entry_points_by_kind": [
+            {
+              "count": 1,
+              "kind": "x"
+            }
+          ],
+          "files": 1,
+          "generated_files": 1,
+          "languages": [
+            {
+              "files": 1,
+              "language": "x",
+              "lines": 1
+            }
+          ],
+          "library_mode": true,
+          "lines": 1,
+          "manifests_missing": true,
+          "sinks_by_kind": [
+            {
+              "count": 1,
+              "kind": "x"
+            }
+          ],
+          "test_files": 1,
+          "units": 1,
+          "vendored_files": 1
+        },
+        "technologies": [
+          {
+            "category": "web_framework",
+            "confidence": "strong",
+            "evidence": [
+              {
+                "detail": "x",
+                "kind": "manifest_dependency",
+                "path": "x"
+              }
+            ],
+            "id": "x",
+            "name": "x",
+            "version": "x"
+          }
+        ],
+        "version_no": 1
+      },
+      "nullable": [
+        "last_run",
+        "model_layer",
+        "next_model_run_after",
+        "source_scan_id"
+      ],
+      "omittable": [
+        "last_run",
+        "model_layer",
+        "source_scan_id"
+      ]
+    },
     "ProjectRegistry": {
       "direction": "response",
       "full": {
@@ -4825,6 +8400,7 @@
           "decision_mode": "off",
           "isolated_tests": true,
           "manual_scans_per_day": 1,
+          "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
@@ -4834,6 +8410,7 @@
         "install_mode": "auto",
         "isolated_tests": true,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "project_id": "09090909-0909-0909-0909-090909090909",
         "reverify_per_day": 1,
         "submodules": "list",
@@ -4863,6 +8440,7 @@
           "decision_mode": "off",
           "isolated_tests": true,
           "manual_scans_per_day": 1,
+          "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
@@ -4872,6 +8450,7 @@
         "install_mode": "auto",
         "isolated_tests": null,
         "manual_scans_per_day": null,
+        "profile_ceiling_micros": null,
         "project_id": "09090909-0909-0909-0909-090909090909",
         "reverify_per_day": null,
         "submodules": "list",
@@ -4887,6 +8466,7 @@
         "cost_ceiling_micros",
         "isolated_tests",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
         "tools_only_scans_per_day",
@@ -4900,6 +8480,7 @@
         "cost_ceiling_micros",
         "isolated_tests",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
         "tools_only_scans_per_day",
@@ -4932,6 +8513,97 @@
         "install_command"
       ]
     },
+    "ProposalCandidate": {
+      "direction": "response",
+      "full": {
+        "excluded": "no_tools",
+        "facts": {
+          "aptitude": 1,
+          "context_tokens": 1,
+          "family": "x",
+          "max_output_tokens": 1,
+          "median_latency_ms": 1,
+          "price_input": 1,
+          "price_output": 1,
+          "supports_json_schema": true,
+          "supports_tools": true,
+          "tier": "strong",
+          "tier_source": "estimate"
+        },
+        "model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "rank": 1,
+        "reasons": [
+          "tier_fits"
+        ],
+        "referee_permille": 1,
+        "rule_score": 1
+      },
+      "minimal": {
+        "excluded": null,
+        "facts": {
+          "aptitude": 1,
+          "context_tokens": 1,
+          "family": "x",
+          "max_output_tokens": 1,
+          "median_latency_ms": 1,
+          "price_input": 1,
+          "price_output": 1,
+          "supports_json_schema": true,
+          "supports_tools": true,
+          "tier": "strong",
+          "tier_source": "estimate"
+        },
+        "model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "rank": null,
+        "reasons": [
+          "tier_fits"
+        ],
+        "referee_permille": null,
+        "rule_score": 1
+      },
+      "nullable": [
+        "excluded",
+        "rank",
+        "referee_permille"
+      ],
+      "omittable": [
+        "excluded",
+        "rank",
+        "referee_permille"
+      ]
+    },
+    "ProposeAssignmentParams": {
+      "direction": "request",
+      "full": {
+        "groups": [
+          "critic"
+        ],
+        "use_referee": true
+      },
+      "minimal": {
+        "groups": [],
+        "use_referee": false
+      },
+      "nullable": [],
+      "omittable": [
+        "groups",
+        "use_referee"
+      ]
+    },
     "ProposeSeverityParams": {
       "direction": "request",
       "full": {
@@ -4943,6 +8615,43 @@
         "id": "09090909-0909-0909-0909-090909090909",
         "reason": "x",
         "severity": "info"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ProposedSeat": {
+      "direction": "response",
+      "full": {
+        "headline": "other_provider",
+        "model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "reasons": [
+          "other_provider_backup"
+        ],
+        "role": "backup_1",
+        "score": 1
+      },
+      "minimal": {
+        "headline": "other_provider",
+        "model": {
+          "connector_id": "09090909-0909-0909-0909-090909090909",
+          "connector_name": "x",
+          "display_name": "x",
+          "id": "09090909-0909-0909-0909-090909090909",
+          "model_name": "x",
+          "usable": true
+        },
+        "reasons": [
+          "other_provider_backup"
+        ],
+        "role": "backup_1",
+        "score": 1
       },
       "nullable": [],
       "omittable": []
@@ -5009,6 +8718,209 @@
       "nullable": [],
       "omittable": []
     },
+    "ProviderModel": {
+      "direction": "response",
+      "full": {
+        "catalogue": {
+          "entry": "x",
+          "family": "x",
+          "open_weights": true,
+          "price_as_of": "2026-12-01",
+          "tier": "efficient"
+        },
+        "context_tokens": 1,
+        "display_name": "x",
+        "effective_prices": {
+          "cache_read": 1,
+          "cache_write": 1,
+          "input": 1,
+          "output": 1
+        },
+        "imported_model_id": "09090909-0909-0909-0909-090909090909",
+        "max_output_tokens": 1,
+        "model_name": "x",
+        "price_as_of": "2026-12-01",
+        "price_source": "catalogue",
+        "prices": {
+          "cache_read": 1,
+          "cache_write": 1,
+          "input": 1,
+          "output": 1
+        },
+        "suggested_for": [
+          "hunters"
+        ],
+        "supports_json_schema": true,
+        "supports_tools": true
+      },
+      "minimal": {
+        "catalogue": null,
+        "context_tokens": null,
+        "display_name": null,
+        "effective_prices": null,
+        "imported_model_id": null,
+        "max_output_tokens": null,
+        "model_name": "x",
+        "price_as_of": null,
+        "price_source": null,
+        "prices": null,
+        "suggested_for": [
+          "hunters"
+        ],
+        "supports_json_schema": null,
+        "supports_tools": null
+      },
+      "nullable": [
+        "catalogue",
+        "context_tokens",
+        "display_name",
+        "effective_prices",
+        "imported_model_id",
+        "max_output_tokens",
+        "price_as_of",
+        "price_source",
+        "prices",
+        "supports_json_schema",
+        "supports_tools"
+      ],
+      "omittable": [
+        "catalogue",
+        "context_tokens",
+        "display_name",
+        "effective_prices",
+        "imported_model_id",
+        "max_output_tokens",
+        "price_as_of",
+        "price_source",
+        "prices",
+        "supports_json_schema",
+        "supports_tools"
+      ]
+    },
+    "ProviderModelList": {
+      "direction": "response",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "error": "timeout",
+        "fetched_at": "2026-12-18T10:00:00Z",
+        "models": [
+          {
+            "catalogue": {
+              "entry": "x",
+              "family": "x",
+              "open_weights": true,
+              "price_as_of": "2026-12-01",
+              "tier": "efficient"
+            },
+            "context_tokens": 1,
+            "display_name": "x",
+            "effective_prices": {
+              "cache_read": 1,
+              "cache_write": 1,
+              "input": 1,
+              "output": 1
+            },
+            "imported_model_id": "09090909-0909-0909-0909-090909090909",
+            "max_output_tokens": 1,
+            "model_name": "x",
+            "price_as_of": "2026-12-01",
+            "price_source": "catalogue",
+            "prices": {
+              "cache_read": 1,
+              "cache_write": 1,
+              "input": 1,
+              "output": 1
+            },
+            "suggested_for": [
+              "hunters"
+            ],
+            "supports_json_schema": true,
+            "supports_tools": true
+          }
+        ],
+        "status": "failed",
+        "total": 1,
+        "truncated": true
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "error": null,
+        "fetched_at": null,
+        "models": [
+          {
+            "catalogue": {
+              "entry": "x",
+              "family": "x",
+              "open_weights": true,
+              "price_as_of": "2026-12-01",
+              "tier": "efficient"
+            },
+            "context_tokens": 1,
+            "display_name": "x",
+            "effective_prices": {
+              "cache_read": 1,
+              "cache_write": 1,
+              "input": 1,
+              "output": 1
+            },
+            "imported_model_id": "09090909-0909-0909-0909-090909090909",
+            "max_output_tokens": 1,
+            "model_name": "x",
+            "price_as_of": "2026-12-01",
+            "price_source": "catalogue",
+            "prices": {
+              "cache_read": 1,
+              "cache_write": 1,
+              "input": 1,
+              "output": 1
+            },
+            "suggested_for": [
+              "hunters"
+            ],
+            "supports_json_schema": true,
+            "supports_tools": true
+          }
+        ],
+        "status": "failed",
+        "total": 1,
+        "truncated": true
+      },
+      "nullable": [
+        "error",
+        "fetched_at"
+      ],
+      "omittable": [
+        "error"
+      ]
+    },
+    "ProviderModelsQuery": {
+      "direction": "request",
+      "full": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "limit": 1,
+        "offset": 0,
+        "search": "x",
+        "suggested_only": true
+      },
+      "minimal": {
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "limit": null,
+        "offset": null,
+        "search": null,
+        "suggested_only": false
+      },
+      "nullable": [
+        "limit",
+        "offset",
+        "search"
+      ],
+      "omittable": [
+        "limit",
+        "offset",
+        "search",
+        "suggested_only"
+      ]
+    },
     "PublicConfig": {
       "direction": "response",
       "full": {
@@ -5038,26 +8950,26 @@
       "direction": "request",
       "full": {
         "agent_group": "mapping",
+        "backup_model_ids": [
+          "08080808-0808-0808-0808-080808080808"
+        ],
         "decision_engine": "systemone",
         "ensemble_models": [
           "09090909-0909-0909-0909-090909090909"
         ],
-        "fallback_models": [
-          "09090909-0909-0909-0909-090909090909"
-        ],
         "max_iterations": 1,
         "max_output_tokens": 1,
+        "primary_model_id": "09090909-0909-0909-0909-090909090909",
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
       "minimal": {
         "agent_group": "mapping",
+        "backup_model_ids": [],
         "decision_engine": null,
         "ensemble_models": [],
-        "fallback_models": [
-          "09090909-0909-0909-0909-090909090909"
-        ],
         "max_iterations": null,
         "max_output_tokens": null,
+        "primary_model_id": "09090909-0909-0909-0909-090909090909",
         "project_id": null
       },
       "nullable": [
@@ -5067,6 +8979,7 @@
         "project_id"
       ],
       "omittable": [
+        "backup_model_ids",
         "decision_engine",
         "ensemble_models",
         "max_iterations",
@@ -5235,6 +9148,23 @@
         "generated_at"
       ]
     },
+    "RefreshProfileParams": {
+      "direction": "request",
+      "full": {
+        "model_layer": true,
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "model_layer": null,
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [
+        "model_layer"
+      ],
+      "omittable": [
+        "model_layer"
+      ]
+    },
     "RejectThreatModelParams": {
       "direction": "request",
       "full": {
@@ -5308,8 +9238,7 @@
         "agent_group": "mapping",
         "config": {
           "agent_group": "mapping",
-          "decision_engine": "systemone",
-          "ensemble_models": [
+          "backups": [
             {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -5319,7 +9248,8 @@
               "usable": true
             }
           ],
-          "fallback_models": [
+          "decision_engine": "systemone",
+          "ensemble_models": [
             {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -5332,6 +9262,14 @@
           "id": "09090909-0909-0909-0909-090909090909",
           "max_iterations": 1,
           "max_output_tokens": 1,
+          "primary": {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "display_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "usable": true
+          },
           "project_id": "09090909-0909-0909-0909-090909090909",
           "updated_at": "2026-12-18T10:00:00Z",
           "updated_by": {
@@ -5377,6 +9315,31 @@
         "note"
       ]
     },
+    "RoleNeeds": {
+      "direction": "response",
+      "full": {
+        "decision_engine_allowed": true,
+        "min_context_tokens": 1,
+        "min_output_tokens": 1,
+        "optional": true,
+        "preferred_tiers": [
+          "strong"
+        ],
+        "tools": true
+      },
+      "minimal": {
+        "decision_engine_allowed": true,
+        "min_context_tokens": 1,
+        "min_output_tokens": 1,
+        "optional": true,
+        "preferred_tiers": [
+          "strong"
+        ],
+        "tools": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "Scan": {
       "direction": "response",
       "full": {
@@ -5396,10 +9359,46 @@
           "id": "01010101-0101-0101-0101-010101010101",
           "username": "alice"
         },
+        "chain": {
+          "links": [
+            {
+              "created_at": "2026-12-18T10:00:00Z",
+              "finished_at": "2026-12-18T10:00:00Z",
+              "id": "09090909-0909-0909-0909-090909090909",
+              "partial_reasons": [
+                "budget_exhausted"
+              ],
+              "status": "partial"
+            }
+          ],
+          "root_scan_id": "09090909-0909-0909-0909-090909090909",
+          "totals": {
+            "cost_incomplete": true,
+            "cost_spent_micros": 1,
+            "duration_seconds": 1,
+            "findings_new": 1,
+            "llm_calls": 1,
+            "tokens_in": 1,
+            "tokens_out": 1
+          }
+        },
         "commit_sha": "x",
         "config_snapshot": {
           "k": 1
         },
+        "continuation": {
+          "available": false,
+          "continuable_until": "2026-12-18T10:00:00Z",
+          "daily_cap": 1,
+          "group": "critic",
+          "kind": "full",
+          "reason": "no_usable_models",
+          "retry_after_seconds": 1,
+          "scan_id": "09090909-0909-0909-0909-090909090909",
+          "used_today": 1
+        },
+        "continued_by_scan_id": "09090909-0909-0909-0909-090909090909",
+        "continues_scan_id": "09090909-0909-0909-0909-090909090909",
         "created_at": "2026-12-18T10:00:00Z",
         "error": "x",
         "error_code": "repository_not_public",
@@ -5409,6 +9408,31 @@
         "finished_at": "2026-12-18T10:00:00Z",
         "id": "09090909-0909-0909-0909-090909090909",
         "kind": "full",
+        "llm_refusals": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "error_class": "model_not_found",
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x"
+          }
+        ],
+        "model_switches": [
+          {
+            "agent_group": "hunters",
+            "at": "2026-12-18T10:00:00Z",
+            "cause": "model",
+            "error_class": "rate_limited",
+            "from_model_id": "09090909-0909-0909-0909-090909090909",
+            "from_model_name": "x",
+            "from_role": "primary",
+            "http_status": 429,
+            "kind": "switched",
+            "out_until": "2026-12-18T10:00:00Z",
+            "to_model_id": "08080808-0808-0808-0808-080808080808",
+            "to_model_name": "x",
+            "to_role": "backup_1"
+          }
+        ],
         "partial_reasons": [
           "budget_exhausted"
         ],
@@ -5463,8 +9487,12 @@
         },
         "cancel_requested_at": null,
         "cancel_requested_by": null,
+        "chain": null,
         "commit_sha": null,
         "config_snapshot": null,
+        "continuation": null,
+        "continued_by_scan_id": null,
+        "continues_scan_id": null,
         "created_at": "2026-12-18T10:00:00Z",
         "error": null,
         "error_code": null,
@@ -5472,6 +9500,31 @@
         "finished_at": null,
         "id": "09090909-0909-0909-0909-090909090909",
         "kind": "full",
+        "llm_refusals": [
+          {
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "error_class": "model_not_found",
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x"
+          }
+        ],
+        "model_switches": [
+          {
+            "agent_group": "hunters",
+            "at": "2026-12-18T10:00:00Z",
+            "cause": "model",
+            "error_class": "rate_limited",
+            "from_model_id": "09090909-0909-0909-0909-090909090909",
+            "from_model_name": "x",
+            "from_role": "primary",
+            "http_status": 429,
+            "kind": "switched",
+            "out_until": "2026-12-18T10:00:00Z",
+            "to_model_id": "08080808-0808-0808-0808-080808080808",
+            "to_model_name": "x",
+            "to_role": "backup_1"
+          }
+        ],
         "partial_reasons": [
           "budget_exhausted"
         ],
@@ -5510,8 +9563,12 @@
       "nullable": [
         "cancel_requested_at",
         "cancel_requested_by",
+        "chain",
         "commit_sha",
         "config_snapshot",
+        "continuation",
+        "continued_by_scan_id",
+        "continues_scan_id",
         "error",
         "error_code",
         "estimate",
@@ -5525,7 +9582,11 @@
       ],
       "omittable": [
         "cancel_requested_by",
+        "chain",
         "commit_sha",
+        "continuation",
+        "continued_by_scan_id",
+        "continues_scan_id",
         "error",
         "error_code",
         "estimate",
@@ -5539,6 +9600,17 @@
     "ScanAvailability": {
       "direction": "response",
       "full": {
+        "continuable": {
+          "available": false,
+          "continuable_until": "2026-12-18T10:00:00Z",
+          "daily_cap": 1,
+          "group": "critic",
+          "kind": "full",
+          "reason": "no_usable_models",
+          "retry_after_seconds": 1,
+          "scan_id": "09090909-0909-0909-0909-090909090909",
+          "used_today": 1
+        },
         "kinds": [
           {
             "available": false,
@@ -5554,6 +9626,7 @@
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
       "minimal": {
+        "continuable": null,
         "kinds": [
           {
             "available": false,
@@ -5568,8 +9641,12 @@
         ],
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
-      "nullable": [],
-      "omittable": []
+      "nullable": [
+        "continuable"
+      ],
+      "omittable": [
+        "continuable"
+      ]
     },
     "ScanAvailabilityQuery": {
       "direction": "request",
@@ -5607,6 +9684,143 @@
       ],
       "omittable": [
         "token_ceiling"
+      ]
+    },
+    "ScanChain": {
+      "direction": "response",
+      "full": {
+        "links": [
+          {
+            "created_at": "2026-12-18T10:00:00Z",
+            "finished_at": "2026-12-18T10:00:00Z",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "partial_reasons": [
+              "budget_exhausted"
+            ],
+            "status": "partial"
+          }
+        ],
+        "root_scan_id": "09090909-0909-0909-0909-090909090909",
+        "totals": {
+          "cost_incomplete": true,
+          "cost_spent_micros": 1,
+          "duration_seconds": 1,
+          "findings_new": 1,
+          "llm_calls": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        }
+      },
+      "minimal": {
+        "links": [
+          {
+            "created_at": "2026-12-18T10:00:00Z",
+            "finished_at": "2026-12-18T10:00:00Z",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "partial_reasons": [
+              "budget_exhausted"
+            ],
+            "status": "partial"
+          }
+        ],
+        "root_scan_id": "09090909-0909-0909-0909-090909090909",
+        "totals": {
+          "cost_incomplete": true,
+          "cost_spent_micros": 1,
+          "duration_seconds": 1,
+          "findings_new": 1,
+          "llm_calls": 1,
+          "tokens_in": 1,
+          "tokens_out": 1
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ScanChainLink": {
+      "direction": "response",
+      "full": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "finished_at": "2026-12-18T10:00:00Z",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "status": "partial"
+      },
+      "minimal": {
+        "created_at": "2026-12-18T10:00:00Z",
+        "finished_at": null,
+        "id": "09090909-0909-0909-0909-090909090909",
+        "partial_reasons": [
+          "budget_exhausted"
+        ],
+        "status": "partial"
+      },
+      "nullable": [
+        "finished_at"
+      ],
+      "omittable": []
+    },
+    "ScanChainTotals": {
+      "direction": "response",
+      "full": {
+        "cost_incomplete": true,
+        "cost_spent_micros": 1,
+        "duration_seconds": 1,
+        "findings_new": 1,
+        "llm_calls": 1,
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "minimal": {
+        "cost_incomplete": true,
+        "cost_spent_micros": 1,
+        "duration_seconds": 1,
+        "findings_new": 1,
+        "llm_calls": 1,
+        "tokens_in": 1,
+        "tokens_out": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ScanContinuation": {
+      "direction": "response",
+      "full": {
+        "available": false,
+        "continuable_until": "2026-12-18T10:00:00Z",
+        "daily_cap": 1,
+        "group": "critic",
+        "kind": "full",
+        "reason": "no_usable_models",
+        "retry_after_seconds": 1,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "used_today": 1
+      },
+      "minimal": {
+        "available": false,
+        "continuable_until": null,
+        "daily_cap": null,
+        "group": null,
+        "kind": "full",
+        "reason": null,
+        "retry_after_seconds": null,
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "used_today": 1
+      },
+      "nullable": [
+        "continuable_until",
+        "daily_cap",
+        "group",
+        "reason",
+        "retry_after_seconds"
+      ],
+      "omittable": [
+        "daily_cap",
+        "group",
+        "reason",
+        "retry_after_seconds"
       ]
     },
     "ScanCoverageQuery": {
@@ -5765,6 +9979,19 @@
           "tokens_out": 1
         },
         "commit_sha": "x",
+        "continuation": {
+          "available": false,
+          "continuable_until": "2026-12-18T10:00:00Z",
+          "daily_cap": 1,
+          "group": "critic",
+          "kind": "full",
+          "reason": "no_usable_models",
+          "retry_after_seconds": 1,
+          "scan_id": "09090909-0909-0909-0909-090909090909",
+          "used_today": 1
+        },
+        "continued_by_scan_id": "09090909-0909-0909-0909-090909090909",
+        "continues_scan_id": "09090909-0909-0909-0909-090909090909",
         "created_at": "2026-12-18T10:00:00Z",
         "findings_delta": {
           "k": 1
@@ -5799,6 +10026,9 @@
           "tokens_out": 1
         },
         "commit_sha": null,
+        "continuation": null,
+        "continued_by_scan_id": null,
+        "continues_scan_id": null,
         "created_at": "2026-12-18T10:00:00Z",
         "findings_delta": null,
         "finished_at": null,
@@ -5817,6 +10047,9 @@
       },
       "nullable": [
         "commit_sha",
+        "continuation",
+        "continued_by_scan_id",
+        "continues_scan_id",
         "findings_delta",
         "finished_at",
         "requested_by",
@@ -5824,6 +10057,9 @@
       ],
       "omittable": [
         "commit_sha",
+        "continuation",
+        "continued_by_scan_id",
+        "continues_scan_id",
         "findings_delta",
         "requested_by"
       ]
@@ -5869,6 +10105,19 @@
               "tokens_out": 1
             },
             "commit_sha": "x",
+            "continuation": {
+              "available": false,
+              "continuable_until": "2026-12-18T10:00:00Z",
+              "daily_cap": 1,
+              "group": "critic",
+              "kind": "full",
+              "reason": "no_usable_models",
+              "retry_after_seconds": 1,
+              "scan_id": "09090909-0909-0909-0909-090909090909",
+              "used_today": 1
+            },
+            "continued_by_scan_id": "09090909-0909-0909-0909-090909090909",
+            "continues_scan_id": "09090909-0909-0909-0909-090909090909",
             "created_at": "2026-12-18T10:00:00Z",
             "findings_delta": {
               "k": 1
@@ -5908,6 +10157,19 @@
               "tokens_out": 1
             },
             "commit_sha": "x",
+            "continuation": {
+              "available": false,
+              "continuable_until": "2026-12-18T10:00:00Z",
+              "daily_cap": 1,
+              "group": "critic",
+              "kind": "full",
+              "reason": "no_usable_models",
+              "retry_after_seconds": 1,
+              "scan_id": "09090909-0909-0909-0909-090909090909",
+              "used_today": 1
+            },
+            "continued_by_scan_id": "09090909-0909-0909-0909-090909090909",
+            "continues_scan_id": "09090909-0909-0909-0909-090909090909",
             "created_at": "2026-12-18T10:00:00Z",
             "findings_delta": {
               "k": 1
@@ -6021,6 +10283,7 @@
     "ScanSettings": {
       "direction": "response",
       "full": {
+        "auto_first_scan": true,
         "carry_over_first": true,
         "cost_ceiling_micros": 1,
         "critic_reserve_pct": 1,
@@ -6031,6 +10294,7 @@
         "isolated_tests_default": true,
         "llm_debug_log_days": 1,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
@@ -6044,6 +10308,7 @@
         "wall_clock_limit_secs": 1
       },
       "minimal": {
+        "auto_first_scan": true,
         "carry_over_first": true,
         "cost_ceiling_micros": 1,
         "critic_reserve_pct": 1,
@@ -6054,6 +10319,7 @@
         "isolated_tests_default": true,
         "llm_debug_log_days": 1,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": null,
@@ -6110,6 +10376,17 @@
           "tokens_in": 1,
           "tokens_out": 1
         },
+        "failures": [
+          {
+            "agent_group": "hunters",
+            "calls": 1,
+            "error_class": "insufficient_credit",
+            "http_status": 402,
+            "last_at": "2026-12-18T10:00:00Z",
+            "message": "x",
+            "model_name": "x"
+          }
+        ],
         "rows": [
           {
             "agent_group": "mapping",
@@ -6118,7 +10395,9 @@
             "failed_calls": 1,
             "input_tokens": 1,
             "model_name": "x",
-            "output_tokens": 1
+            "output_tokens": 1,
+            "role": "backup_1",
+            "tasks": 1
           }
         ],
         "scan_id": "09090909-0909-0909-0909-090909090909"
@@ -6133,6 +10412,17 @@
           "tokens_in": 1,
           "tokens_out": 1
         },
+        "failures": [
+          {
+            "agent_group": "hunters",
+            "calls": 1,
+            "error_class": "insufficient_credit",
+            "http_status": 402,
+            "last_at": "2026-12-18T10:00:00Z",
+            "message": "x",
+            "model_name": "x"
+          }
+        ],
         "rows": [
           {
             "agent_group": "mapping",
@@ -6141,7 +10431,9 @@
             "failed_calls": 1,
             "input_tokens": 1,
             "model_name": "x",
-            "output_tokens": 1
+            "output_tokens": 1,
+            "role": "backup_1",
+            "tasks": 1
           }
         ],
         "scan_id": "09090909-0909-0909-0909-090909090909"
@@ -6209,6 +10501,21 @@
       "omittable": [
         "ip",
         "user_agent"
+      ]
+    },
+    "SetDecisionModelParams": {
+      "direction": "request",
+      "full": {
+        "model_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "model_id": null
+      },
+      "nullable": [
+        "model_id"
+      ],
+      "omittable": [
+        "model_id"
       ]
     },
     "SetFindingStateParams": {
@@ -6407,6 +10714,64 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "TechEvidence": {
+      "direction": "response",
+      "full": {
+        "detail": "x",
+        "kind": "manifest_dependency",
+        "path": "x"
+      },
+      "minimal": {
+        "detail": null,
+        "kind": "manifest_dependency",
+        "path": null
+      },
+      "nullable": [
+        "detail",
+        "path"
+      ],
+      "omittable": [
+        "detail",
+        "path"
+      ]
+    },
+    "Technology": {
+      "direction": "response",
+      "full": {
+        "category": "web_framework",
+        "confidence": "strong",
+        "evidence": [
+          {
+            "detail": "x",
+            "kind": "manifest_dependency",
+            "path": "x"
+          }
+        ],
+        "id": "x",
+        "name": "x",
+        "version": "x"
+      },
+      "minimal": {
+        "category": "web_framework",
+        "confidence": "strong",
+        "evidence": [
+          {
+            "detail": "x",
+            "kind": "manifest_dependency",
+            "path": "x"
+          }
+        ],
+        "id": "x",
+        "name": "x",
+        "version": null
+      },
+      "nullable": [
+        "version"
+      ],
+      "omittable": [
+        "version"
+      ]
     },
     "ThreatModelChangeRequest": {
       "direction": "response",
@@ -7403,6 +11768,7 @@
           "context_tokens": 1,
           "display_name": "x",
           "enabled": true,
+          "marked_decision": true,
           "max_output_tokens": 1,
           "price_cache_read": 1,
           "price_cache_write": 1,
@@ -7421,6 +11787,7 @@
           "context_tokens": 1,
           "display_name": "x",
           "enabled": true,
+          "marked_decision": true,
           "max_output_tokens": 1,
           "price_cache_read": 1,
           "price_cache_write": 1,
@@ -7442,6 +11809,7 @@
         "context_tokens": 1,
         "display_name": "x",
         "enabled": true,
+        "marked_decision": true,
         "max_output_tokens": 1,
         "price_cache_read": 1,
         "price_cache_write": 1,
@@ -7458,6 +11826,7 @@
         "context_tokens",
         "display_name",
         "enabled",
+        "marked_decision",
         "max_output_tokens",
         "price_cache_read",
         "price_cache_write",
@@ -7473,6 +11842,7 @@
         "context_tokens",
         "display_name",
         "enabled",
+        "marked_decision",
         "max_output_tokens",
         "price_cache_read",
         "price_cache_write",
@@ -7483,6 +11853,22 @@
         "supports_seed",
         "supports_tools",
         "weights_digest"
+      ]
+    },
+    "UpdateLlmSettingsParams": {
+      "direction": "request",
+      "full": {
+        "auto_evaluate": false,
+        "evaluation_ceiling_micros": 500000
+      },
+      "minimal": {},
+      "nullable": [
+        "auto_evaluate",
+        "evaluation_ceiling_micros"
+      ],
+      "omittable": [
+        "auto_evaluate",
+        "evaluation_ceiling_micros"
       ]
     },
     "UpdateMeRequest": {
@@ -7575,6 +11961,7 @@
           "install_mode": "auto",
           "isolated_tests": true,
           "manual_scans_per_day": 1,
+          "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "submodules": "fetch_github",
           "token_ceiling": 1,
@@ -7601,6 +11988,7 @@
           "install_mode": "auto",
           "isolated_tests": true,
           "manual_scans_per_day": 1,
+          "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "submodules": "fetch_github",
           "token_ceiling": 1,
@@ -7631,6 +12019,7 @@
         "install_mode": "auto",
         "isolated_tests": true,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
         "submodules": "fetch_github",
         "token_ceiling": 1,
@@ -7651,6 +12040,7 @@
         "install_mode",
         "isolated_tests",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_per_day",
         "submodules",
         "token_ceiling",
@@ -7670,6 +12060,7 @@
         "install_mode",
         "isolated_tests",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_per_day",
         "submodules",
         "token_ceiling",
@@ -7680,6 +12071,7 @@
     "UpdateScanSettingsRequest": {
       "direction": "request",
       "full": {
+        "auto_first_scan": true,
         "carry_over_first": true,
         "cost_ceiling_micros": 1,
         "critic_reserve_pct": 1,
@@ -7690,6 +12082,7 @@
         "isolated_tests_default": true,
         "llm_debug_log_days": 1,
         "manual_scans_per_day": 1,
+        "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
         "token_ceiling": 1,
@@ -7698,6 +12091,7 @@
       },
       "minimal": {},
       "nullable": [
+        "auto_first_scan",
         "carry_over_first",
         "cost_ceiling_micros",
         "critic_reserve_pct",
@@ -7706,6 +12100,7 @@
         "isolated_tests_default",
         "llm_debug_log_days",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
@@ -7713,6 +12108,7 @@
         "wall_clock_limit_secs"
       ],
       "omittable": [
+        "auto_first_scan",
         "carry_over_first",
         "cost_ceiling_micros",
         "critic_reserve_pct",
@@ -7721,6 +12117,7 @@
         "isolated_tests_default",
         "llm_debug_log_days",
         "manual_scans_per_day",
+        "profile_ceiling_micros",
         "reverify_ceiling_micros",
         "reverify_per_day",
         "token_ceiling",
@@ -7783,7 +12180,9 @@
         "failed_calls": 1,
         "input_tokens": 1,
         "model_name": "x",
-        "output_tokens": 1
+        "output_tokens": 1,
+        "role": "backup_1",
+        "tasks": 1
       },
       "minimal": {
         "agent_group": "mapping",
@@ -7792,7 +12191,9 @@
         "failed_calls": 1,
         "input_tokens": 1,
         "model_name": "x",
-        "output_tokens": 1
+        "output_tokens": 1,
+        "role": "backup_1",
+        "tasks": 1
       },
       "nullable": [],
       "omittable": []

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::ScanPhase;
+use crate::domain::{ProfileRunTrigger, ScanPhase};
 use crate::jobs::NewJob;
 
 /// Queue of the scan phase jobs (`WORKER_QUEUES` must include it).
@@ -36,6 +36,46 @@ pub const MAINTENANCE_OSV_DB: &str = "maintenance.osv_db";
 pub const GITHUB_REPO_VISIBILITY: &str = "github.repo_visibility";
 /// Attempts of a [`GITHUB_REPO_VISIBILITY`] job (backoff 30 s doubling: about 15 minutes in all).
 pub const REPO_VISIBILITY_MAX_ATTEMPTS: i32 = 6;
+
+// --- LLM setup wizard (docs/design/stage2.md § 30.12) ---------------------------------------
+
+/// Provider model listing of a connector (`llm_connectors.list_models`), payload
+/// [`ConnectorJob`]; queue `default`, one active job per connector.
+pub const LLM_LIST_MODELS: &str = "llm.list_models";
+/// Aptitude probe run (an evaluation run, § 34.12), payload [`RunJob`] naming `llm_probe_runs.id`;
+/// queue `agent` (minutes of model calls must not block maintenance jobs).
+pub const LLM_PROBE: &str = "llm.probe";
+/// Proposal ranking and optional referee (`llm_assignment.propose`, § 34.13), payload
+/// [`RunJob`] naming `llm_setup_proposals.id`; queue `agent`.
+pub const LLM_PROPOSE: &str = "llm.propose";
+
+// --- Model evaluation (docs/design/stage2.md § 34.12) ----------------------------------------
+
+/// The evaluation queue: runs one probe run at a time for the oldest `queued` model while any
+/// is queued, payload `{}`; queue `agent`, dedupe [`LLM_EVALUATE`], at most
+/// [`LLM_EVALUATE_MAX_ATTEMPTS`] attempts. Enqueued when a model is queued (`llm_models.import`,
+/// `.create`, `.update` with a first price, `.evaluate`, `.evaluate_missing`) and when a
+/// connector comes back into rotation.
+pub const LLM_EVALUATE: &str = "llm.evaluate";
+/// Attempts of one `llm.evaluate` job.
+pub const LLM_EVALUATE_MAX_ATTEMPTS: i32 = 3;
+
+// --- Project profile and automatic first scan (§ 31.12) -------------------------------------
+
+/// Model-free profile build from a snapshot, payload [`ProfileBuildJob`]; queue `default`,
+/// one active job per project (`profile.build:<project_id>`). Enqueued by scan finalise (every
+/// scan kind with a usable snapshot) and by `projects.profile.refresh`.
+pub const PROFILE_BUILD: &str = "profile.build";
+/// Model layer of a profile, payload [`RunJob`] naming `project_profile_runs.id`; queue `agent`.
+pub const PROFILE_DESCRIBE: &str = "profile.describe";
+/// The automatic tools-only scan when a project becomes ready, payload [`AutoScanJob`]; queue
+/// `default`, `dedupe_key = project.auto_scan:<project_id>:<readiness_seq>`.
+pub const PROJECT_AUTO_SCAN: &str = "project.auto_scan";
+/// Attempts of a [`PROJECT_AUTO_SCAN`] job: it fails (and retries with backoff) while the
+/// global limit of active automatic scans is reached (§ 31.10).
+pub const AUTO_SCAN_MAX_ATTEMPTS: i32 = 20;
+/// Most automatic scans queued or running at once, over all projects (no storm, § 31.10).
+pub const AUTO_SCAN_GLOBAL_ACTIVE: i64 = 2;
 
 /// Job kind of a scan phase: `scan.<phase>` (`scan.source` ... `scan.cleanup`); `None` for the
 /// pseudo phases `queued` and `done`, which have no job.
@@ -81,6 +121,36 @@ pub struct ConnectorJob {
     pub connector_id: Uuid,
 }
 
+/// Payload of `llm.probe`, `llm.propose` and `profile.describe`: the run row the job drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunJob {
+    pub run_id: Uuid,
+}
+
+/// Payload of `profile.build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileBuildJob {
+    pub project_id: Uuid,
+    /// The scan whose snapshot to profile; `None` = the project's latest usable snapshot.
+    pub scan_id: Option<Uuid>,
+    pub trigger: ProfileRunTrigger,
+    /// Manual refresh only.
+    pub requested_by: Option<Uuid>,
+    /// Start the model layer afterwards when the rules allow it (§ 31.8).
+    pub model_layer: bool,
+}
+
+/// Payload of `project.auto_scan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoScanJob {
+    pub project_id: Uuid,
+    /// `projects.readiness_seq` at the time the project became ready.
+    pub readiness_seq: i32,
+}
+
 /// The job of `phase` for `scan_id`: queue `scan`, `dedupe_key = scan:<id>:<phase>` (§ 6.1).
 /// `None` for `queued` and `done`.
 pub fn phase_job(scan_id: Uuid, phase: ScanPhase) -> Option<NewJob> {
@@ -115,6 +185,55 @@ pub fn repo_visibility_job(project_id: Uuid) -> NewJob {
     let mut job = NewJob::new(GITHUB_REPO_VISIBILITY, payload(&ProjectJob { project_id }));
     job.max_attempts = REPO_VISIBILITY_MAX_ATTEMPTS;
     job.dedupe_key = Some(format!("{GITHUB_REPO_VISIBILITY}:{project_id}"));
+    job
+}
+
+/// `llm.list_models` for a connector (queue `default`, one active job per connector).
+pub fn list_models_job(connector_id: Uuid) -> NewJob {
+    let mut job = NewJob::new(LLM_LIST_MODELS, payload(&ConnectorJob { connector_id }));
+    job.dedupe_key = Some(format!("{LLM_LIST_MODELS}:{connector_id}"));
+    job
+}
+
+/// The `llm.evaluate` queue job (queue `agent`, payload `{}`, one active job instance-wide:
+/// `dedupe_key = llm.evaluate`; § 34.12).
+pub fn evaluate_job() -> NewJob {
+    let mut job = NewJob::new(LLM_EVALUATE, serde_json::json!({}));
+    job.queue = QUEUE_AGENT.into();
+    job.max_attempts = LLM_EVALUATE_MAX_ATTEMPTS;
+    job.dedupe_key = Some(LLM_EVALUATE.to_owned());
+    job
+}
+
+/// `llm.probe`, `llm.propose` or `profile.describe` for one run (queue `agent`, one job per
+/// run). Retries resume: finished work is kept in the run's rows.
+pub fn run_job(kind: &'static str, run_id: Uuid) -> NewJob {
+    debug_assert!(kind == LLM_PROBE || kind == LLM_PROPOSE || kind == PROFILE_DESCRIBE);
+    let mut job = NewJob::new(kind, payload(&RunJob { run_id }));
+    job.queue = QUEUE_AGENT.into();
+    job.dedupe_key = Some(format!("{kind}:{run_id}"));
+    job
+}
+
+/// `profile.build` (queue `default`, `dedupe_key = profile.build:<project_id>`): a build queued
+/// meanwhile reads the latest snapshot, so a skipped duplicate loses nothing.
+pub fn profile_build_job(p: ProfileBuildJob) -> NewJob {
+    let mut job = NewJob::new(PROFILE_BUILD, payload(&p));
+    job.dedupe_key = Some(format!("{PROFILE_BUILD}:{}", p.project_id));
+    job
+}
+
+/// `project.auto_scan` (queue `default`, one job per readiness transition).
+pub fn auto_scan_job(project_id: Uuid, readiness_seq: i32) -> NewJob {
+    let mut job = NewJob::new(
+        PROJECT_AUTO_SCAN,
+        payload(&AutoScanJob {
+            project_id,
+            readiness_seq,
+        }),
+    );
+    job.max_attempts = AUTO_SCAN_MAX_ATTEMPTS;
+    job.dedupe_key = Some(format!("{PROJECT_AUTO_SCAN}:{project_id}:{readiness_seq}"));
     job
 }
 
@@ -176,6 +295,59 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ProjectJob>(v.payload).unwrap(),
             ProjectJob { project_id: id }
+        );
+    }
+
+    #[test]
+    fn setup_and_profile_jobs_use_the_design_queues_and_keys() {
+        let id = Uuid::nil();
+        let l = list_models_job(id);
+        assert_eq!(
+            (l.kind.as_str(), l.queue.as_str()),
+            (LLM_LIST_MODELS, QUEUE_DEFAULT)
+        );
+        assert_eq!(
+            l.dedupe_key.as_deref(),
+            Some(format!("llm.list_models:{id}").as_str())
+        );
+        for kind in [LLM_PROBE, LLM_PROPOSE, PROFILE_DESCRIBE] {
+            let j = run_job(kind, id);
+            assert_eq!((j.kind.as_str(), j.queue.as_str()), (kind, QUEUE_AGENT));
+            assert_eq!(
+                serde_json::from_value::<RunJob>(j.payload).unwrap(),
+                RunJob { run_id: id }
+            );
+        }
+        let b = profile_build_job(ProfileBuildJob {
+            project_id: id,
+            scan_id: None,
+            trigger: ProfileRunTrigger::Auto,
+            requested_by: None,
+            model_layer: true,
+        });
+        assert_eq!(
+            (b.kind.as_str(), b.queue.as_str()),
+            (PROFILE_BUILD, QUEUE_DEFAULT)
+        );
+        assert_eq!(
+            b.dedupe_key.as_deref(),
+            Some(format!("profile.build:{id}").as_str())
+        );
+        let a = auto_scan_job(id, 3);
+        assert_eq!(
+            (a.kind.as_str(), a.queue.as_str(), a.max_attempts),
+            (PROJECT_AUTO_SCAN, QUEUE_DEFAULT, AUTO_SCAN_MAX_ATTEMPTS)
+        );
+        assert_eq!(
+            a.dedupe_key.as_deref(),
+            Some(format!("project.auto_scan:{id}:3").as_str())
+        );
+        assert_eq!(
+            serde_json::from_value::<AutoScanJob>(a.payload).unwrap(),
+            AutoScanJob {
+                project_id: id,
+                readiness_seq: 3
+            }
         );
     }
 

@@ -696,3 +696,59 @@ pub async fn prune(conn: &mut PgConnection, project_id: Uuid, keep: i64) -> AppR
     .await?;
     Ok(r.rows_affected())
 }
+
+// --- manifest facts (docs/design/stage2.md § 31.5, package B2) ---
+
+/// The snapshot's manifest facts (`index_snapshots.manifests`): `None` when the snapshot was
+/// indexed before manifest collection existed (or does not exist).
+pub async fn manifests(pool: &PgPool, snapshot_id: Uuid) -> AppResult<Option<Value>> {
+    Ok(
+        sqlx::query_scalar("SELECT manifests FROM index_snapshots WHERE id = $1")
+            .bind(snapshot_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten(),
+    )
+}
+
+/// Whether the snapshot still needs its manifest facts (`manifests IS NULL`).
+pub async fn manifests_missing(pool: &PgPool, snapshot_id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM index_snapshots WHERE id = $1 AND manifests IS NULL)",
+    )
+    .bind(snapshot_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Stores the manifest facts once per snapshot (a concurrent writer of the same snapshot wins
+/// first; the facts of one commit are the same). Returns whether this call stored them.
+pub async fn set_manifests(
+    conn: &mut PgConnection,
+    snapshot_id: Uuid,
+    facts: &Value,
+) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE index_snapshots SET manifests = $2 WHERE id = $1 AND manifests IS NULL",
+    )
+    .bind(snapshot_id)
+    .bind(facts)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Adds the (masked) README excerpt to the snapshot's facts unless it has one (`scan.finalise`;
+/// not part of the fingerprint).
+pub async fn set_readme(conn: &mut PgConnection, snapshot_id: Uuid, readme: &str) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE index_snapshots SET manifests = manifests || jsonb_build_object('readme', $2::text) \
+         WHERE id = $1 AND manifests IS NOT NULL AND NOT (manifests ? 'readme')",
+    )
+    .bind(snapshot_id)
+    .bind(readme)
+    .execute(conn)
+    .await?;
+    Ok(())
+}

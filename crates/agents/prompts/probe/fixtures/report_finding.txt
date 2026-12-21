@@ -1,0 +1,6 @@
+Finding (verified by the critic):
+  class: SQL injection (CWE-89)
+  location: src/routes/orders.ts, handler of GET /orders/search, line 23
+  path: the query parameter `customer` is concatenated into an SQL string that the database runs
+  impact: an unauthenticated attacker can read or change any row of the orders database
+  fix direction: pass the value as a bound parameter of the query

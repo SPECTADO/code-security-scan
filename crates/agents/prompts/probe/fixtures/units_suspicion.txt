@@ -1,0 +1,12 @@
+U1 (src/routes/admin.ts, function runReport):
+  const sql = "SELECT * FROM reports WHERE owner = '" + req.query.owner + "'";
+  const rows = await db.query(sql);
+  res.json(rows);
+
+U2 (src/routes/profile.ts, function updateEmail):
+  const user = await db.users.findById(req.session.userId);
+  user.email = String(req.body.email).slice(0, 200);
+  await user.save();
+
+U3 (src/util/format.ts, function money):
+  return (cents / 100).toFixed(2) + " EUR";

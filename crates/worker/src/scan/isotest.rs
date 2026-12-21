@@ -2,7 +2,8 @@
 //! writer drafts a test for each exploitable finding verified in this scan, the broker runs it
 //! with a fresh proof nonce, and a demonstration (exit 0 and `CSS-PROOF:<nonce>` in the output)
 //! raises the level to `isolated_test` (applied by `repo::findings::add_test_run`). Level only, never severity. The nonce is never stored or
-//! put into a prompt; test code is masked before it is stored or uploaded.
+//! put into a prompt; test code is masked before it is stored or uploaded. A continuation (§ 32.5)
+//! tests the findings verified by any link of its chain that no earlier link tested.
 
 use std::sync::Arc;
 
@@ -67,14 +68,19 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     let Some(sandbox) = super::sandbox::sandbox_id(env, scan.id).await? else {
         return Ok(Outcome::Skipped(json!({"reason": "no_sandbox"})));
     };
+    let chain = super::continuation::chain_ids(env, scan).await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM findings WHERE project_id = $1 AND last_verified_scan_id = $2 \
-           AND outcome = 'exploitable' AND level = 'critic' AND state IN ('new', 'confirmed') \
-         ORDER BY number LIMIT $3",
+        "SELECT f.id FROM findings f WHERE f.project_id = $1 AND f.last_verified_scan_id = ANY($2) \
+           AND f.outcome = 'exploitable' AND f.level = 'critic' AND f.state IN ('new', 'confirmed') \
+           AND NOT EXISTS (SELECT 1 FROM finding_test_runs r JOIN finding_tests ft \
+             ON ft.id = r.test_id WHERE ft.finding_id = f.id \
+             AND r.scan_id = ANY($2) AND r.scan_id <> $4) \
+         ORDER BY f.number LIMIT $3",
     )
     .bind(scan.project_id)
-    .bind(scan.id)
+    .bind(&chain)
     .bind(MAX_TESTS)
+    .bind(scan.id)
     .fetch_all(&env.pool)
     .await?;
     let rt = env.runtime.get(env, scan.id);

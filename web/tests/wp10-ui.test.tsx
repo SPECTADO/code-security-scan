@@ -21,6 +21,11 @@ import { scans as csScans } from "@/i18n/messages/cs/scans";
 import { findings as enFindings } from "@/i18n/messages/en/findings";
 import { scans as enScans } from "@/i18n/messages/en/scans";
 
+// The banner reads the role to offer the settings link to administrators only.
+vi.mock("@/app/session", () => ({
+  useMe: () => ({ user: { role: "admin", id: "u1", username: "x", display_name: "X" } }),
+}));
+
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",

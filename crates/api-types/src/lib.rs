@@ -3,7 +3,7 @@
 //! This crate is the single Rust source of truth for the wire contract described in
 //! `docs/api/stage1.md` (operations), `docs/api/ws-protocol.md` (WebSocket transport) and, for
 //! stage 2, `docs/design/stage2.md` § 21 (modules `llm`, `settings`, `scans`, `findings`,
-//! `threat_models`). It
+//! `threat_models`) and § 30, § 31 (modules `llm_setup`, `profile`). It
 //! depends on serde only (plus `uuid`/`time` for typed fields); keep it free of server-side
 //! logic. The web UI's TypeScript types are kept in sync with it (`docs/frontend.md`).
 //!
@@ -22,9 +22,11 @@ pub mod error;
 pub mod findings;
 pub mod github;
 pub mod llm;
+pub mod llm_setup;
 pub mod me;
 pub mod members;
 pub mod passkeys;
+pub mod profile;
 pub mod projects;
 pub mod scans;
 pub mod settings;

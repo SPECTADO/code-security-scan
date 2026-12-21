@@ -1,8 +1,14 @@
 //! The agent loop: one rendered prompt, the read-only tools, the LLM client (§ 4, § 5.4).
 //!
-//! - The first turn runs on the group with [`llm::LlmClient::run`] (fallback, ensemble); every
+//! - The first turn runs on the group with [`llm::LlmClient::run`] (failover, ensemble); every
 //!   later turn of a member's tool loop stays on the model that answered its first turn
 //!   ([`llm::LlmClient::run_on`], WP2 usage note).
+//! - If a later turn of a chain model fails in a way that moves to the next model (§ 33.3, e.g.
+//!   the provider refused for credit), the whole loop restarts from the first turn on the next
+//!   available chain model ([`llm::LlmClient::run_excluding`], § 34.7), at most once per
+//!   remaining chain model; a half conversation never moves to another model. The tools are
+//!   stateless reads, so the restart reuses the task's tool box (its call counter keeps counting
+//!   every call of the task).
 //! - A turn with tool calls is answered with fenced, masked tool results; at most
 //!   [`crate::tools::MAX_CALLS_PER_TURN`] calls run per turn. A turn without tool calls is the
 //!   final answer: its JSON text, already validated against the output schema by the LLM layer
@@ -213,7 +219,17 @@ pub async fn run(
     let first = client.run(group, base.clone()).await.map_err(llm_err)?;
     let mut answers = Vec::new();
     let mut failed = Vec::new();
-    for (resp, model_id) in first.outputs.into_iter().zip(first.model_ids) {
+    // A single answer from the chain may restart on the next chain model; ensemble members
+    // never do (their own failure only drops that member).
+    let restartable = first.outputs.len() == 1
+        && first
+            .model_ids
+            .first()
+            .is_some_and(|id| client.is_chain_model(group, *id));
+    let mut tried: Vec<Uuid> = Vec::new();
+    let mut pending: Vec<(llm::ChatResponse, Uuid)> =
+        first.outputs.into_iter().zip(first.model_ids).collect();
+    while let Some((resp, model_id)) = (!pending.is_empty()).then(|| pending.remove(0)) {
         match member(
             cx,
             client,
@@ -229,6 +245,18 @@ pub async fn run(
         {
             Ok(v) => answers.push((model_id, v)),
             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+            Err(AgentError::Llm(e)) if restartable && llm::client::moves_to_next_model(&e) => {
+                // § 34.7: restart the loop on the next available chain model.
+                tried.push(model_id);
+                if cx.cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
+                let next = client
+                    .run_excluding(group, base.clone(), &tried)
+                    .await
+                    .map_err(llm_err)?;
+                pending.extend(next.outputs.into_iter().zip(next.model_ids));
+            }
             Err(e) => failed.push(e),
         }
     }
@@ -350,6 +378,191 @@ fn fit_request(req: &mut ChatRequest, budget: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use crate::prompts::Rendered;
+    use llm::{
+        CallContext, Capabilities, ChatModel, ChatResponse, ModelHandle, ResolvedModel, StopReason,
+    };
+
+    /// A model answering from a script (the last entry repeats).
+    struct Scripted {
+        caps: Capabilities,
+        script: Mutex<VecDeque<Result<ChatResponse, LlmError>>>,
+        calls: AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl ChatModel for Scripted {
+        fn capabilities(&self) -> &Capabilities {
+            &self.caps
+        }
+        async fn complete(
+            &self,
+            _: &ChatRequest,
+            _: &CallContext,
+        ) -> Result<ChatResponse, LlmError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut s = self.script.lock().unwrap();
+            if s.len() > 1 {
+                s.pop_front().unwrap()
+            } else {
+                s.front().cloned().unwrap()
+            }
+        }
+    }
+
+    fn caps() -> Capabilities {
+        Capabilities {
+            tools: true,
+            json_schema: true,
+            sampling: false,
+            seed: false,
+            context_tokens: 32_000,
+            max_output_tokens: 1_000,
+        }
+    }
+
+    fn answer(content: ContentBlock, stop: StopReason) -> Result<ChatResponse, LlmError> {
+        Ok(ChatResponse {
+            content: vec![content],
+            stop_reason: stop,
+            usage: Some(llm::Usage {
+                input_tokens: 10,
+                output_tokens: 10,
+                ..Default::default()
+            }),
+            temperature_applied: false,
+            seed_applied: false,
+        })
+    }
+
+    fn tool_call() -> Result<ChatResponse, LlmError> {
+        answer(
+            ContentBlock::ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "a.ts"}),
+            },
+            StopReason::ToolUse,
+        )
+    }
+
+    fn model(
+        name: &str,
+        script: Vec<Result<ChatResponse, LlmError>>,
+    ) -> (ResolvedModel, Arc<Scripted>) {
+        let m = Arc::new(Scripted {
+            caps: caps(),
+            script: Mutex::new(script.into()),
+            calls: AtomicU32::new(0),
+        });
+        (
+            ResolvedModel {
+                id: Uuid::new_v4(),
+                connector_id: Uuid::new_v4(),
+                model_name: name.into(),
+                prices: app_core::repo::llm_models::Prices {
+                    input: Some(1),
+                    output: Some(1),
+                    cache_read: Some(0),
+                    cache_write: Some(0),
+                },
+                capabilities: caps(),
+                handle: ModelHandle::Chat(m.clone()),
+            },
+            m,
+        )
+    }
+
+    struct NoRecorder;
+
+    #[async_trait::async_trait]
+    impl llm::CallRecorder for NoRecorder {
+        async fn record(
+            &self,
+            _: app_core::repo::scans::NewLlmCall,
+            _: Option<(Value, Option<Value>)>,
+        ) -> Result<i64, LlmError> {
+            Ok(1)
+        }
+    }
+
+    /// § 34.7: a tool loop whose third turn is refused for credit restarts from its first turn
+    /// on backup 1; the half conversation is not continued there.
+    #[tokio::test]
+    async fn a_loop_refused_mid_way_restarts_on_the_next_chain_model() {
+        let refused = Err(LlmError::Rejected {
+            status: 402,
+            message: "Insufficient credits".into(),
+        });
+        let (p, p_model) = model("primary", vec![tool_call(), tool_call(), refused]);
+        let (b, b_model) = model(
+            "backup",
+            vec![answer(
+                ContentBlock::Text {
+                    text: r#"{"ok": true}"#.into(),
+                },
+                StopReason::End,
+            )],
+        );
+        let (b_id, p_connector) = (b.id, p.connector_id);
+        let gate = Arc::new(llm::MemoryGate::new());
+        let client = LlmClient::new(
+            vec![ResolvedGroup {
+                group: AgentGroup::Hunters,
+                models: vec![p, b],
+                ensemble: vec![],
+                max_iterations: 10,
+                max_output_tokens: None,
+            }],
+            Arc::new(llm::budget::InMemoryBudget::new(i64::MAX, None)),
+            Arc::new(NoRecorder),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .with_health(gate.clone());
+        let cx = AgentContext {
+            scan_id: Uuid::new_v4(),
+            task_id: None,
+            source_root: std::env::temp_dir(),
+            index_snapshot_id: Uuid::new_v4(),
+            threat_model: None,
+            threat_model_unapproved: false,
+            output_language: "en".into(),
+            resolver_context: vec![],
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let spec = LoopSpec {
+            group: AgentGroup::Hunters,
+            rendered: Rendered {
+                system: "s".into(),
+                user: "u".into(),
+                prompt: llm::PromptRef {
+                    id: "hunt".into(),
+                    version: "1.0".into(),
+                    hash: "0".repeat(64),
+                },
+                schema: None,
+            },
+            tools: None,
+            limits: GroupLimits {
+                context_tokens: 32_000,
+                max_iterations: 10,
+                max_output_tokens: 1_000,
+            },
+            input_budget: 100_000,
+        };
+        let out = run(&cx, &client, spec).await.unwrap();
+        assert_eq!(out.answers, vec![(b_id, serde_json::json!({"ok": true}))]);
+        assert!(out.failed.is_empty());
+        assert_eq!(p_model.calls.load(Ordering::SeqCst), 3);
+        // The backup started from the first turn: one call answered the whole task.
+        assert_eq!(b_model.calls.load(Ordering::SeqCst), 1);
+        assert!(!gate.connector(p_connector).is_healthy());
+        assert!(client.answered_by_backup());
+    }
 
     fn tr(c: &str) -> ContentBlock {
         ContentBlock::ToolResult {

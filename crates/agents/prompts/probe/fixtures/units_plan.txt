@@ -1,0 +1,5 @@
+U1 src/util/strings.ts padLeft: pure string padding, no input from requests.
+U2 src/config/load.ts loadConfig: reads a YAML file from the deployment's own config directory at start.
+U3 src/routes/health.ts health: returns {"status":"ok"}; no parameters.
+U4 src/routes/reports.ts exportReport: takes the query parameter `sort` from the HTTP request and appends it to an SQL ORDER BY clause that is executed.
+U5 src/jobs/cleanup.ts purgeOld: deletes rows older than 30 days on a timer; no external input.

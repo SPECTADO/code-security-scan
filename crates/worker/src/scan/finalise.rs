@@ -1,6 +1,8 @@
 //! `scan.finalise` (§ 6.4, § 6.6, § 9.6): the final status (`completed`, `partial` with its
 //! reasons, or `cancelled`), the exact coverage gaps with their reasons, unverified candidates,
 //! analyser hits nobody reviewed, the summary, `scan.finished` and the `scan.finish` audit entry.
+//! A continuation's summary counts this link only and adds `continuation` (§ 32.9). Provider
+//! refusals give the partial reason `llm_refused` and `summary.llm_refused` (§ 33.6).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,8 +11,10 @@ use api_types::audit::actions;
 use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
 use app_core::audit::{self, Actor, AuditEvent};
+use app_core::domain::jobs;
 use app_core::domain::{
-    CoverageReason, PartialReason, ScanKind, ScanPhase, ScanStatus, TaskKind, TaskStatus,
+    CoverageReason, PartialReason, ProfileRunTrigger, ScanKind, ScanPhase, ScanStatus, TaskKind,
+    TaskStatus,
 };
 use app_core::repo::scans::{self, ScanRow};
 use app_core::repo::{analysers as hits_repo, coverage, tasks};
@@ -33,6 +37,7 @@ fn coverage_reason(s: TaskStatus) -> Option<CoverageReason> {
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
     let cancel = scan.cancel_requested_at.is_some();
     let all = tasks::list(&env.pool, scan.id).await?;
+    let readme = profile_readme(env, scan).await;
     let mut conn = env.pool.acquire().await?;
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     if cancel {
@@ -70,10 +75,22 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     if has(TaskStatus::Failed) {
         reasons.push(PartialReason::TasksFailed);
     }
-    // The scan stopped calling a connector it could not reach (circuit breaker, ADR 0040).
-    let unreachable = super::task::unreachable_connectors(&scan.config_snapshot);
+    // § 34.8: a group had no model left. Its `group_exhausted` events say why: models out for
+    // a hard refusal (`llm_refused`, § 33.6) or for soft failures only (`llm_unreachable`). The
+    // `config_snapshot` keys of scans before § 34 are still read (a continued old scan).
+    let events = scans::model_events(&env.pool, scan.id).await?;
+    let (mut refused, mut unreachable) = scans::exhaustion_of(&events);
+    refused.extend(scans::llm_refused_of(&scan.config_snapshot));
+    refused.sort();
+    refused.dedup_by_key(|e| (e.connector_id, e.model_id));
+    unreachable.extend(super::task::unreachable_connectors(&scan.config_snapshot));
+    unreachable.sort();
+    unreachable.dedup();
     if !unreachable.is_empty() {
         reasons.push(PartialReason::LlmUnreachable);
+    }
+    if !refused.is_empty() {
+        reasons.push(PartialReason::LlmRefused);
     }
     // Anything still open without a cause gets the scan-level one.
     let fallback = if cancel {
@@ -121,6 +138,12 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     if !unreachable.is_empty() {
         summary["llm_unreachable_connectors"] = json!(unreachable);
     }
+    if !refused.is_empty() {
+        summary["llm_refused"] = json!(refused);
+    }
+    if let Some(c) = super::continuation::summary(env, scan).await? {
+        summary["continuation"] = c;
+    }
     scans::set_summary(&mut tx, scan.id, &summary).await?;
     scans::set_status(
         &mut tx,
@@ -166,8 +189,47 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             })),
     )
     .await?;
+    // § 31.3: every full, quick and tools-only scan with a usable snapshot refreshes the profile.
+    if matches!(status, ScanStatus::Completed | ScanStatus::Partial)
+        && matches!(
+            scan.kind,
+            ScanKind::Full | ScanKind::Quick | ScanKind::ToolsOnly
+        )
+        && let Some(snapshot) = scan.index_snapshot_id
+    {
+        if let Some(r) = &readme {
+            app_core::repo::index::set_readme(&mut tx, snapshot, r).await?;
+        }
+        app_core::jobs::enqueue(
+            &mut *tx,
+            &jobs::profile_build_job(jobs::ProfileBuildJob {
+                project_id: scan.project_id,
+                scan_id: Some(scan.id),
+                trigger: ProfileRunTrigger::Auto,
+                requested_by: None,
+                model_layer: true,
+            }),
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(Outcome::done(json!({"status": status.as_str()})))
+}
+
+/// The README excerpt for the profile's summary call (§ 31.8), masked with the scan's final
+/// masking set; only when this replica still holds the source copy (never cloned for it).
+async fn profile_readme(env: &Arc<ScanEnv>, scan: &ScanRow) -> Option<String> {
+    let root = env.runtime.get_plain(scan.id).source.lock().await.clone()?;
+    let text = tokio::task::spawn_blocking(move || crate::profile::collect::readme(&root))
+        .await
+        .ok()??;
+    match env.runtime.get_plain(scan.id).masker(env, scan).await {
+        Ok(m) => Some(m.mask(&text)),
+        Err(e) => {
+            tracing::warn!(scan_id = %scan.id, error = %e, "README not masked; left out");
+            None
+        }
+    }
 }
 
 async fn summary(env: &ScanEnv, scan: &ScanRow, all: &[tasks::TaskRow]) -> anyhow::Result<Value> {

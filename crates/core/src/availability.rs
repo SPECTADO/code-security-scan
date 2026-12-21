@@ -7,13 +7,18 @@
 //! A model is usable when it and its connector are enabled and both its input and output price
 //! are known (§ 4.7: an unpriced model cannot be budgeted); a group is usable when its resolved
 //! configuration (project override, else global, § 4.9) lists at least one usable fallback model.
+//! A group whose every usable chain model is `out_hard` in the instance-wide model health
+//! (§ 34.8; the model or its connector) blocks the start too, until an admin puts it back; soft
+//! outs do not block (they come back by themselves).
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::domain::{AgentGroup, ScanKind};
 use crate::error::AppResult;
-use crate::repo::agent_configs;
+use crate::repo::settings::EffectiveSettings;
+use crate::repo::{agent_configs, scans};
 
 /// The agent groups a scan of `kind` calls (§ 4.9): a full scan all but `decision` (the test
 /// writer only with isolated tests on); a re-verification hunters, the critic and the test
@@ -48,6 +53,9 @@ pub enum ModelBlock {
     NoConnector,
     /// The first group (in [`AgentGroup::ALL`] order) the scan type needs without a usable model.
     NoUsableModels(AgentGroup),
+    /// The first needed group whose every usable chain model is out of rotation for a hard
+    /// refusal (§ 34.8).
+    ModelsOutOfRotation(AgentGroup),
 }
 
 impl ModelBlock {
@@ -56,6 +64,15 @@ impl ModelBlock {
         match self {
             ModelBlock::NoConnector => "no_connector",
             ModelBlock::NoUsableModels(_) => "no_usable_models",
+            ModelBlock::ModelsOutOfRotation(_) => "models_out_of_rotation",
+        }
+    }
+
+    /// The group named by the block, if any.
+    pub fn group(&self) -> Option<AgentGroup> {
+        match self {
+            ModelBlock::NoConnector => None,
+            ModelBlock::NoUsableModels(g) | ModelBlock::ModelsOutOfRotation(g) => Some(*g),
         }
     }
 
@@ -66,6 +83,11 @@ impl ModelBlock {
             ModelBlock::NoUsableModels(g) => {
                 format!("no usable model is configured for the {} group", g.as_str())
             }
+            ModelBlock::ModelsOutOfRotation(g) => format!(
+                "every model of the {} group is out of rotation; an instance admin must put one \
+                 back",
+                g.as_str()
+            ),
         }
     }
 }
@@ -89,9 +111,10 @@ pub async fn model_block(
     if !any_connector {
         return Ok(Some(ModelBlock::NoConnector));
     }
-    Ok(blocking_group(pool, project_id, &required)
-        .await?
-        .map(ModelBlock::NoUsableModels))
+    let (missing, out) = blocking_groups(pool, project_id, &required).await?;
+    Ok(missing
+        .map(ModelBlock::NoUsableModels)
+        .or(out.map(ModelBlock::ModelsOutOfRotation)))
 }
 
 /// The first of `required` (in [`AgentGroup::ALL`] order) without a usable model for a scan of
@@ -102,16 +125,24 @@ pub async fn blocking_group(
     project_id: Uuid,
     required: &[AgentGroup],
 ) -> AppResult<Option<AgentGroup>> {
+    Ok(blocking_groups(pool, project_id, required).await?.0)
+}
+
+/// [`blocking_group`] and the first of `required` whose every usable chain model is `out_hard`
+/// (§ 34.8).
+pub async fn blocking_groups(
+    pool: &PgPool,
+    project_id: Uuid,
+    required: &[AgentGroup],
+) -> AppResult<(Option<AgentGroup>, Option<AgentGroup>)> {
     let rows = agent_configs::resolve(pool, project_id).await?;
-    let ids: Vec<Uuid> = rows
-        .iter()
-        .flat_map(|r| r.fallback_models.iter().copied())
-        .collect();
-    let usable: Vec<Uuid> = if ids.is_empty() {
+    let ids: Vec<Uuid> = rows.iter().flat_map(|r| r.chain()).collect();
+    let usable: Vec<(Uuid, Uuid)> = if ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_scalar(
-            "SELECT m.id FROM llm_models m JOIN llm_connectors c ON c.id = m.connector_id \
+        sqlx::query_as(
+            "SELECT m.id, m.connector_id FROM llm_models m \
+               JOIN llm_connectors c ON c.id = m.connector_id \
              WHERE m.id = ANY($1) AND m.enabled AND c.enabled \
                AND m.price_input IS NOT NULL AND m.price_output IS NOT NULL",
         )
@@ -119,19 +150,36 @@ pub async fn blocking_group(
         .fetch_all(pool)
         .await?
     };
+    let mut out_group = None;
+    let mut health: Option<crate::repo::llm_health::Snapshot> = None;
     for g in AgentGroup::ALL {
         if !required.contains(g) {
             continue;
         }
-        let ok = rows
+        let chain: Vec<(Uuid, Uuid)> = rows
             .iter()
             .find(|r| r.agent_group == *g)
-            .is_some_and(|r| r.fallback_models.iter().any(|id| usable.contains(id)));
-        if !ok {
-            return Ok(Some(*g));
+            .map(|r| {
+                r.chain()
+                    .iter()
+                    .filter_map(|id| usable.iter().find(|(m, _)| m == id).copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if chain.is_empty() {
+            return Ok((Some(*g), None));
+        }
+        if out_group.is_none() {
+            if health.is_none() {
+                health = Some(crate::repo::llm_health::snapshot(pool).await?);
+            }
+            let h = health.as_ref().expect("read above");
+            if chain.iter().all(|(m, c)| h.is_out_hard(*m, *c)) {
+                out_group = Some(*g);
+            }
         }
     }
-    Ok(None)
+    Ok((None, out_group))
 }
 
 /// Whether a full, quick or tools-only scan of the project and branch is queued or running
@@ -145,6 +193,31 @@ pub async fn scan_active(pool: &PgPool, project_id: Uuid, branch: &str) -> AppRe
     .bind(branch)
     .fetch_one(pool)
     .await?)
+}
+
+/// The daily cap of user-started scans of `kind` (D10): full and quick scans (and their
+/// continuations, § 32.8) share `manual_scans_per_day`; tools-only scans have
+/// `tools_only_scans_per_day` (ADR 0043); re-verifications `reverify_per_day`.
+pub fn daily_cap(kind: ScanKind, s: &EffectiveSettings) -> i16 {
+    match kind {
+        ScanKind::ToolsOnly => s.tools_only_scans_per_day,
+        ScanKind::Reverify => s.reverify_per_day,
+        ScanKind::Full | ScanKind::Quick => s.manual_scans_per_day,
+    }
+}
+
+/// User-started scans counted toward `kind`'s cap today (UTC calendar day) and the seconds
+/// until the next UTC midnight (`retry_after_seconds` of a `cap_reached` refusal).
+pub async fn cap_usage(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    kind: ScanKind,
+) -> AppResult<(i64, u64)> {
+    let now = OffsetDateTime::now_utc();
+    let midnight = now.replace_time(time::Time::MIDNIGHT);
+    let started = scans::count_user_started_since(conn, project_id, kind, midnight).await?;
+    let next = midnight + time::Duration::days(1);
+    Ok((started, (next - now).whole_seconds().max(1) as u64))
 }
 
 #[cfg(test)]

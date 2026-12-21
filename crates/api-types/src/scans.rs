@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Timestamp;
 use crate::UserRef;
-use crate::llm::AgentGroup;
+use crate::llm::{AgentGroup, HealthCause, LlmErrorClass, ModelRole};
 
 crate::wire_enum! {
     /// `reverify` re-examines one finding (§ 11.5); `quick` sends the classic analysers' hits
@@ -23,12 +23,14 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// What started a scan.
+    /// What started a scan; `auto` = the automatic tools-only scan when a project becomes
+    /// ready (§ 31.10, ADR 0045).
     pub enum ScanTrigger {
         Manual => "manual",
         Schedule => "schedule",
         Bench => "bench",
         Reverify => "reverify",
+        Auto => "auto",
     }
 }
 
@@ -78,13 +80,17 @@ crate::wire_enum! {
 crate::wire_enum! {
     /// Why a scan ended `partial` (D1). `llm_unreachable`: the per-scan circuit breaker
     /// stopped calling an LLM connector after repeated connection failures (§ 4.4); the
-    /// connector ids are in `config_snapshot.llm_unreachable`.
+    /// connector ids are in `config_snapshot.llm_unreachable`. `llm_refused`: the provider
+    /// refused calls in a way retrying does not heal (no credit, authentication, model not
+    /// found) and the breaker stopped calling that connector or model (§ 33.6, ADR 0047); the
+    /// details are in `Scan.llm_refusals`.
     pub enum PartialReason {
         BudgetExhausted => "budget_exhausted",
         TokenLimit => "token_limit",
         TimeLimit => "time_limit",
         TasksFailed => "tasks_failed",
         LlmUnreachable => "llm_unreachable",
+        LlmRefused => "llm_refused",
     }
 }
 
@@ -200,7 +206,8 @@ crate::wire_enum! {
     /// short English text. `repository_not_public`: no credential and GitHub refused an
     /// anonymous clone (the repository turned private or was removed);
     /// `repository_visibility_unknown`: no credential and GitHub could not be asked;
-    /// `repository_not_accessible`: the assigned credential cannot read the repository.
+    /// `repository_not_accessible`: the assigned credential cannot read the repository;
+    /// `commit_unavailable`: a continuation's pinned commit is gone (§ 32.6).
     pub enum ScanErrorCode {
         RepositoryNotPublic => "repository_not_public",
         RepositoryVisibilityUnknown => "repository_visibility_unknown",
@@ -210,6 +217,7 @@ crate::wire_enum! {
         IndexFailed => "index_failed",
         NoUsableModels => "no_usable_models",
         Internal => "internal",
+        CommitUnavailable => "commit_unavailable",
     }
 }
 
@@ -279,6 +287,13 @@ pub struct ScanListItem {
     /// Counts of new/fixed/regressions from the summary.
     pub findings_delta: Option<serde_json::Value>,
     pub threat_model_unapproved: bool,
+    /// The scan this one continues (§ 32, ADR 0046 D19), if it is a continuation.
+    pub continues_scan_id: Option<uuid::Uuid>,
+    /// The scan that continues this one, if any (at most one, enforced by the database).
+    pub continued_by_scan_id: Option<uuid::Uuid>,
+    /// Whether the caller can continue this scan now and, if not, why (§ 32.4). `null` for
+    /// scan kinds that are never continued (`reverify`, `tools_only`).
+    pub continuation: Option<ScanContinuation>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -330,6 +345,24 @@ pub struct Scan {
     pub config_snapshot: serde_json::Value,
     pub estimate: Option<serde_json::Value>,
     pub summary: Option<serde_json::Value>,
+    /// Connectors and models the scan stopped calling because the provider refused (§ 33.6),
+    /// sorted by connector then model; empty when none. Derived from the scan's
+    /// `group_exhausted` model events for new scans (§ 34.8), from
+    /// `config_snapshot.llm_refused` for scans recorded before them.
+    pub llm_refusals: Vec<LlmRefusal>,
+    /// What the scan switched and why (§ 34.17), oldest first, at most 200. Model names, roles,
+    /// class and HTTP status only: never provider text (members read this).
+    pub model_switches: Vec<ModelSwitch>,
+    /// The scan this one continues (§ 32, ADR 0046 D19), if it is a continuation.
+    pub continues_scan_id: Option<uuid::Uuid>,
+    /// The scan that continues this one, if any.
+    pub continued_by_scan_id: Option<uuid::Uuid>,
+    /// The chain this scan belongs to, with its totals (§ 32.8); `null` for a scan that neither
+    /// continues nor was continued.
+    pub chain: Option<ScanChain>,
+    /// Whether the caller can continue this scan now and, if not, why (§ 32.4). `null` for
+    /// scan kinds that are never continued (`reverify`, `tools_only`).
+    pub continuation: Option<ScanContinuation>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -474,16 +507,98 @@ pub struct AnalyserHitInfo {
     pub disposition: HitDisposition,
 }
 
+crate::wire_enum! {
+    /// What a scan model event records (§ 34.17): a call of the group skipped or left a model for
+    /// the next one (`switched`), used a lower position again after a switch (`restored`),
+    /// found no model left (`group_exhausted`), or the decision call fell back to the fixed rule
+    /// (`decision_fixed_rule`).
+    pub enum ModelSwitchKind {
+        Switched => "switched",
+        Restored => "restored",
+        GroupExhausted => "group_exhausted",
+        DecisionFixedRule => "decision_fixed_rule",
+    }
+}
+
+/// One model event of a scan (`scans.get`, members and admins; § 34.17). Never provider text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelSwitch {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: Timestamp,
+    pub agent_group: AgentGroup,
+    pub kind: ModelSwitchKind,
+    /// The model left (`switched`, `group_exhausted`: the first unavailable one; `restored`:
+    /// the backup that served meanwhile). Names are snapshots of the time of the event.
+    pub from_model_id: Option<uuid::Uuid>,
+    pub from_model_name: Option<String>,
+    pub from_role: Option<ModelRole>,
+    /// The model used instead (`switched`) or again (`restored`).
+    pub to_model_id: Option<uuid::Uuid>,
+    pub to_model_name: Option<String>,
+    pub to_role: Option<ModelRole>,
+    /// Why the model was out or failed.
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    /// Whose health took the model out.
+    pub cause: Option<HealthCause>,
+    /// Until when the model was out (a trial is due from then).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub out_until: Option<Timestamp>,
+}
+
+crate::wire_enum! {
+    /// The place of a model in a scan's usage (§ 34.17): its configured place in the group's
+    /// chain, an ensemble member, or `other` (no place recorded, e.g. calls before § 34).
+    pub enum UsageRole {
+        Primary => "primary",
+        Backup1 => "backup_1",
+        Backup2 => "backup_2",
+        Ensemble => "ensemble",
+        Other => "other",
+    }
+}
+
 /// Tokens and cost of one agent group and model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
     pub agent_group: AgentGroup,
     pub model_name: String,
+    /// The model's place in the group (§ 34.17).
+    pub role: UsageRole,
+    /// Tasks this model answered (`scan_tasks.model_ids`).
+    pub tasks: i64,
     pub calls: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cost_micros: i64,
     pub failed_calls: i64,
+}
+
+/// Failed calls of one agent group and model with one error class and HTTP status (§ 33.7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallFailureRow {
+    pub agent_group: AgentGroup,
+    pub model_name: String,
+    /// `null` for calls recorded before error classes existed.
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    pub calls: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_at: Timestamp,
+    /// The newest sanitised provider message of these calls: global administrators only,
+    /// `null` for everyone else (plain text, never rendered as markup).
+    pub message: Option<String>,
+}
+
+/// A connector (or one of its models) the scan stopped calling after hard refusals (§ 33.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LlmRefusal {
+    pub connector_id: uuid::Uuid,
+    /// Set when only this model was closed (`model_not_found`); `null` = the whole connector.
+    pub model_id: Option<uuid::Uuid>,
+    pub model_name: Option<String>,
+    /// `insufficient_credit`, `auth` or `model_not_found`.
+    pub error_class: LlmErrorClass,
 }
 
 /// `scans.usage`.
@@ -492,6 +607,9 @@ pub struct ScanUsage {
     pub scan_id: uuid::Uuid,
     pub rows: Vec<UsageRow>,
     pub budget: ScanBudget,
+    /// Failed calls by group, model, class and status, most calls first, at most 50 rows
+    /// (§ 33.7). Members see classes and counts; only administrators get `message`.
+    pub failures: Vec<CallFailureRow>,
 }
 
 /// `scans.llm_calls` (admin): keyset by id.
@@ -515,6 +633,16 @@ pub struct LlmCallInfo {
     pub prompt_version: String,
     pub attempt: i16,
     pub outcome: LlmCallOutcome,
+    /// Place in the group's chain (0 primary, 1, 2; § 34.7); `null` for ensemble members and
+    /// calls recorded before § 34.
+    pub chain_position: Option<i16>,
+    /// The call was the trial call that decided whether a model or connector comes back.
+    pub trial: bool,
+    /// Failed calls only (§ 33.2); `null` on success and on calls recorded before classes.
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    /// Sanitised provider message (this method is admin-only).
+    pub error_message: Option<String>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cost_micros: i64,
@@ -552,13 +680,14 @@ pub struct LlmPayload {
 
 crate::wire_enum! {
     /// Why a scan type cannot be started now (`scans.availability`, § 6.9). `scans.start`
-    /// refuses with the same reasons: `no_connector` / `no_usable_models` as `validation_failed`
-    /// (field `models`), `project_not_ready` as `validation_failed` (field `repository`, reason
+    /// refuses with the same reasons: `no_connector` / `no_usable_models` /
+    /// `models_out_of_rotation` as `validation_failed` (field `models`), `project_not_ready` as `validation_failed` (field `repository`, reason
     /// `credential_required`), `cap_reached` as `too_many_requests`, `scan_active` as `conflict`,
     /// `not_allowed` as `forbidden` (the caller is not a resolver of the project).
     pub enum ScanUnavailableReason {
         NoConnector => "no_connector",
         NoUsableModels => "no_usable_models",
+        ModelsOutOfRotation => "models_out_of_rotation",
         ProjectNotReady => "project_not_ready",
         CapReached => "cap_reached",
         ScanActive => "scan_active",
@@ -579,7 +708,9 @@ pub struct ScanKindAvailability {
     pub available: bool,
     /// The first blocking reason in the order of `scans.start`'s checks (`None` when available).
     pub reason: Option<ScanUnavailableReason>,
-    /// `no_usable_models`: the first agent group the scan type needs that has no usable model.
+    /// `no_usable_models`: the first agent group the scan type needs that has no usable model;
+    /// `models_out_of_rotation`: the first one whose every configured model is `out_hard` (an
+    /// administrator must put one back, § 34.8).
     pub group: Option<AgentGroup>,
     /// `cap_reached`: seconds until the next UTC midnight.
     pub retry_after_seconds: Option<u64>,
@@ -599,4 +730,114 @@ pub struct ScanKindAvailability {
 pub struct ScanAvailability {
     pub project_id: uuid::Uuid,
     pub kinds: Vec<ScanKindAvailability>,
+    /// The project's newest scan that could be continued apart from the momentary start
+    /// reasons (§ 32.4: the last link of its chain, `partial` or `failed` with usable work, not
+    /// superseded, younger than 14 days), with the caller's full answer; `null` when there is
+    /// none.
+    pub continuable: Option<ScanContinuation>,
+}
+
+crate::wire_enum! {
+    /// Why a scan cannot be continued now (§ 32.4, ADR 0046 D21), in the order the server
+    /// checks. `not_allowed`: the caller is not a resolver (`forbidden`);
+    /// `kind_not_continuable`: only full and quick scans are continued (a tools-only scan is
+    /// run again); `not_unfinished`: queued, running, completed or cancelled (only `partial` and
+    /// `failed` are continued); `no_usable_work`: a failed scan that ended before its plan was
+    /// made; `already_continued`: only the last link of a chain is continued, once;
+    /// `superseded`: a later scan of the project and branch outside the chain ended `completed`
+    /// or `partial`, so continuing the older commit could reopen what it closed; `too_old`: more
+    /// than 14 days since the scan ended; `data_pruned`: the stored plan, candidates or coverage
+    /// the continuation needs were removed by retention. These are refused by `scans.continue`
+    /// as `validation_failed`, field `scan_id`, with the value as the field reason. The rest are
+    /// the reasons of `scans.availability` with the same meaning and the same refusals as
+    /// `scans.start`: `project_not_ready`, `cap_reached` (`too_many_requests`), `no_connector`,
+    /// `no_usable_models`, `models_out_of_rotation`, `scan_active` (`conflict`).
+    pub enum ScanContinueReason {
+        NotAllowed => "not_allowed",
+        KindNotContinuable => "kind_not_continuable",
+        NotUnfinished => "not_unfinished",
+        NoUsableWork => "no_usable_work",
+        AlreadyContinued => "already_continued",
+        Superseded => "superseded",
+        TooOld => "too_old",
+        DataPruned => "data_pruned",
+        ProjectNotReady => "project_not_ready",
+        CapReached => "cap_reached",
+        NoConnector => "no_connector",
+        NoUsableModels => "no_usable_models",
+        ModelsOutOfRotation => "models_out_of_rotation",
+        ScanActive => "scan_active",
+    }
+}
+
+/// Whether one scan can be continued by the caller now (§ 32.4): the single server-side answer
+/// that `scans.get`, `scans.list`, `scans.availability` and the refusals of `scans.continue`
+/// share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanContinuation {
+    /// The scan that would be continued.
+    pub scan_id: uuid::Uuid,
+    /// Its kind (`full` or `quick`); the continuation has the same kind.
+    pub kind: ScanKind,
+    pub available: bool,
+    /// The first blocking reason (`None` when available).
+    pub reason: Option<ScanContinueReason>,
+    /// `no_usable_models`: the first agent group without a usable model;
+    /// `models_out_of_rotation`: the first group whose every model is `out_hard`.
+    pub group: Option<AgentGroup>,
+    /// `cap_reached`: seconds until the next UTC midnight.
+    pub retry_after_seconds: Option<u64>,
+    /// User-started scans counted today toward the cap of the scan's kind, and that cap (`None`
+    /// for admins, who are not limited). A continuation counts as one scan of its kind.
+    pub used_today: i64,
+    pub daily_cap: Option<i16>,
+    /// The end of the 14-day window (`finished_at` + 14 days); `None` while the scan has not
+    /// ended.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub continuable_until: Option<Timestamp>,
+}
+
+/// `scans.continue` (resolver): continue an unfinished scan as a new linked scan (§ 32, ADR
+/// 0046). Branch, commit and kind come from the earlier scan; models, ceilings and settings
+/// from the current configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinueScanParams {
+    pub scan_id: uuid::Uuid,
+}
+
+/// One scan of a chain, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanChainLink {
+    pub id: uuid::Uuid,
+    pub status: ScanStatus,
+    pub partial_reasons: Vec<PartialReason>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: Timestamp,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<Timestamp>,
+}
+
+/// Totals over every link of a chain (§ 32.8). Findings are project-level identities, so
+/// `findings_new` counts each finding once (the link that first saw it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanChainTotals {
+    pub cost_spent_micros: i64,
+    pub cost_incomplete: bool,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    /// LLM calls recorded for the links (`llm_calls` rows).
+    pub llm_calls: i64,
+    /// Sum of each link's `finished_at - started_at` (a running link counts until now).
+    pub duration_seconds: i64,
+    /// Counted findings first seen by a link of the chain.
+    pub findings_new: i64,
+}
+
+/// The chain of a scan: the first scan and every continuation (§ 32.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanChain {
+    pub root_scan_id: uuid::Uuid,
+    /// Oldest first; includes the scan the chain was read for.
+    pub links: Vec<ScanChainLink>,
+    pub totals: ScanChainTotals,
 }

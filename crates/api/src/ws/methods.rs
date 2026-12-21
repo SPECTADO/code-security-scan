@@ -121,6 +121,18 @@ ws_methods! {
         "llm_models.update" => ops::llm::models_update, "admin";
         "llm_models.delete" => ops::llm::models_delete, "admin";
         "llm_models.import_prices" => ops::llm::models_import_prices, "admin";
+        // Model failover and LLM settings (docs/design/stage2.md § 34.16)
+        "llm_connectors.put_back" => ops::llm_health::connector_put_back, "admin";
+        "llm_models.put_back" => ops::llm_health::model_put_back, "admin";
+        "llm_models.evaluate" => ops::llm_setup::models_evaluate, "admin";
+        "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing, "admin";
+        "llm_models.evaluation_cancel" => ops::llm_setup::models_evaluation_cancel, "admin";
+        "llm_settings.get" => ops::llm_setup::settings_get, "admin";
+        "llm_settings.update" => ops::llm_setup::settings_update, "admin";
+        "llm_assignment.propose" => ops::llm_setup::assignment_propose, "admin";
+        "llm_assignment.get" => ops::llm_setup::assignment_get, "admin";
+        "llm_assignment.apply" => ops::llm_setup::assignment_apply, "admin";
+        "llm_decision_model.set" => ops::llm_setup::decision_model_set, "admin";
         "agent_configs.get" => ops::agent_configs::get, "admin";
         "agent_configs.put" => ops::agent_configs::put, "admin (project override: project-admin)";
         "agent_configs.delete_override" => ops::agent_configs::delete_override, "project-admin";
@@ -139,6 +151,7 @@ ws_methods! {
         "scans.start" => ops::scans::start, "resolver";
         "scans.availability" => ops::scans::availability, "member";
         "scans.cancel" => ops::scans::cancel, "resolver";
+        "scans.continue" => ops::scans::continue_scan, "resolver";
         "scans.coverage" => ops::scans::coverage, "member";
         "scans.candidates" => ops::scans::candidates, "member";
         "scans.analyser_hits" => ops::scans::analyser_hits, "member";
@@ -169,7 +182,29 @@ ws_methods! {
         "threat_models.change_requests.create" => ops::threat_models::change_requests_create, "resolver";
         "threat_models.change_requests.decide" => ops::threat_models::change_requests_decide, "project-admin";
         "verdict_cache.invalidate" => ops::threat_models::verdict_cache_invalidate, "project-admin+reauth";
+        // Provider model lists, import, evaluation runs (docs/design/stage2.md § 30.13, § 34.16)
+        "llm_connectors.list_models" => ops::llm_setup::list_models, "admin";
+        "llm_connectors.provider_models" => ops::llm_setup::provider_models, "admin";
+        "llm_models.import" => ops::llm_setup::import, "admin";
+        "llm_probe.get" => ops::llm_setup::probe_get, "admin";
+        // Project profile (§ 31.11)
+        "projects.profile.get" => ops::profile::get, "member";
+        "projects.profile.versions" => ops::profile::versions, "member";
+        "projects.profile.refresh" => ops::profile::refresh, "project-admin";
+        "projects.profile.cancel" => ops::profile::cancel, "project-admin";
     }
+}
+
+/// Whether `method`'s guards are final but its body still answers `501 not_implemented`
+/// (`docs/design/stage2.md` § 29.2, § 32.13). Each package keeps its own list in its operation
+/// module ([`ops::llm_setup::PENDING`], [`ops::llm_health::PENDING`], [`ops::profile::PENDING`],
+/// [`ops::scans::PENDING`]) and removes a name when the body lands; `tests/stage2_authz.rs` then
+/// requires the method to pass.
+pub fn is_pending(method: &str) -> bool {
+    ops::llm_setup::PENDING.contains(&method)
+        || ops::llm_health::PENDING.contains(&method)
+        || ops::profile::PENDING.contains(&method)
+        || ops::scans::PENDING.contains(&method)
 }
 
 /// Every method of the catalogue: connection methods first, then [`OPERATIONS`].

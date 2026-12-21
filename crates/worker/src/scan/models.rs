@@ -24,6 +24,10 @@ pub struct ModelRef {
     pub id: Uuid,
     pub connector_id: Uuid,
     pub model_name: String,
+    /// The configured place of a chain entry (primary, backup 1, backup 2; § 34.7); `None` for
+    /// ensemble members and scans recorded before § 34 (then the place in the list is used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<api_types::llm::ModelRole>,
 }
 
 /// One group as recorded for a scan.
@@ -49,6 +53,30 @@ impl ModelSnapshot {
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
+    }
+
+    /// The configured place of every chain entry, by group and model (for
+    /// [`llm::LlmClient::with_roles`]); entries without one use their place in the list.
+    pub fn roles(&self) -> HashMap<(AgentGroup, Uuid), api_types::llm::ModelRole> {
+        self.groups
+            .iter()
+            .flat_map(|g| {
+                g.fallback.iter().enumerate().filter_map(move |(i, m)| {
+                    m.role
+                        .or_else(|| api_types::llm::ModelRole::at(i))
+                        .map(|r| ((g.group, m.id), r))
+                })
+            })
+            .collect()
+    }
+
+    /// The chain of a group as `(model, connector)` (§ 34.8 exhaustion check).
+    pub fn chain(&self, group: AgentGroup) -> Vec<(Uuid, Uuid)> {
+        self.groups
+            .iter()
+            .filter(|g| g.group == group)
+            .flat_map(|g| g.fallback.iter().map(|m| (m.id, m.connector_id)))
+            .collect()
     }
 
     pub fn has(&self, group: AgentGroup) -> bool {
@@ -84,8 +112,11 @@ impl ModelProvider for DbModelProvider {
         let configs = agent_configs::resolve(pool, project_id).await?;
         let ids: Vec<Uuid> = configs
             .iter()
-            .flat_map(|c| c.fallback_models.iter().chain(c.ensemble_models.iter()))
-            .copied()
+            .flat_map(|c| {
+                c.chain()
+                    .into_iter()
+                    .chain(c.ensemble_models.iter().copied())
+            })
             .collect();
         let models: HashMap<Uuid, llm_models::LlmModelRow> = llm_models::get_many(pool, &ids)
             .await?
@@ -101,7 +132,7 @@ impl ModelProvider for DbModelProvider {
                 e.insert(enabled);
             }
         }
-        let usable = |id: &Uuid| -> Option<ModelRef> {
+        let usable = |id: &Uuid, role: Option<api_types::llm::ModelRole>| -> Option<ModelRef> {
             let m = models.get(id)?;
             // § 4.6: an unpriced model cannot be used while a cost ceiling applies (every scan
             // has one); an admin sets prices to 0 explicitly for free models.
@@ -111,6 +142,7 @@ impl ModelProvider for DbModelProvider {
                     id: m.id,
                     connector_id: m.connector_id,
                     model_name: m.model_name.clone(),
+                    role,
                 },
             )
         };
@@ -119,8 +151,19 @@ impl ModelProvider for DbModelProvider {
                 .iter()
                 .map(|c| GroupSnapshot {
                     group: c.agent_group,
-                    fallback: c.fallback_models.iter().filter_map(usable).collect(),
-                    ensemble: c.ensemble_models.iter().filter_map(usable).collect(),
+                    // § 34.7: each chain entry carries its configured place, kept when an
+                    // unusable entry before it is left out.
+                    fallback: c
+                        .chain()
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, id)| usable(id, api_types::llm::ModelRole::at(i)))
+                        .collect(),
+                    ensemble: c
+                        .ensemble_models
+                        .iter()
+                        .filter_map(|id| usable(id, None))
+                        .collect(),
                     max_iterations: c.max_iterations,
                     max_output_tokens: c.max_output_tokens,
                 })

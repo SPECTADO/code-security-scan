@@ -6,11 +6,16 @@
 //! (Critic work first) while the budget allows the next task's estimate plus the Critic reserve
 //! and the Reporter reserve, the wall clock allows, the scan is not cancelled and at most
 //! `max_parallel_tasks` run. When nothing is queued or running, the phase ends.
+//!
+//! § 34.8: when no model of an agent group is left (every model of its chain and ensemble out of
+//! rotation in the instance-wide health view, no trial due), the group's `group_exhausted` model
+//! event is written and its queued Hunter tasks are failed in one statement without a call, so
+//! the scan reaches finalise quickly.
 
 use std::sync::Arc;
 
 use app_core::domain::jobs::task_job;
-use app_core::domain::{ScanKind, ScanPhase, TaskKind, TaskStatus};
+use app_core::domain::{AgentGroup, ScanKind, ScanPhase, TaskKind, TaskStatus};
 use app_core::jobs;
 use app_core::repo::scans::{self, ScanRow};
 use app_core::repo::tasks::{self, NewTask, TaskRow};
@@ -18,7 +23,11 @@ use serde_json::json;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
+use api_types::scans::ModelSwitchKind;
+use llm::health::OutInfo;
+
 use super::ScanEnv;
+use super::models::ModelRef;
 use super::state::Outcome;
 use super::task::FindingTaskInput;
 
@@ -126,6 +135,137 @@ async fn dispatch_one(
     Ok(())
 }
 
+/// The agent group a dispatched task kind calls.
+fn group_of(k: TaskKind) -> Option<AgentGroup> {
+    match k {
+        TaskKind::Hunt => Some(AgentGroup::Hunters),
+        TaskKind::Critic | TaskKind::Reexamine | TaskKind::ControlRecheck => {
+            Some(AgentGroup::Critic)
+        }
+        _ => None,
+    }
+}
+
+/// Agent groups that have models configured for the scan but none left to call now (§ 34.8):
+/// every model of the chain and the ensemble is out of rotation with its out time ahead. With
+/// the deciding model (the first one out for a hard refusal, else the first) and the task note:
+/// `llm refused` for a hard class, else `llm unreachable`.
+pub async fn groups_without_models(
+    env: &ScanEnv,
+    config_snapshot: &serde_json::Value,
+) -> Vec<(AgentGroup, ModelRef, OutInfo, &'static str)> {
+    let models = super::models::ModelSnapshot::of(config_snapshot);
+    let view = env.runtime.health(env);
+    let mut out = Vec::new();
+    for g in &models.groups {
+        let all: Vec<&ModelRef> = g.fallback.iter().chain(g.ensemble.iter()).collect();
+        let pairs: Vec<(uuid::Uuid, uuid::Uuid)> =
+            all.iter().map(|m| (m.id, m.connector_id)).collect();
+        let Some((id, info)) = view.exhausted(&pairs).await else {
+            continue;
+        };
+        let Some(m) = all.iter().find(|m| m.id == id) else {
+            continue;
+        };
+        let note = if info.hard {
+            super::task::LLM_REFUSED_NOTE
+        } else {
+            super::task::LLM_UNREACHABLE_NOTE
+        };
+        out.push((g.group, (*m).clone(), info, note));
+    }
+    out
+}
+
+/// The task kinds of `group` the dispatcher may fail without running them when no model of the
+/// group is left: Hunter tasks only. A Critic, re-examination or control re-check task must run
+/// its own fail-safe path (the client answers "out of rotation" at once, without a call), which
+/// records the candidate or finding as `needs_review` (§ 33.6, § 34.8, D3); failing it here would
+/// leave the candidate `unverified_budget` and no finding.
+pub fn kinds_failed_without_models(group: AgentGroup) -> Vec<TaskKind> {
+    [TaskKind::Hunt]
+        .into_iter()
+        .filter(|k| group_of(*k) == Some(group))
+        .collect()
+}
+
+/// Writes the `group_exhausted` event of every group none of whose models is left and fails
+/// its queued Hunter tasks (no call, no reservation); returns how many tasks.
+async fn fail_groups_without_models(
+    env: &ScanEnv,
+    conn: &mut PgConnection,
+    scan: &ScanRow,
+) -> anyhow::Result<u64> {
+    let mut failed = 0;
+    for (group, model, info, note) in groups_without_models(env, &scan.config_snapshot).await {
+        // Only a group the queued work still needs counts as exhausted for this scan (a group
+        // whose tasks are all done loses nothing).
+        let needed: Vec<&str> = [
+            TaskKind::Hunt,
+            TaskKind::Critic,
+            TaskKind::Reexamine,
+            TaskKind::ControlRecheck,
+        ]
+        .into_iter()
+        .filter(|k| group_of(*k) == Some(group))
+        .map(TaskKind::as_str)
+        .collect();
+        if needed.is_empty() {
+            continue;
+        }
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM scan_tasks WHERE scan_id = $1 AND status = 'queued' \
+               AND kind = ANY($2)",
+        )
+        .bind(scan.id)
+        .bind(&needed)
+        .fetch_one(&mut *conn)
+        .await?;
+        if queued == 0 {
+            continue;
+        }
+        let event = scans::NewModelEvent {
+            agent_group: group,
+            kind: ModelSwitchKind::GroupExhausted,
+            from_model_id: Some(model.id),
+            from_model_name: Some(model.model_name.clone()),
+            from_role: model.role,
+            to_model_id: None,
+            to_model_name: None,
+            to_role: None,
+            error_class: Some(info.class),
+            http_status: info.http_status,
+            cause: Some(info.cause),
+            out_until: info.out_until,
+            episode: info.episode,
+        };
+        if let Err(e) = scans::insert_model_event(&env.pool, scan.id, &event).await {
+            tracing::warn!(scan_id = %scan.id, error = %e, "group_exhausted not recorded");
+        }
+        let kinds: Vec<&str> = kinds_failed_without_models(group)
+            .into_iter()
+            .map(TaskKind::as_str)
+            .collect();
+        if kinds.is_empty() {
+            continue;
+        }
+        let r = sqlx::query(
+            "UPDATE scan_tasks SET status = 'failed', error = $3, finished_at = now() \
+             WHERE scan_id = $1 AND status = 'queued' AND kind = ANY($2)",
+        )
+        .bind(scan.id)
+        .bind(&kinds)
+        .bind(note)
+        .execute(&mut *conn)
+        .await?;
+        if r.rows_affected() > 0 {
+            tracing::warn!(scan_id = %scan.id, agent_group = %group, tasks = r.rows_affected(), note, "no model left for the group: queued tasks failed without a call");
+        }
+        failed += r.rows_affected();
+    }
+    Ok(failed)
+}
+
 async fn queued_ids(
     conn: &mut PgConnection,
     scan_id: uuid::Uuid,
@@ -193,6 +333,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             skipped_time += tasks::skip_queued(&mut conn, scan.id, TaskStatus::SkippedTime).await?;
         }
         if !cancelled && !time_up {
+            fail_groups_without_models(env, &mut conn, &scan).await?;
             let running = tasks::count_running(&mut conn, scan.id).await?;
             let mut slots = env.timing.max_parallel_tasks - running;
             while slots > 0 {
@@ -247,6 +388,17 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hunter_tasks_are_failed_without_running_when_no_model_is_left() {
+        assert_eq!(
+            kinds_failed_without_models(AgentGroup::Hunters),
+            vec![TaskKind::Hunt]
+        );
+        // The Critic group keeps its fail-safe (needs_review), so none of its kinds is failed
+        // by the dispatcher.
+        assert!(kinds_failed_without_models(AgentGroup::Critic).is_empty());
+    }
 
     #[test]
     fn critic_reserve_blocks_hunts_before_critics() {

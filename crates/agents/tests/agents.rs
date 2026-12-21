@@ -30,6 +30,7 @@ fn hunt_input() -> HuntInput {
         target_units: vec!["src/routes/user.ts#user.getUser".into()],
         context_units: vec!["src/db.ts#db.run".into(), "src/nope.ts#x".into()],
         analyser_hit_ids: vec![100, 101],
+        profile_hints: None,
     }
 }
 

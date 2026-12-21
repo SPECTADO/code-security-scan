@@ -1,0 +1,98 @@
+# Fixed descriptions of the agent groups (docs/design/stage2.md § 30.6, ADR 0044).
+#
+# Exactly one entry per agent group, in the order of api_types::llm::AgentGroup::ALL, with the
+# same texts in English and Czech. Shown on the agent groups page and in the setup wizard; the
+# English summary is also the job description the judge model reads (§ 30.9). Product text,
+# compiled into the binaries (crates/core/src/llm_setup/roles.rs); "8k" style minimums are
+# written as token counts that common context sizes (8192, 32768, 65536, 128000, 131072) meet.
+
+[[role]]
+group = "mapping"
+title_en = "Mapping"
+title_cs = "Mapování"
+summary_en = "Reads the whole repository with tools and drafts the application map and threat model. Needs strong reasoning, reliable tool use and a large context."
+summary_cs = "Prochází celý repozitář pomocí nástrojů a navrhuje mapu aplikace a model hrozeb. Potřebuje silné uvažování, spolehlivé používání nástrojů a velký kontext."
+tools = true
+min_context_tokens = 128000
+min_output_tokens = 8192
+preferred_tiers = ["strong", "frontier"]
+
+[[role]]
+group = "planner"
+title_en = "Planner"
+title_cs = "Plánovač"
+summary_en = "Orders data flows and units by risk from compact facts. Needs solid reasoning and structured output; no tools."
+summary_cs = "Seřazuje datové toky a části kódu podle rizika z kompaktních údajů. Potřebuje solidní uvažování a strukturovaný výstup, nástroje ne."
+tools = false
+min_context_tokens = 64000
+min_output_tokens = 8192
+preferred_tiers = ["strong", "efficient"]
+
+[[role]]
+group = "first_pass"
+title_en = "First pass"
+title_cs = "První průchod"
+summary_en = "Quickly sorts many code units by relevance to each vulnerability class. Called very often: should be cheap and fast. Also describes the project profile."
+summary_cs = "Rychle třídí mnoho částí kódu podle souvislosti s jednotlivými třídami zranitelností. Volá se velmi často: má být levný a rychlý. Popisuje také profil projektu."
+tools = false
+min_context_tokens = 32000
+min_output_tokens = 2048
+preferred_tiers = ["efficient", "small"]
+
+[[role]]
+group = "hunters"
+title_en = "Hunters"
+title_cs = "Lovci"
+summary_en = "Search code for vulnerabilities of one class with read-only tools and propose candidates with an exploit path. Needs the strongest reasoning, tool use and a large context."
+summary_cs = "Hledají v kódu zranitelnosti jedné třídy pomocí nástrojů jen pro čtení a navrhují kandidáty s cestou zneužití. Potřebují nejsilnější uvažování, nástroje a velký kontext."
+tools = true
+min_context_tokens = 128000
+min_output_tokens = 8192
+preferred_tiers = ["frontier", "strong"]
+
+[[role]]
+group = "critic"
+title_en = "Critic"
+title_cs = "Kritik"
+summary_en = "Independently verifies or rejects every candidate. Needs the strongest reasoning and tool use; a different model family than the hunters catches more mistakes."
+summary_cs = "Nezávisle ověřuje nebo zamítá každého kandidáta. Potřebuje nejsilnější uvažování a nástroje; jiná rodina modelů než u lovců odhalí víc chyb."
+tools = true
+min_context_tokens = 128000
+min_output_tokens = 8192
+preferred_tiers = ["frontier", "strong"]
+
+[[role]]
+group = "reporter"
+title_en = "Reporter"
+title_cs = "Reportér"
+summary_en = "Writes the description, impact and fix of each finding in the output language. Needs good writing; cheap is fine."
+summary_cs = "Píše popis, dopad a opravu každého nálezu ve výstupním jazyce. Potřebuje dobré psaní; může být levný."
+tools = false
+min_context_tokens = 32000
+min_output_tokens = 4096
+preferred_tiers = ["efficient", "strong"]
+
+[[role]]
+group = "test_writer"
+title_en = "Test writer"
+title_cs = "Autor testů"
+summary_en = "Writes an isolated test that demonstrates a finding and reviews its run. Needs good coding and tool use. Only used when isolated tests are on."
+summary_cs = "Píše izolovaný test, který nález prokáže, a hodnotí jeho běh. Potřebuje dobré programování a nástroje. Používá se jen se zapnutými izolovanými testy."
+tools = true
+min_context_tokens = 64000
+min_output_tokens = 8192
+preferred_tiers = ["strong", "frontier"]
+optional = true
+
+[[role]]
+group = "decision"
+title_en = "Decision layer"
+title_cs = "Rozhodovací vrstva"
+summary_en = "Answers short yes/no questions with a probability to reorder work. Only a real decision model: a System One engine, a catalogue decision model or one you marked; optional."
+summary_cs = "Odpovídá na krátké otázky ano/ne s pravděpodobností a podle toho přeřazuje práci. Jen skutečný rozhodovací model: System One, rozhodovací model z katalogu nebo model, který jste označili; volitelná."
+tools = false
+min_context_tokens = 8192
+min_output_tokens = 256
+preferred_tiers = ["decision", "small"]
+decision_engine_allowed = true
+optional = true

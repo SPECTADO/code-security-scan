@@ -95,7 +95,12 @@ web/
                                 UnavailableReason.tsx), the quick-scan cards (QuickCards.tsx,
                                 stage2.md § 29.1 item 28) and the tools-only cards
                                 (ToolsOnlyCards.tsx, § 29.1 item 31); logic.ts holds the tolerant
-                                readers of the worker JSON (stage2.md § 29.1 item 22)
+                                readers of the worker JSON (stage2.md § 29.1 item 22);
+                                continuing an unfinished scan (ADR 0046, stage2.md § 32.11):
+                                Continue.tsx (action, confirm dialog, chain card, list markers) and
+                                continuation.ts (the server's `continuation` answer turned into
+                                "enabled", "disabled with the reason" or "no action"; no rule of
+                                eligibility lives in the web)
       findings/                 findings list (Open / Protected / Unverified / Closed, URL filters,
                                 bulk actions; the Unverified tab uses `scope: unverified`, Closed
                                 `scope: all`; outcome badge "Unverified" or, for a counted secret
@@ -103,9 +108,13 @@ web/
                                 estimate"; no severity proposal on an unverified finding),
                                 finding detail (exploit path with code excerpts, facts, controls,
                                 test, history, comments) and the role-action dialogs
-      admin/llm/                LLM connectors (write-only key, test, models with per-1M prices,
-                                OpenRouter price import) and agent groups (ordered fallback, ensemble,
-                                warnings); `GroupEditor` is reused for project overrides
+      admin/llm/                the LLM settings page (route /admin/llm; § 34, ADR 0049) in four sections:
+                                providers, models, assignment to agent groups, decision model; the
+                                files are in settings/ (`logic.ts` holds the pure parts: model state,
+                                places of the assignment, apply request); `GroupEditor`, `ModelDialog`
+                                and `ConnectorDialog` are reused (project overrides, manual add, edit)
+      projects/profile/         project Profile tab: technologies, key numbers, SVG architecture map
+                                (layout, pan and zoom in logic.ts; list on a phone), focus areas, model state
       admin/scan-settings/      global scan settings (budget, daily limits, sandbox, decision layer,
                                 debug log)
       projects/scanning/        project Settings > Scanning (configuration, Submodules, private
@@ -124,7 +133,7 @@ web/
 React Router (declarative `<Routes>`). Routes: `/sign-in`, `/sign-in/second-factor`,
 `/sign-in/password`, `/sign-in/totp`, `/setup`, `/projects`, `/projects/:id` (sample screens), later
 `/projects/:id/members`, `/account`, `/account/security`, `/admin/users`, `/admin/github`,
-`/admin/audit`. On start the app calls `GET /config` and `GET /me`:
+`/admin/audit`, `/projects/:id/profile`. On start the app calls `GET /config` and `GET /me`:
 
 - `GET /setup/status` reports not initialised -> `/setup`;
 - `401` -> `/sign-in` (remembering the target path);
@@ -208,6 +217,12 @@ The original plan, kept for reference:
 
 The frontend never invents a field: a missing field means changing `crates/api-types`,
 `stage1.md`/`ws-protocol.md` and regenerating, in one change.
+
+As built, the hand-written mirror is split by area: `types.ts` (stage 1), `types.stage2.ts`
+(§ 21) and `types.onboarding.ts` (provider model lists and project profile, `docs/design/stage2.md`
+§ 30-31), each with its `schema.*.ts` description and `methods.*.ts` map, merged in `types.ts`,
+`schema.ts` and `methods.ts`; `web/tests/wire-contract.test.ts` checks all of them against
+`web/tests/fixtures/wire-contract.json`.
 
 ## i18n
 
@@ -299,3 +314,97 @@ serves `dist/` with Caddy as uid 10001.
   screenshots in both themes at desktop and phone sizes. Run it against a throwaway Compose
   project: it creates users and credentials. `--db-container` lets it end a re-authentication
   window early through `psql` in that container.
+
+## Continuing an unfinished scan (ADR 0046, `docs/design/stage2.md` § 32.11)
+
+The web only displays what the server answers; it never decides whether a scan can be continued.
+`scans.get`, every `scans.list` item and `scans.availability.continuable` carry a `continuation`
+(`available`, a typed `reason`, `used_today` / `daily_cap`, `continuable_until`); `scans.continue`
+is refused again on the server.
+
+- **Where the action is.** The scan detail header (next to Cancel), each row of the scans list (a
+  strip under the row, outside the row link), the last-scan card of the overview, and a pointer in
+  the start dialog when `scans.availability.continuable` is available ("Open that scan").
+- **What a state looks like.** `available`: an enabled "Continue scan" button. A reason that is
+  specific to this scan (`no_usable_work`, `superseded`, `too_old`, `data_pruned`) or one of the
+  start reasons (`project_not_ready`, `cap_reached`, `no_connector`, `no_usable_models`,
+  `scan_active`): a disabled button with the reason in words under it, reusing the texts and fix
+  links of `reasonView` (an administrator gets the link, a member a sentence). No action at all
+  where it does not apply: a reader (`not_allowed`), a tools-only scan (`null` / `kind_not_continuable`),
+  a scan that is not partial or failed (`not_unfinished`), or one that was already continued
+  (`already_continued`; the chain strip links to the continuation instead).
+- **Confirm dialog** (`ContinueScanDialog`): the commit (7 characters), what is taken over (units
+  done of total from `scans.coverage` and candidates waiting from `scans.candidates` for a partial
+  full scan; a plain sentence while they load, if the coverage page is incomplete, or for a failed
+  scan, whose waiting candidates are still `pending` and not listed by `scans.candidates`; a quick scan says that
+  judged locations are not paid for again), the cap as "1 of N, used" (administrators: "not limited"),
+  the fresh cost ceiling from `projects.scan_config.get`, the threat-model caveat, and
+  `continuable_until`. A refusal from `scans.continue` (`validation_failed` on `scan_id` with the
+  reason, `too_many_requests`, `conflict`, `models`) shows inside the dialog. On success the earlier
+  scan, the list and the availability are refetched (own events are not echoed) and the app opens the
+  new scan.
+- **Chain.** `ChainCard` on the detail: "Continues the scan of <date>" / "Continued by the scan of
+  <date>" as links both ways, the links of the chain with their status, and the totals (cost with
+  "(incomplete)", tokens in/out, model calls, time, new findings). The list rows carry the markers
+  "Continuation" and "Continued". The Not scanned tab of a continued scan points to the
+  continuation; that of a continuation says it shows what the whole chain still lacks.
+- **Mock.** `mock/scans-findings.mjs` implements `scans.continue` and the same order of reasons; the
+  project "Infrastructure" is seeded with one branch per state (a newer finished scan of the same
+  branch supersedes an older one). `scripts/e2e-continue.mjs` walks the flow.
+
+## Provider refusals (ADR 0047, `docs/design/stage2.md` § 33 and § 22.1.1)
+
+The server classifies every failed model call (`LlmErrorClass`); the web words the class and never
+interprets provider text.
+
+- `src/lib/llmErrors.ts` and the keys `llm.err_class.*` (en and cs) are the only place a class becomes
+  words. Hard refusals (`isHardRefusal`: credit, key, model) are the ones that stop a probe or a scan.
+- **Probe step:** per model the state, counts and first refusal of `ProbeRun.models`. Not probed is never
+  shown as score 0 and never with a green "Kept" (structured output reads "Not measured" unless a
+  `schema` task ran); a model with all tasks skipped for the budget is not "Done". The run header
+  summarises refusals; administrators see the sanitised message as plain text. (The probe wizard is gone; § 34 replaced it by the self-running evaluation.)
+- **Import step** labels prices from `price_source` ("From the provider", "Catalogue, as of <date>").
+- **Assign step** says why a model was not probed, from the probe run behind the proposal.
+- **Scans:** the partial banner words each refusal and says the scan can be continued once the cause is
+  fixed; the Usage tab has "Failed calls by reason" (message only if the server sent it); list rows carry
+  the same hint. **Connectors** show `last_failure`.
+- Mock and e2e: `mock/onboarding.mjs`, `mock/stage2-admin.mjs`, `mock/scans-findings.mjs`,
+  `scripts/e2e-provider-errors.mjs`; unit and render tests in `tests/provider-errors.test.tsx` and
+  `tests/setup-logic.test.ts`.
+
+## LLM settings and model failover (ADR 0049, `docs/design/stage2.md` § 34)
+
+One page, `/admin/llm` (admin only; the old wizard, the agent-groups page and `/admin/llm/next` are
+gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_connectors.*`,
+`llm_models.*` (`evaluate`, `evaluate_missing`, `evaluation_cancel`, `put_back`, `import`),
+`llm_assignment.propose|get|apply`, `llm_decision_model.set`, `llm_probe.get` (progress only).
+
+- **Providers.** Health badge (in rotation, out of rotation with the class in words, the HTTP status and,
+  for administrators, the provider message as plain text), "Put back into rotation", test, load the model
+  list again, import prices (OpenRouter), edit, delete. A new provider opens "Add model" with its list.
+- **Models.** One list, every state: price source, score, health (own or caused by the provider), and
+  evaluation (none, waiting for a price, queued, waiting until the provider is back, running with progress,
+  evaluated, not evaluated with the reason, outdated). Actions per state: enter price, evaluate,
+  re-evaluate, cancel, put back, mark or unmark as decision model, edit, delete. Evaluation starts by
+  itself when a model is added; "Evaluate the not yet evaluated" (shown only while such models exist) and the per-model limit are in the bar. Refusals such as `connector_out`, `in_use_as_decision_model`, `no_decision_model` and `not_a_decision_model` arrive as field errors and are worded through `scan-settings/reasons.ts`.
+  On a phone an evaluated, healthy model is one compact line (name, score, context) that expands.
+- **Add model.** Searches the provider list on the server (`provider_models`, debounced), shows the price
+  (or "no price" and the Ollama zero-price switch) and imports with `llm_models.import`.
+- **Assignment.** Three places per group (primary, backup 1, backup 2). "Propose" (rule) and "Propose,
+  decision model as referee" produce a proposal; a banner points at a better one the worker found. The
+  review mode marks every changed place, lets a person change places by hand and confirms with
+  `llm_assignment.apply`; hand edit of the confirmed assignment writes `agent_configs.put`.
+  "Discard proposal" only hides it in this browser (there is no discard method).
+- **Decision model.** Shows the current one with health and score; the picker offers only decision models
+  (catalogue, decision engine, marked by hand); removing it means the fixed rule decides.
+- **Scan detail.** `ModelSwitchesNotice` words `Scan.model_switches` (switched, restored, group exhausted,
+  fixed decision rule; class and status, never provider text); the Usage tab shows the role of each model
+  (`UsageRow.role`) and its tasks; a start blocked with `models_out_of_rotation` names the group and links
+  administrators to the settings.
+- **Errors.** Every action shows loading, an error alert (`ErrorNote`: class in words plus each field's
+  reason from `serverFieldErrors`) and, for lists, empty and skeleton states. All permissions are the
+  server's; the page is only shown to administrators.
+- **Mock and tests.** `web/mock/llm-settings.mjs` (health, self-running evaluation on a timer,
+  `MOCK_EVAL_TICK_MS=0` freezes it, proposals, decision model) hooks into `stage2-admin.mjs`;
+  `scripts/e2e-llm-settings.mjs` walks the page (one fresh mock per run, see its header); unit tests in
+  `tests/llm-settings-logic.test.ts` and `tests/llm-scan-models.test.tsx`.

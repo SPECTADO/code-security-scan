@@ -8,22 +8,33 @@
 //! role -> step-up -> validation -> write.
 
 use api_types::audit::actions;
+use std::collections::HashMap;
+
 use api_types::llm::{
-    ConnectorIdParams, CreateLlmConnectorRequest, CreateLlmModelRequest, JobAccepted, LlmConnector,
-    LlmConnectorKind, LlmModel, LlmModelListQuery, UpdateLlmConnectorParams,
-    UpdateLlmConnectorRequest, UpdateLlmModelParams, UpdateLlmModelRequest,
+    ConnectorIdParams, CreateLlmConnectorRequest, CreateLlmModelRequest, EvaluationStatus,
+    GroupEvaluation, JobAccepted, LlmConnector, LlmConnectorKind, LlmModel, LlmModelListQuery,
+    ModelHealth, UpdateLlmConnectorParams, UpdateLlmConnectorRequest, UpdateLlmModelParams,
+    UpdateLlmModelRequest,
 };
 use api_types::ws::stage2_events as ev;
 use api_types::{IdParams, NoParams, OkResponse};
 use app_core::audit::{self, AuditEvent};
-use app_core::domain::jobs::{LLM_CONNECTOR_TEST, LLM_IMPORT_PRICES, connector_job};
+use app_core::domain::AgentGroup;
+use app_core::domain::jobs::{
+    LLM_CONNECTOR_TEST, LLM_IMPORT_PRICES, connector_job, list_models_job,
+};
+use app_core::llm_setup::{catalogue::catalogue, evaluation, import, plan};
 use app_core::net_policy;
+use app_core::repo::agent_configs;
 use app_core::repo::llm_connectors::{self, LlmConnectorPatch, LlmConnectorRow, NewLlmConnector};
-use app_core::repo::llm_models::{self, LlmModelPatch, LlmModelRow, NewLlmModel, Prices};
+use app_core::repo::llm_models::{
+    self, HealthFlags, LlmModelPatch, LlmModelRow, NewLlmModel, Prices,
+};
+use app_core::repo::llm_setup::{self as setup_repo, LlmSettingsRow};
 use app_core::secrets::{self, SecretPurpose};
 use app_core::{AppError, AppResult, RequestContext};
 use serde_json::{Map, Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::common::{changed, user_ref, user_refs};
@@ -59,6 +70,8 @@ fn anthropic_version(v: &str) -> bool {
 fn connector_dto(
     r: &LlmConnectorRow,
     users: &std::collections::HashMap<Uuid, api_types::UserRef>,
+    last_failure: Option<api_types::llm::LlmCallFailure>,
+    health: &app_core::repo::llm_health::Snapshot,
 ) -> LlmConnector {
     LlmConnector {
         id: r.id,
@@ -76,6 +89,11 @@ fn connector_dto(
         last_tested_at: r.last_tested_at,
         enabled: r.enabled,
         model_count: r.model_count,
+        last_failure,
+        // § 34.3: from `llm_connector_health` (admin view, with the provider's sanitised text).
+        health: app_core::repo::llm_health::connector_health(health.connectors.get(&r.id), |id| {
+            user_ref(users, Some(id))
+        }),
         created_by: user_ref(users, r.created_by),
         created_at: r.created_at,
         updated_at: r.updated_at,
@@ -83,8 +101,11 @@ fn connector_dto(
 }
 
 async fn connector_view(state: &AppState, r: &LlmConnectorRow) -> AppResult<LlmConnector> {
-    let users = user_refs(&state.pool, [r.created_by]).await?;
-    Ok(connector_dto(r, &users))
+    let health = app_core::repo::llm_health::snapshot(&state.pool).await?;
+    let back_by = health.connectors.get(&r.id).and_then(|h| h.back_by);
+    let users = user_refs(&state.pool, [r.created_by, back_by]).await?;
+    let mut failures = llm_connectors::last_failures(&state.pool, &[r.id]).await?;
+    Ok(connector_dto(r, &users, failures.remove(&r.id), &health))
 }
 
 /// Audit view of a connector: never the key, only whether one is stored and its hint.
@@ -115,8 +136,21 @@ pub async fn connectors_list(
 ) -> AppResult<Vec<LlmConnector>> {
     who.require_admin()?;
     let rows = llm_connectors::list(&state.pool).await?;
-    let users = user_refs(&state.pool, rows.iter().map(|r| r.created_by)).await?;
-    Ok(rows.iter().map(|r| connector_dto(r, &users)).collect())
+    let health = app_core::repo::llm_health::snapshot(&state.pool).await?;
+    let back_by = app_core::repo::llm_health::back_by_ids(health.connectors.values());
+    let users = user_refs(
+        &state.pool,
+        rows.iter()
+            .map(|r| r.created_by)
+            .chain(back_by.into_iter().map(Some)),
+    )
+    .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut failures = llm_connectors::last_failures(&state.pool, &ids).await?;
+    Ok(rows
+        .iter()
+        .map(|r| connector_dto(r, &users, failures.remove(&r.id), &health))
+        .collect())
 }
 
 /// `llm_connectors.get` — admin.
@@ -259,6 +293,10 @@ pub async fn connectors_create(
             .summary(json!({ "before": null, "after": connector_fields(&row) })),
     )
     .await?;
+    // § 34.11: a new provider lists its models by itself (System One has no list).
+    if row.kind != LlmConnectorKind::Systemone {
+        app_core::jobs::enqueue(&mut *tx, &list_models_job(row.id)).await?;
+    }
     let pending = state
         .notify(
             &mut tx,
@@ -374,6 +412,12 @@ pub async fn connectors_update(
         enabled: req.enabled,
     };
     let change = llm_connectors::update(&mut tx, p.id, &patch).await?;
+    // § 34.11: a new key, address or kind lists the models again.
+    let relist = change.after.kind != LlmConnectorKind::Systemone
+        && (matches!(req.key, Some(Some(_))) || redirected);
+    if relist {
+        app_core::jobs::enqueue(&mut *tx, &list_models_job(p.id)).await?;
+    }
     let (before, mut after) = changed(
         &connector_fields(&change.before),
         &connector_fields(&change.after),
@@ -493,7 +537,7 @@ pub async fn connectors_test(
     Ok(JobAccepted { job_id })
 }
 
-fn model_dto(m: &LlmModelRow) -> LlmModel {
+pub(crate) fn model_dto(m: &LlmModelRow) -> LlmModel {
     LlmModel {
         id: m.id,
         connector_id: m.connector_id,
@@ -511,10 +555,127 @@ fn model_dto(m: &LlmModelRow) -> LlmModel {
         price_cache_write: m.prices.cache_write,
         price_source: m.price_source,
         price_updated_at: m.price_updated_at,
+        price_as_of: m.price_as_of.map(|d| d.to_string()),
+        param_sources: m.param_sources,
+        catalogue_entry: m.catalogue.as_ref().map(|c| c.entry.clone()),
+        catalogue_version: m.catalogue.as_ref().map(|c| c.version.clone()),
+        family: m.family.clone(),
+        tier: m.tier.map(|t| t.0),
+        tier_source: m.tier.map(|t| t.1),
         enabled: m.enabled,
         weights_digest: m.weights_digest.clone(),
+        // § 34.14: the source needs the connector kind; `model_view` fills it.
+        marked_decision: m.marked_decision,
+        decision_source: None,
+        // § 34.3: placeholder; `ModelContext::view` fills the effective health.
+        health: ModelHealth::healthy(),
+        evaluation: evaluation::view(&m.evaluation, Vec::new(), false, false),
         created_at: m.created_at,
         updated_at: m.updated_at,
+    }
+}
+
+/// What a model's view needs beyond its row (§ 34.12, § 34.14): connector kinds, the measured
+/// aptitudes and the health facts.
+pub(crate) struct ModelContext {
+    kinds: HashMap<Uuid, LlmConnectorKind>,
+    aptitudes: HashMap<Uuid, Vec<GroupEvaluation>>,
+    health: HealthFlags,
+    /// Instance-wide model health (§ 34.3) and the users who put rows back.
+    rows: app_core::repo::llm_health::Snapshot,
+    users: HashMap<Uuid, api_types::UserRef>,
+}
+
+impl ModelContext {
+    pub(crate) async fn load(pool: &PgPool, rows: &[LlmModelRow]) -> AppResult<Self> {
+        let kinds = llm_connectors::list(pool)
+            .await?
+            .into_iter()
+            .map(|c| (c.id, c.kind))
+            .collect();
+        let ids: Vec<Uuid> = rows.iter().map(|m| m.id).collect();
+        let aptitudes = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            llm_models::aptitudes_by_model(&setup_repo::latest_results(pool, &ids, None).await?)
+        };
+        let mut conn = pool.acquire().await?;
+        let health = llm_models::health_flags(&mut conn).await?;
+        drop(conn);
+        let rows_ = app_core::repo::llm_health::snapshot(pool).await?;
+        let back_by = app_core::repo::llm_health::back_by_ids(
+            rows_.models.values().chain(rows_.connectors.values()),
+        );
+        let users = user_refs(pool, back_by.into_iter().map(Some)).await?;
+        Ok(Self {
+            kinds,
+            aptitudes,
+            health,
+            rows: rows_,
+            users,
+        })
+    }
+
+    pub(crate) fn decision_source(
+        &self,
+        m: &LlmModelRow,
+    ) -> Option<api_types::llm::DecisionSource> {
+        self.kinds
+            .get(&m.connector_id)
+            .and_then(|k| plan::decision_source(*k, m))
+    }
+
+    pub(crate) fn view(&self, m: &LlmModelRow) -> LlmModel {
+        let mut d = model_dto(m);
+        // § 34.3: the effective state (the worse of the model's and its connector's rows).
+        d.health = app_core::repo::llm_health::model_health(
+            self.rows.models.get(&m.id),
+            self.rows.connectors.get(&m.connector_id),
+            |id| user_ref(&self.users, Some(id)),
+        );
+        d.decision_source = self.decision_source(m);
+        d.evaluation = evaluation::view(
+            &m.evaluation,
+            self.aptitudes.get(&m.id).cloned().unwrap_or_default(),
+            d.decision_source.is_some(),
+            self.health.connector_out_hard.contains(&m.connector_id),
+        );
+        d
+    }
+}
+
+/// The views of `rows` with evaluation and decision source.
+pub(crate) async fn model_views(pool: &PgPool, rows: &[LlmModelRow]) -> AppResult<Vec<LlmModel>> {
+    let cx = ModelContext::load(pool, rows).await?;
+    Ok(rows.iter().map(|m| cx.view(m)).collect())
+}
+
+/// § 34.11: a model just added (create, import) is queued for evaluation when the automation is
+/// on and it is enabled: priced -> `queued` with the settings' ceiling, unpriced ->
+/// `waiting_for_price`. Returns whether it was queued (the caller kicks the job after commit).
+pub(crate) async fn auto_evaluate_new(
+    conn: &mut PgConnection,
+    settings: &LlmSettingsRow,
+    m: &LlmModelRow,
+) -> AppResult<bool> {
+    if !settings.auto_evaluate || !m.enabled {
+        return Ok(false);
+    }
+    if m.priced() {
+        let q =
+            llm_models::queue_evaluation(conn, &[m.id], settings.evaluation_ceiling_micros).await?;
+        Ok(!q.is_empty())
+    } else {
+        llm_models::set_waiting_for_price(conn, m.id).await?;
+        Ok(false)
+    }
+}
+
+/// Starts the evaluation job after a commit that queued models; a failure is logged (the models
+/// stay queued and the next request or job picks them up).
+pub(crate) async fn kick(pool: &PgPool) {
+    if let Err(e) = llm_models::kick_evaluation(pool).await {
+        tracing::warn!(error = %e, "evaluation job not enqueued");
     }
 }
 
@@ -535,6 +696,7 @@ fn model_fields(m: &LlmModelRow) -> Map<String, Value> {
         "price_cache_write": m.prices.cache_write,
         "enabled": m.enabled,
         "weights_digest": m.weights_digest,
+        "marked_decision": m.marked_decision,
     }) {
         Value::Object(m) => m,
         _ => Map::new(),
@@ -552,11 +714,8 @@ pub async fn models_list(
     llm_connectors::get(&state.pool, p.connector_id)
         .await?
         .ok_or_else(AppError::not_found)?;
-    Ok(llm_models::list_for_connector(&state.pool, p.connector_id)
-        .await?
-        .iter()
-        .map(model_dto)
-        .collect())
+    let rows = llm_models::list_for_connector(&state.pool, p.connector_id).await?;
+    model_views(&state.pool, &rows).await
 }
 
 fn price_ok(p: Option<i64>) -> bool {
@@ -606,12 +765,23 @@ pub async fn models_create(
             "invalid_format",
         );
     v.finish()?;
-    llm_connectors::get(&state.pool, p.connector_id)
+    let connector = llm_connectors::get(&state.pool, p.connector_id)
         .await?
         .ok_or_else(|| AppError::invalid_field("connector_id", "not_found"))?;
     let name = p.model_name.trim().to_owned();
+    // § 34.11: without prices, the provider's list, the catalogue or (Ollama) zero.
+    let resolved = if p.price_input.is_none() && p.price_output.is_none() {
+        let listed = setup_repo::provider_models(&state.pool, connector.id)
+            .await?
+            .into_iter()
+            .find(|r| r.model.model_name == name)
+            .map(|r| r.model);
+        import::create_prices(connector.kind, &name, listed.as_ref(), catalogue())
+    } else {
+        None
+    };
     let mut tx = state.pool.begin().await?;
-    let row = llm_models::insert(
+    let mut row = llm_models::insert(
         &mut tx,
         &NewLlmModel {
             connector_id: p.connector_id,
@@ -637,6 +807,14 @@ pub async fn models_create(
         },
     )
     .await?;
+    if let Some((prices, source, _)) = resolved {
+        llm_models::set_prices(&mut tx, row.id, prices, source).await?;
+        row = llm_models::get_conn(&mut tx, row.id, false)
+            .await?
+            .ok_or_else(AppError::not_found)?;
+    }
+    let settings = setup_repo::settings(&mut tx).await?;
+    let queued = auto_evaluate_new(&mut tx, &settings, &row).await?;
     audit::record(
         &mut *tx,
         ctx,
@@ -655,7 +833,15 @@ pub async fn models_create(
         .await?;
     tx.commit().await?;
     state.emit([pending]);
-    Ok(model_dto(&row))
+    if queued {
+        kick(&state.pool).await;
+    }
+    let row = llm_models::get(&state.pool, row.id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    Ok(model_views(&state.pool, std::slice::from_ref(&row))
+        .await?
+        .remove(0))
 }
 
 fn validate_model_patch(p: &UpdateLlmModelRequest) -> AppResult<()> {
@@ -716,6 +902,25 @@ pub async fn models_update(
     who.require_admin()?;
     let req = p.patch;
     validate_model_patch(&req)?;
+    let current = llm_models::get(&state.pool, p.id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let connector = llm_connectors::get(&state.pool, current.connector_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    // § 34.14: a structured decision model needs JSON schema; the configured decision model
+    // keeps its mark while it has no other source.
+    if req.marked_decision == Some(true)
+        && connector.kind != LlmConnectorKind::Systemone
+        && !req
+            .supports_json_schema
+            .unwrap_or(current.supports_json_schema)
+    {
+        return Err(AppError::invalid_field(
+            "marked_decision",
+            "needs_json_schema",
+        ));
+    }
     let patch = LlmModelPatch {
         display_name: req.display_name.map(|d| d.trim().to_owned()),
         context_tokens: req.context_tokens,
@@ -730,9 +935,43 @@ pub async fn models_update(
         price_cache_write: req.price_cache_write,
         enabled: req.enabled,
         weights_digest: req.weights_digest,
+        marked_decision: req.marked_decision,
     };
     let mut tx = state.pool.begin().await?;
     let change = llm_models::update(&mut tx, p.id, &patch).await?;
+    if current.marked_decision
+        && !change.after.marked_decision
+        && plan::decision_source(connector.kind, &change.after).is_none()
+        && agent_configs::get_global(&mut tx, AgentGroup::Decision)
+            .await?
+            .is_some_and(|r| r.primary_model_id == p.id)
+    {
+        // § 34.14: the reason travels as a field error, like `connector_out` of put back, so
+        // the page can say it in words.
+        return Err(AppError::Client {
+            code: api_types::ErrorCode::Conflict,
+            message: "the model is the configured decision model".into(),
+            fields: vec![api_types::FieldError {
+                field: "marked_decision".into(),
+                reason: "in_use_as_decision_model".into(),
+            }],
+            retry_after_seconds: None,
+        });
+    }
+    // § 34.11: the first full price of a model waiting for it queues its evaluation.
+    let mut queued = false;
+    if change.before.evaluation.status == EvaluationStatus::WaitingForPrice && change.after.priced()
+    {
+        let settings = setup_repo::settings(&mut tx).await?;
+        if settings.auto_evaluate && change.after.enabled {
+            queued =
+                !llm_models::queue_evaluation(&mut tx, &[p.id], settings.evaluation_ceiling_micros)
+                    .await?
+                    .is_empty();
+        } else {
+            llm_models::clear_waiting_for_price(&mut tx, p.id).await?;
+        }
+    }
     let (before, after) = changed(&model_fields(&change.before), &model_fields(&change.after));
     let mut pending = Vec::new();
     if !after.is_empty() {
@@ -757,7 +996,15 @@ pub async fn models_update(
     }
     tx.commit().await?;
     state.emit(pending);
-    Ok(model_dto(&change.after))
+    if queued {
+        kick(&state.pool).await;
+    }
+    let row = llm_models::get(&state.pool, p.id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    Ok(model_views(&state.pool, std::slice::from_ref(&row))
+        .await?
+        .remove(0))
 }
 
 /// `llm_models.delete` — admin; `conflict` while a group configuration references it.

@@ -29,6 +29,14 @@ pub mod scans;
 pub mod schedules;
 pub mod threat_models;
 
+// LLM setup wizard and project profile (docs/design/stage2.md § 30, § 31): final guards, bodies
+// from packages B1 and B2 (§ 29.2).
+pub mod llm_setup;
+pub mod profile;
+
+// Model failover (docs/design/stage2.md § 34): put back into rotation.
+pub mod llm_health;
+
 /// Helpers shared by the stage-2 operations.
 pub(crate) mod common {
     use std::collections::HashMap;

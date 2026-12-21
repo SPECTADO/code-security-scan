@@ -1,0 +1,976 @@
+# Model catalogue (docs/design/stage2.md § 30.5, ADR 0044, decision D16).
+#
+# Compiled into the binaries (crates/core/src/llm_setup/catalogue.rs), never downloaded or
+# changed at run time; updated with releases. Checked by crates/core/tests/model_catalogue.rs.
+#
+# Rules for entries (conservative):
+# - Matching: the provider's model name in lower case, trimmed; `*` = any run of characters;
+#   a pattern matches the whole name; entries are tried in file order and the first match wins,
+#   so specific entries come before general ones. Every example must match its own entry and
+#   no earlier one. Ollama tags stay in the name (`gemma3:27b` and `gemma3:4b` differ).
+# - Prices only from the vendor's own price page, with the date it was read (`as_of`) and the
+#   page (`source`). When in doubt an entry carries no price: the model then stays unusable until
+#   the provider (OpenRouter's list) or the admin supplies one.
+# - The smaller documented context and output; a capability is omitted rather than claimed; the
+#   lower tier when in doubt. The catalogue never overrides a value the provider reports.
+#
+# Prices (§ 33.10): copied by hand on 2026-12-21 from the vendors' own price pages (Anthropic,
+# OpenAI, Google), in micro-USD per million tokens; `cache_read` is the cached-input price,
+# `cache_write` the 5-minute cache write (Anthropic only). Used only when the provider's list
+# carries no price: a provider (OpenRouter) price always wins. A priced entry matches only names
+# that share its one price (checked by the validation test). Left unpriced: DeepSeek (the page
+# prices by time of day and lists other model names), Mistral (the page names no API ids),
+# Qwen (regional prices and length tiers), Gemma and Llama (no vendor API price), Claude Haiku 5.5
+# (length tiers), gpt-5.5/5.4 and pro variants, Gemini 3.1 pro (long-context rates), Gemini
+# 3.6/3.8 flash (a price change on 2027-01-01 is already announced), and every model the pages do
+# not list.
+
+version = "2026-12-21"
+
+[[family]]
+id = "claude"
+name = "Claude"
+vendor = "Anthropic"
+open_weights = false
+
+[[family]]
+id = "gpt"
+name = "GPT"
+vendor = "OpenAI"
+open_weights = false
+
+[[family]]
+id = "gemini"
+name = "Gemini"
+vendor = "Google"
+open_weights = false
+
+[[family]]
+id = "gemma"
+name = "Gemma"
+vendor = "Google"
+open_weights = true
+
+[[family]]
+id = "qwen"
+name = "Qwen"
+vendor = "Alibaba"
+open_weights = true
+
+[[family]]
+id = "deepseek"
+name = "DeepSeek"
+vendor = "DeepSeek"
+open_weights = true
+
+[[family]]
+id = "llama"
+name = "Llama"
+vendor = "Meta"
+open_weights = true
+
+[[family]]
+id = "mistral"
+name = "Mistral"
+vendor = "Mistral AI"
+open_weights = false
+
+# --- Claude -------------------------------------------------------------------------------
+
+# Priced entries name the vendor's own model ids (exact, or a dated snapshot after `-20`); an
+# entry carries one price for everything it matches. OpenRouter names (`anthropic/...`) fall to
+# the general entries below: OpenRouter's list always carries its own prices.
+
+[[model]]
+id = "claude-fable-5-2"
+family = "claude"
+match = ["claude-fable-5-2", "claude-mythos-5-2"]
+examples = ["claude-fable-5-2", "claude-mythos-5-2"]
+tier = "frontier"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 8000000
+output = 40000000
+cache_read = 200000
+cache_write = 10000000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-fable-5-1"
+family = "claude"
+match = ["claude-fable-5-1", "claude-mythos-5-1"]
+examples = ["claude-fable-5-1", "claude-mythos-5-1"]
+tier = "frontier"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 10000000
+output = 50000000
+cache_read = 250000
+cache_write = 12500000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-fable-5"
+family = "claude"
+match = ["claude-fable-5", "claude-mythos-5"]
+examples = ["claude-fable-5", "claude-mythos-5"]
+tier = "frontier"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 10000000
+output = 50000000
+cache_read = 1000000
+cache_write = 12500000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-opus-5-5"
+family = "claude"
+match = ["claude-opus-5-5"]
+examples = ["claude-opus-5-5"]
+tier = "frontier"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 4000000
+output = 20000000
+cache_read = 200000
+cache_write = 5000000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-opus-5"
+family = "claude"
+match = ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6"]
+examples = ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7"]
+tier = "frontier"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 5000000
+output = 25000000
+cache_read = 500000
+cache_write = 6250000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-opus-4-5"
+family = "claude"
+match = ["claude-opus-4-5", "claude-opus-4-5-20*"]
+examples = ["claude-opus-4-5", "claude-opus-4-5-20251101"]
+tier = "frontier"
+context_tokens = 200000
+max_output_tokens = 64000
+supports_tools = true
+[model.prices]
+input = 5000000
+output = 25000000
+cache_read = 500000
+cache_write = 6250000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-opus-4"
+family = "claude"
+match = ["claude-opus-4-1", "claude-opus-4-1-20*", "claude-opus-4-0", "claude-opus-4-20*"]
+examples = ["claude-opus-4-1-20250805", "claude-opus-4-1", "claude-opus-4-20250514"]
+tier = "frontier"
+context_tokens = 200000
+max_output_tokens = 32000
+supports_tools = true
+[model.prices]
+input = 15000000
+output = 75000000
+cache_read = 1500000
+cache_write = 18750000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-sonnet-5-5"
+family = "claude"
+match = ["claude-sonnet-5-5"]
+examples = ["claude-sonnet-5-5"]
+tier = "strong"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 2000000
+output = 10000000
+cache_read = 100000
+cache_write = 2500000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-sonnet-5"
+family = "claude"
+match = ["claude-sonnet-5"]
+examples = ["claude-sonnet-5"]
+tier = "strong"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 2000000
+output = 10000000
+cache_read = 200000
+cache_write = 2500000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-sonnet-4-6"
+family = "claude"
+match = ["claude-sonnet-4-6"]
+examples = ["claude-sonnet-4-6"]
+tier = "strong"
+context_tokens = 1000000
+max_output_tokens = 128000
+supports_tools = true
+[model.prices]
+input = 3000000
+output = 15000000
+cache_read = 300000
+cache_write = 3750000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-sonnet-4"
+family = "claude"
+match = ["claude-sonnet-4-5", "claude-sonnet-4-5-20*", "claude-sonnet-4-0", "claude-sonnet-4-20*"]
+examples = ["claude-sonnet-4-5-20250929", "claude-sonnet-4-5", "claude-sonnet-4-20250514"]
+tier = "strong"
+context_tokens = 200000
+max_output_tokens = 64000
+supports_tools = true
+[model.prices]
+input = 3000000
+output = 15000000
+cache_read = 300000
+cache_write = 3750000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-haiku-4-5"
+family = "claude"
+match = ["claude-haiku-4-5", "claude-haiku-4-5-20*"]
+examples = ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+tier = "efficient"
+context_tokens = 200000
+max_output_tokens = 64000
+supports_tools = true
+[model.prices]
+input = 1000000
+output = 5000000
+cache_read = 100000
+cache_write = 1250000
+as_of = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+[[model]]
+id = "claude-fable"
+family = "claude"
+match = ["claude-fable-*", "claude-mythos-*", "anthropic/claude-fable-*", "anthropic/claude-mythos-*"]
+examples = ["claude-fable-6", "anthropic/claude-fable-5.2"]
+tier = "frontier"
+supports_tools = true
+
+[[model]]
+id = "claude-3"
+family = "claude"
+match = ["claude-3-*", "anthropic/claude-3*"]
+examples = ["claude-3-opus-20240229", "claude-3-5-sonnet-20241022", "anthropic/claude-3.5-haiku"]
+tier = "efficient"
+context_tokens = 200000
+max_output_tokens = 4096
+supports_tools = true
+
+[[model]]
+id = "claude-opus"
+family = "claude"
+match = ["claude-opus-*", "anthropic/claude-opus-*"]
+examples = ["claude-opus-6", "anthropic/claude-opus-4.1", "anthropic/claude-opus-5.5"]
+tier = "frontier"
+context_tokens = 200000
+max_output_tokens = 32000
+supports_tools = true
+
+[[model]]
+id = "claude-sonnet"
+family = "claude"
+match = ["claude-sonnet-*", "anthropic/claude-sonnet-*"]
+examples = ["claude-sonnet-6", "anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-5.5"]
+tier = "strong"
+context_tokens = 200000
+max_output_tokens = 64000
+supports_tools = true
+
+[[model]]
+id = "claude-haiku"
+family = "claude"
+match = ["claude-haiku-*", "anthropic/claude-haiku-*"]
+examples = ["claude-haiku-5-5", "anthropic/claude-haiku-4.5"]
+tier = "efficient"
+context_tokens = 200000
+max_output_tokens = 8192
+supports_tools = true
+
+# --- GPT ----------------------------------------------------------------------------------
+
+# Priced entries: the vendor's own model ids (exact, or a dated snapshot after `-20`). Models
+# whose price page shows a second, long-context rate (gpt-5.5, gpt-5.4 and their pro variants)
+# carry no price: one catalogue price cannot state both.
+
+[[model]]
+id = "gpt-6.3-astra"
+family = "gpt"
+match = ["gpt-6.3-astra", "gpt-6.3-astra-20*", "gpt-6.2-astra", "gpt-6.2-astra-20*"]
+examples = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.3-astra-2025-01-01"]
+tier = "frontier"
+[model.prices]
+input = 8000000
+output = 40000000
+cache_read = 400000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6-astra"
+family = "gpt"
+match = ["gpt-6-astra", "gpt-6-astra-20*"]
+examples = ["gpt-6-astra", "gpt-6-astra-2025-01-01"]
+tier = "frontier"
+[model.prices]
+input = 10000000
+output = 50000000
+cache_read = 1000000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6.2-sol"
+family = "gpt"
+match = ["gpt-6.2-sol", "gpt-6.2-sol-20*", "gpt-6.1-sol", "gpt-6.1-sol-20*"]
+examples = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.2-sol-2025-01-01"]
+tier = "strong"
+[model.prices]
+input = 2000000
+output = 10000000
+cache_read = 100000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6-sol"
+family = "gpt"
+match = ["gpt-6-sol", "gpt-6-sol-20*"]
+examples = ["gpt-6-sol", "gpt-6-sol-2025-01-01"]
+tier = "strong"
+[model.prices]
+input = 2000000
+output = 10000000
+cache_read = 200000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6.1-terra"
+family = "gpt"
+match = ["gpt-6.1-terra", "gpt-6.1-terra-20*"]
+examples = ["gpt-6.1-terra", "gpt-6.1-terra-2025-01-01"]
+tier = "efficient"
+[model.prices]
+input = 1000000
+output = 5000000
+cache_read = 50000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6-luna"
+family = "gpt"
+match = ["gpt-6-luna", "gpt-6-luna-20*"]
+examples = ["gpt-6-luna", "gpt-6-luna-2025-01-01"]
+tier = "small"
+[model.prices]
+input = 100000
+output = 500000
+cache_read = 10000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.6-sol"
+family = "gpt"
+match = ["gpt-5.6-sol", "gpt-5.6-sol-20*"]
+examples = ["gpt-5.6-sol", "gpt-5.6-sol-2025-01-01"]
+tier = "strong"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 5000000
+output = 30000000
+cache_read = 500000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.6-terra"
+family = "gpt"
+match = ["gpt-5.6-terra", "gpt-5.6-terra-20*"]
+examples = ["gpt-5.6-terra", "gpt-5.6-terra-2025-01-01"]
+tier = "efficient"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 2000000
+output = 12000000
+cache_read = 200000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.6-luna"
+family = "gpt"
+match = ["gpt-5.6-luna", "gpt-5.6-luna-20*"]
+examples = ["gpt-5.6-luna", "gpt-5.6-luna-2025-01-01"]
+tier = "small"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 200000
+output = 1200000
+cache_read = 20000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.4-mini"
+family = "gpt"
+match = ["gpt-5.4-mini", "gpt-5.4-mini-20*"]
+examples = ["gpt-5.4-mini", "gpt-5.4-mini-2025-01-01"]
+tier = "efficient"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 750000
+output = 4500000
+cache_read = 75000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.4-nano"
+family = "gpt"
+match = ["gpt-5.4-nano", "gpt-5.4-nano-20*"]
+examples = ["gpt-5.4-nano", "gpt-5.4-nano-2025-01-01"]
+tier = "small"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 200000
+output = 1250000
+cache_read = 20000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.2-pro"
+family = "gpt"
+match = ["gpt-5.2-pro", "gpt-5.2-pro-20*"]
+examples = ["gpt-5.2-pro", "gpt-5.2-pro-2025-01-01"]
+tier = "frontier"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 21000000
+output = 168000000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.2"
+family = "gpt"
+match = ["gpt-5.2", "gpt-5.2-20*"]
+examples = ["gpt-5.2", "gpt-5.2-2025-01-01"]
+tier = "frontier"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 1750000
+output = 14000000
+cache_read = 175000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-5.1"
+family = "gpt"
+match = ["gpt-5.1", "gpt-5.1-20*"]
+examples = ["gpt-5.1", "gpt-5.1-2025-01-01"]
+tier = "frontier"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 1250000
+output = 10000000
+cache_read = 125000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-6"
+family = "gpt"
+match = ["gpt-6*", "openai/gpt-6*"]
+examples = ["gpt-6.4-astra", "openai/gpt-6-sol"]
+tier = "efficient"
+
+[[model]]
+id = "gpt-oss-120b"
+family = "gpt"
+match = ["gpt-oss-120b*", "openai/gpt-oss-120b*", "gpt-oss:120b*"]
+examples = ["gpt-oss-120b", "openai/gpt-oss-120b", "gpt-oss:120b"]
+tier = "efficient"
+context_tokens = 131072
+supports_tools = true
+
+[[model]]
+id = "gpt-oss-20b"
+family = "gpt"
+match = ["gpt-oss-20b*", "openai/gpt-oss-20b*", "gpt-oss:20b*", "gpt-oss:latest"]
+examples = ["gpt-oss-20b", "openai/gpt-oss-20b", "gpt-oss:20b"]
+tier = "small"
+context_tokens = 131072
+supports_tools = true
+
+[[model]]
+id = "gpt-5-nano"
+family = "gpt"
+match = ["gpt-5*-nano*", "openai/gpt-5*-nano*"]
+examples = ["gpt-5-nano", "gpt-5-nano-2025-08-07", "openai/gpt-5-nano"]
+tier = "small"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+
+[[model]]
+id = "gpt-5-mini"
+family = "gpt"
+match = ["gpt-5*-mini*", "openai/gpt-5*-mini*"]
+examples = ["gpt-5-mini", "gpt-5.1-mini", "openai/gpt-5-mini"]
+tier = "efficient"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+
+[[model]]
+id = "gpt-5"
+family = "gpt"
+match = ["gpt-5*", "openai/gpt-5*"]
+examples = ["gpt-5", "gpt-5.5", "gpt-5-2025-08-07", "openai/gpt-5"]
+tier = "frontier"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+
+[[model]]
+id = "gpt-4.1-nano"
+family = "gpt"
+match = ["gpt-4.1-nano*", "openai/gpt-4.1-nano*"]
+examples = ["gpt-4.1-nano", "openai/gpt-4.1-nano"]
+tier = "small"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+
+[[model]]
+id = "gpt-4.1-mini"
+family = "gpt"
+match = ["gpt-4.1-mini", "gpt-4.1-mini-20*"]
+examples = ["gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"]
+tier = "efficient"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 400000
+output = 1600000
+cache_read = 100000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-4.1"
+family = "gpt"
+match = ["gpt-4.1", "gpt-4.1-20*"]
+examples = ["gpt-4.1", "gpt-4.1-2025-04-14"]
+tier = "strong"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 2000000
+output = 8000000
+cache_read = 500000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-4o-mini"
+family = "gpt"
+match = ["gpt-4o-mini", "gpt-4o-mini-20*"]
+examples = ["gpt-4o-mini", "gpt-4o-mini-2024-07-18"]
+tier = "efficient"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 150000
+output = 600000
+cache_read = 75000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-4o"
+family = "gpt"
+# Only the snapshots that share the alias's price: gpt-4o-2024-05-13 costs more and stays unpriced.
+match = ["gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20"]
+examples = ["gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20"]
+tier = "strong"
+context_tokens = 128000
+max_output_tokens = 16384
+supports_tools = true
+supports_json_schema = true
+[model.prices]
+input = 2500000
+output = 10000000
+cache_read = 1250000
+as_of = "2026-12-21"
+source = "https://developers.openai.com/api/docs/pricing"
+
+[[model]]
+id = "gpt-4-variants"
+family = "gpt"
+match = ["gpt-4.1*", "gpt-4o*", "openai/gpt-4.1*", "openai/gpt-4o*"]
+examples = ["gpt-4o-search-preview", "openai/gpt-4.1", "openai/gpt-4o-mini"]
+tier = "efficient"
+context_tokens = 128000
+supports_tools = true
+
+[[model]]
+id = "o4-mini"
+family = "gpt"
+match = ["o4-mini*", "openai/o4-mini*"]
+examples = ["o4-mini", "o4-mini-2025-04-16", "openai/o4-mini"]
+tier = "efficient"
+context_tokens = 128000
+supports_tools = true
+supports_json_schema = true
+supports_sampling_params = false
+
+[[model]]
+id = "o3"
+family = "gpt"
+match = ["o3", "o3-2*", "o3-pro*", "openai/o3", "openai/o3-pro*"]
+examples = ["o3", "o3-2025-04-16", "openai/o3"]
+tier = "strong"
+context_tokens = 128000
+supports_tools = true
+supports_json_schema = true
+supports_sampling_params = false
+
+# --- Gemini ---------------------------------------------------------------------------------
+
+# Priced entries: Gemini API ids from the paid tier, standard (text) rates. Models with a
+# second rate above 200k tokens or a price change already announced on the page (3.1 pro,
+# 3.6/3.8 flash) carry no price.
+
+[[model]]
+id = "gemini-3.5-flash-lite"
+family = "gemini"
+match = ["gemini-3.5-flash-lite", "models/gemini-3.5-flash-lite"]
+examples = ["gemini-3.5-flash-lite", "models/gemini-3.5-flash-lite"]
+tier = "small"
+supports_tools = true
+[model.prices]
+input = 300000
+output = 2500000
+cache_read = 30000
+as_of = "2026-12-21"
+source = "https://aistudio.google.com/docs/pricing"
+
+[[model]]
+id = "gemini-3.1-flash-lite"
+family = "gemini"
+match = ["gemini-3.1-flash-lite", "models/gemini-3.1-flash-lite"]
+examples = ["gemini-3.1-flash-lite", "models/gemini-3.1-flash-lite"]
+tier = "small"
+supports_tools = true
+[model.prices]
+input = 250000
+output = 1500000
+cache_read = 25000
+as_of = "2026-12-21"
+source = "https://aistudio.google.com/docs/pricing"
+
+[[model]]
+id = "gemini-2.5-flash-lite"
+family = "gemini"
+match = ["gemini-2.5-flash-lite", "models/gemini-2.5-flash-lite"]
+examples = ["gemini-2.5-flash-lite", "models/gemini-2.5-flash-lite"]
+tier = "small"
+supports_tools = true
+[model.prices]
+input = 100000
+output = 400000
+cache_read = 10000
+as_of = "2026-12-21"
+source = "https://aistudio.google.com/docs/pricing"
+
+[[model]]
+id = "gemini-3-flash-preview"
+family = "gemini"
+match = ["gemini-3-flash-preview", "models/gemini-3-flash-preview"]
+examples = ["gemini-3-flash-preview", "models/gemini-3-flash-preview"]
+tier = "efficient"
+supports_tools = true
+[model.prices]
+input = 500000
+output = 3000000
+cache_read = 50000
+as_of = "2026-12-21"
+source = "https://aistudio.google.com/docs/pricing"
+
+[[model]]
+id = "gemini-flash-lite"
+family = "gemini"
+match = ["gemini-*-flash-lite*", "models/gemini-*-flash-lite*", "google/gemini-*-flash-lite*"]
+examples = ["gemini-2.0-flash-lite-001", "google/gemini-2.5-flash-lite", "gemini-3.8-flash-lite"]
+tier = "small"
+context_tokens = 1000000
+max_output_tokens = 8192
+supports_tools = true
+
+[[model]]
+id = "gemini-flash"
+family = "gemini"
+match = ["gemini-2*-flash*", "gemini-3*-flash*", "google/gemini-2*-flash*", "google/gemini-3*-flash*"]
+examples = ["gemini-2.5-flash", "gemini-2.0-flash-001", "google/gemini-2.5-flash"]
+tier = "efficient"
+context_tokens = 1000000
+max_output_tokens = 8192
+supports_tools = true
+
+[[model]]
+id = "gemini-pro"
+family = "gemini"
+match = ["gemini-2.5-pro*", "gemini-3*-pro*", "google/gemini-2.5-pro*", "google/gemini-3*-pro*"]
+examples = ["gemini-2.5-pro", "gemini-3-pro-preview", "google/gemini-2.5-pro"]
+tier = "strong"
+context_tokens = 1000000
+max_output_tokens = 65536
+supports_tools = true
+
+# --- Gemma (open weights) -------------------------------------------------------------------
+
+[[model]]
+id = "gemma-3-27b"
+family = "gemma"
+match = ["gemma3:27b*", "gemma-3-27b*", "google/gemma-3-27b*"]
+examples = ["gemma3:27b", "gemma-3-27b-it", "google/gemma-3-27b-it"]
+tier = "efficient"
+context_tokens = 128000
+
+[[model]]
+id = "gemma"
+family = "gemma"
+match = ["gemma*", "google/gemma*"]
+examples = ["gemma3:4b", "gemma3:12b", "gemma4:latest", "google/gemma-3-12b-it"]
+tier = "small"
+
+# --- Qwen (open weights) --------------------------------------------------------------------
+
+[[model]]
+id = "qwen3-coder-480b"
+family = "qwen"
+match = ["qwen3-coder-480b*", "qwen/qwen3-coder-480b*", "qwen3-coder:480b*"]
+examples = ["qwen/qwen3-coder-480b-a35b-instruct", "qwen3-coder:480b"]
+tier = "strong"
+context_tokens = 262144
+max_output_tokens = 65536
+supports_tools = true
+
+[[model]]
+id = "qwen3-coder"
+family = "qwen"
+match = ["qwen3-coder*", "qwen/qwen3-coder*"]
+examples = ["qwen3-coder:30b", "qwen/qwen3-coder-30b-a3b-instruct", "qwen/qwen3-coder"]
+tier = "efficient"
+supports_tools = true
+
+[[model]]
+id = "qwen3-235b"
+family = "qwen"
+match = ["qwen3-235b*", "qwen/qwen3-235b*", "qwen3:235b*"]
+examples = ["qwen3-235b-a22b", "qwen/qwen3-235b-a22b-2507", "qwen3:235b"]
+tier = "strong"
+supports_tools = true
+
+[[model]]
+id = "qwen3-32b"
+family = "qwen"
+match = ["qwen3-32b*", "qwen/qwen3-32b*", "qwen3:32b*", "qwen3-30b*", "qwen/qwen3-30b*", "qwen3:30b*"]
+examples = ["qwen3:32b", "qwen/qwen3-32b", "qwen3:30b-a3b"]
+tier = "efficient"
+supports_tools = true
+
+[[model]]
+id = "qwen"
+family = "qwen"
+match = ["qwen*", "qwen/*"]
+examples = ["qwen3:8b", "qwen2.5-coder:32b", "qwen/qwen-2.5-72b-instruct"]
+tier = "small"
+
+# --- DeepSeek (open weights) ----------------------------------------------------------------
+
+[[model]]
+id = "deepseek-r1-distill"
+family = "deepseek"
+match = ["deepseek-r1-distill*", "deepseek/deepseek-r1-distill*", "deepseek-r1:1.5b*", "deepseek-r1:7b*", "deepseek-r1:8b*", "deepseek-r1:14b*", "deepseek-r1:32b*", "deepseek-r1:70b*"]
+examples = ["deepseek/deepseek-r1-distill-qwen-32b", "deepseek-r1:7b", "deepseek-r1:70b"]
+tier = "small"
+
+[[model]]
+id = "deepseek-r1"
+family = "deepseek"
+match = ["deepseek-reasoner*", "deepseek-r1*", "deepseek/deepseek-r1*"]
+examples = ["deepseek-reasoner", "deepseek-r1:671b", "deepseek/deepseek-r1-0528"]
+tier = "strong"
+context_tokens = 64000
+
+[[model]]
+id = "deepseek-v3"
+family = "deepseek"
+match = ["deepseek-chat*", "deepseek/deepseek-chat*", "deepseek-v3*", "deepseek/deepseek-v3*"]
+examples = ["deepseek-chat", "deepseek/deepseek-chat-v3.1", "deepseek-v3.1:671b"]
+tier = "strong"
+context_tokens = 64000
+supports_tools = true
+
+[[model]]
+id = "deepseek"
+family = "deepseek"
+match = ["deepseek*", "deepseek/*"]
+examples = ["deepseek-coder-v2:16b", "deepseek/deepseek-prover-v2"]
+tier = "small"
+
+# --- Llama (open weights) -------------------------------------------------------------------
+
+[[model]]
+id = "llama-4-maverick"
+family = "llama"
+match = ["llama-4-maverick*", "meta-llama/llama-4-maverick*", "llama4:maverick*", "llama4:17b-128e*"]
+examples = ["meta-llama/llama-4-maverick", "llama4:maverick", "llama-4-maverick-17b-128e-instruct"]
+tier = "efficient"
+supports_tools = true
+
+[[model]]
+id = "llama-3.1-405b"
+family = "llama"
+match = ["llama3.1:405b*", "llama-3.1-405b*", "meta-llama/llama-3.1-405b*"]
+examples = ["llama3.1:405b", "meta-llama/llama-3.1-405b-instruct"]
+tier = "strong"
+context_tokens = 128000
+supports_tools = true
+
+[[model]]
+id = "llama-70b"
+family = "llama"
+match = ["llama3.3:70b*", "llama3.1:70b*", "llama-3.3-70b*", "llama-3.1-70b*", "meta-llama/llama-3.3-70b*", "meta-llama/llama-3.1-70b*"]
+examples = ["llama3.3:70b", "meta-llama/llama-3.3-70b-instruct", "llama-3.1-70b-versatile"]
+tier = "efficient"
+context_tokens = 128000
+supports_tools = true
+
+[[model]]
+id = "llama"
+family = "llama"
+match = ["llama*", "meta-llama/*"]
+examples = ["llama3.2:3b", "llama4:scout", "meta-llama/llama-3.1-8b-instruct"]
+tier = "small"
+
+# --- Mistral --------------------------------------------------------------------------------
+
+[[model]]
+id = "mistral-large"
+family = "mistral"
+match = ["mistral-large*", "mistralai/mistral-large*"]
+examples = ["mistral-large-latest", "mistral-large-2411", "mistralai/mistral-large"]
+tier = "strong"
+context_tokens = 128000
+supports_tools = true
+
+[[model]]
+id = "mistral-medium"
+family = "mistral"
+match = ["mistral-medium*", "mistralai/mistral-medium*"]
+examples = ["mistral-medium-latest", "mistralai/mistral-medium-3"]
+tier = "efficient"
+supports_tools = true
+
+[[model]]
+id = "mistral-code"
+family = "mistral"
+match = ["codestral*", "mistralai/codestral*", "devstral*", "mistralai/devstral*"]
+examples = ["codestral-latest", "devstral:24b", "mistralai/devstral-medium"]
+tier = "efficient"
+supports_tools = true
+
+[[model]]
+id = "mistral"
+family = "mistral"
+match = ["mistral*", "ministral*", "mistralai/*"]
+examples = ["mistral-small-latest", "mistral:7b", "ministral-8b-latest", "mistralai/mistral-nemo"]
+tier = "small"

@@ -1,6 +1,7 @@
 // Runtime description of `types.stage2.ts`, merged into `schema.ts` (same checks as stage 1).
 
 import type { MethodName } from "./methods";
+import type { OnboardingBase } from "./schema.onboarding";
 import {
   type AnySchema,
   arrayOf,
@@ -29,7 +30,7 @@ export interface CommonSchemas {
   ProjectIdParams: Schema<T.ProjectIdParams>;
 }
 
-export function stage2Schemas(c: CommonSchemas) {
+export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
   const LlmConnectorKind = enumOf("LlmConnectorKind", [
     "openai_compat",
     "anthropic",
@@ -37,7 +38,51 @@ export function stage2Schemas(c: CommonSchemas) {
     "systemone",
   ]);
   const ConnectorTestStatus = enumOf("ConnectorTestStatus", ["untested", "ok", "failed"]);
-  const PriceSource = enumOf("PriceSource", ["manual", "openrouter"]);
+  const PriceSource = enumOf("PriceSource", ["manual", "openrouter", "catalogue", "self_hosted"]);
+  const LlmErrorClass = enumOf("LlmErrorClass", [
+    "insufficient_credit",
+    "auth",
+    "model_not_found",
+    "bad_request",
+    "rate_limited",
+    "context_overflow",
+    "timeout",
+    "connection",
+    "server_error",
+    "malformed_response",
+    "content_policy",
+    "blocked_by_network_policy",
+    "other",
+  ]);
+  const HealthState = enumOf("HealthState", ["healthy", "out_soft", "out_hard", "trial"]);
+  const HealthCause = enumOf("HealthCause", ["model", "connector"]);
+  const HealthBackVia = enumOf("HealthBackVia", ["trial", "admin"]);
+  const EvaluationStatus = enumOf("EvaluationStatus", [
+    "none",
+    "waiting_for_price",
+    "queued",
+    "running",
+    "evaluated",
+    "not_evaluated",
+    "outdated",
+  ]);
+  const EvaluationReason = enumOf("EvaluationReason", [
+    "provider_refused",
+    "provider_failed",
+    "budget_exhausted",
+    "cancelled",
+    "no_applicable_group",
+    "internal_error",
+  ]);
+  const DecisionSource = enumOf("DecisionSource", ["connector", "catalogue", "manual"]);
+  const ModelRole = enumOf("ModelRole", ["primary", "backup_1", "backup_2"]);
+  const ModelSwitchKind = enumOf("ModelSwitchKind", [
+    "switched",
+    "restored",
+    "group_exhausted",
+    "decision_fixed_rule",
+  ]);
+  const UsageRole = enumOf("UsageRole", ["primary", "backup_1", "backup_2", "ensemble", "other"]);
   const AgentGroup = enumOf("AgentGroup", [
     "mapping",
     "planner",
@@ -63,6 +108,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "index_failed",
     "no_usable_models",
     "internal",
+    "commit_unavailable",
   ]);
   const SubmoduleStatus = enumOf("SubmoduleStatus", [
     "fetched",
@@ -77,12 +123,29 @@ export function stage2Schemas(c: CommonSchemas) {
   const ScanUnavailableReason = enumOf("ScanUnavailableReason", [
     "no_connector",
     "no_usable_models",
+    "models_out_of_rotation",
     "project_not_ready",
     "cap_reached",
     "scan_active",
     "not_allowed",
   ]);
-  const ScanTrigger = enumOf("ScanTrigger", ["manual", "schedule", "bench", "reverify"]);
+  const ScanContinueReason = enumOf("ScanContinueReason", [
+    "not_allowed",
+    "kind_not_continuable",
+    "not_unfinished",
+    "no_usable_work",
+    "already_continued",
+    "superseded",
+    "too_old",
+    "data_pruned",
+    "project_not_ready",
+    "cap_reached",
+    "no_connector",
+    "no_usable_models",
+    "models_out_of_rotation",
+    "scan_active",
+  ]);
+  const ScanTrigger = enumOf("ScanTrigger", ["manual", "schedule", "bench", "reverify", "auto"]);
   const ScanStatus = enumOf("ScanStatus", [
     "queued",
     "running",
@@ -114,6 +177,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "time_limit",
     "tasks_failed",
     "llm_unreachable",
+    "llm_refused",
   ]);
   const TaskKind = enumOf("TaskKind", [
     "mapping",
@@ -325,6 +389,73 @@ export function stage2Schemas(c: CommonSchemas) {
   ]);
   const TmPatchKind = enumOf("TmPatchKind", ["add", "update", "remove"]);
   const TmChangeKind = enumOf("TmChangeKind", ["added", "removed", "changed"]);
+  const ConnectorHealth = obj("ConnectorHealth", {
+    state: req(HealthState),
+    out_count: req(num),
+    reason_class: nul(LlmErrorClass),
+    reason_http_status: nul(num),
+    reason_message: nul(str),
+    out_since: nul(str),
+    out_until: nul(str),
+    back_via: nul(HealthBackVia),
+    back_at: nul(str),
+    back_by: nul(c.UserRef),
+  });
+  const ModelHealth = obj("ModelHealth", {
+    state: req(HealthState),
+    cause: nul(HealthCause),
+    soft_failures: req(num),
+    out_count: req(num),
+    reason_class: nul(LlmErrorClass),
+    reason_http_status: nul(num),
+    reason_message: nul(str),
+    out_since: nul(str),
+    out_until: nul(str),
+    back_via: nul(HealthBackVia),
+    back_at: nul(str),
+    back_by: nul(c.UserRef),
+  });
+  const GroupEvaluation = obj("GroupEvaluation", {
+    agent_group: req(AgentGroup),
+    aptitude: req(num),
+    median_latency_ms: nul(num),
+  });
+  const ModelEvaluation = obj("ModelEvaluation", {
+    status: req(EvaluationStatus),
+    reason: nul(EvaluationReason),
+    error_class: nul(LlmErrorClass),
+    waiting_for_provider: req(bool),
+    score: nul(num),
+    groups: req(arrayOf(GroupEvaluation)),
+    run_id: nul(str),
+    version: nul(num),
+    decision_version: nul(num),
+    evaluated_at: nul(str),
+    requested_at: nul(str),
+    ceiling_micros: nul(num),
+  });
+  const ModelSwitch = obj("ModelSwitch", {
+    at: req(str),
+    agent_group: req(AgentGroup),
+    kind: req(ModelSwitchKind),
+    from_model_id: nul(str),
+    from_model_name: nul(str),
+    from_role: nul(ModelRole),
+    to_model_id: nul(str),
+    to_model_name: nul(str),
+    to_role: nul(ModelRole),
+    error_class: nul(LlmErrorClass),
+    http_status: nul(num),
+    cause: nul(HealthCause),
+    out_until: nul(str),
+  });
+  const LlmCallFailure = obj("LlmCallFailure", {
+    error_class: req(LlmErrorClass),
+    http_status: nul(num),
+    model_name: req(str),
+    message: nul(str),
+    at: req(str),
+  });
   const LlmConnector = obj("LlmConnector", {
     id: req(str),
     name: req(str),
@@ -341,6 +472,8 @@ export function stage2Schemas(c: CommonSchemas) {
     last_tested_at: nul(str),
     enabled: req(bool),
     model_count: req(num),
+    last_failure: nul(LlmCallFailure),
+    health: req(ConnectorHealth),
     created_by: nul(c.UserRef),
     created_at: req(str),
     updated_at: req(str),
@@ -393,8 +526,19 @@ export function stage2Schemas(c: CommonSchemas) {
     price_cache_write: nul(num),
     price_source: req(PriceSource),
     price_updated_at: nul(str),
+    price_as_of: nul(str),
+    param_sources: req(o.ParamSources),
+    catalogue_entry: nul(str),
+    catalogue_version: nul(str),
+    family: nul(str),
+    tier: nul(o.ModelTier),
+    tier_source: nul(o.TierSource),
     enabled: req(bool),
     weights_digest: nul(str),
+    marked_decision: req(bool),
+    decision_source: nul(DecisionSource),
+    health: req(ModelHealth),
+    evaluation: req(ModelEvaluation),
     created_at: req(str),
     updated_at: req(str),
   });
@@ -435,6 +579,7 @@ export function stage2Schemas(c: CommonSchemas) {
     price_cache_write: optNul(num),
     enabled: opt(bool),
     weights_digest: optNul(str),
+    marked_decision: opt(bool),
   });
   const UpdateLlmModelParams = obj("UpdateLlmModelParams", {
     id: req(str),
@@ -452,7 +597,8 @@ export function stage2Schemas(c: CommonSchemas) {
     id: req(str),
     project_id: nul(str),
     agent_group: req(AgentGroup),
-    fallback_models: req(arrayOf(ModelRef)),
+    primary: req(ModelRef),
+    backups: req(arrayOf(ModelRef)),
     ensemble_models: req(arrayOf(ModelRef)),
     max_iterations: req(num),
     max_output_tokens: nul(num),
@@ -477,7 +623,8 @@ export function stage2Schemas(c: CommonSchemas) {
   const PutAgentConfigParams = obj("PutAgentConfigParams", {
     project_id: optNul(str),
     agent_group: req(AgentGroup),
-    fallback_models: req(arrayOf(str)),
+    primary_model_id: req(str),
+    backup_model_ids: opt(arrayOf(str)),
     ensemble_models: opt(arrayOf(str)),
     max_iterations: optNul(num),
     max_output_tokens: optNul(num),
@@ -501,6 +648,8 @@ export function stage2Schemas(c: CommonSchemas) {
     manual_scans_per_day: req(num),
     reverify_per_day: req(num),
     tools_only_scans_per_day: req(num),
+    profile_ceiling_micros: req(num),
+    auto_first_scan: req(bool),
     updated_by: nul(c.UserRef),
     updated_at: req(str),
   });
@@ -518,6 +667,8 @@ export function stage2Schemas(c: CommonSchemas) {
     manual_scans_per_day: opt(num),
     reverify_per_day: opt(num),
     tools_only_scans_per_day: opt(num),
+    profile_ceiling_micros: opt(num),
+    auto_first_scan: opt(bool),
   });
   const ProjectScanConfigAdmin = obj("ProjectScanConfigAdmin", {
     install_command: nul(str),
@@ -534,6 +685,7 @@ export function stage2Schemas(c: CommonSchemas) {
     manual_scans_per_day: req(num),
     reverify_per_day: req(num),
     tools_only_scans_per_day: req(num),
+    profile_ceiling_micros: req(num),
   });
   const ProjectScanConfig = obj("ProjectScanConfig", {
     project_id: req(str),
@@ -550,6 +702,7 @@ export function stage2Schemas(c: CommonSchemas) {
     manual_scans_per_day: nul(num),
     reverify_per_day: nul(num),
     tools_only_scans_per_day: nul(num),
+    profile_ceiling_micros: nul(num),
     submodules: req(SubmoduleMode),
     admin: nul(ProjectScanConfigAdmin),
     effective: req(EffectiveScanConfig),
@@ -574,6 +727,7 @@ export function stage2Schemas(c: CommonSchemas) {
     manual_scans_per_day: optNul(num),
     reverify_per_day: optNul(num),
     tools_only_scans_per_day: optNul(num),
+    profile_ceiling_micros: optNul(num),
     submodules: opt(SubmoduleMode),
   });
   const UpdateProjectScanConfigParams = obj("UpdateProjectScanConfigParams", {
@@ -639,6 +793,41 @@ export function stage2Schemas(c: CommonSchemas) {
     tokens_out: req(num),
     cost_incomplete: req(bool),
   });
+  const ScanContinuation = obj("ScanContinuation", {
+    scan_id: req(str),
+    kind: req(ScanKind),
+    available: req(bool),
+    reason: nul(ScanContinueReason),
+    group: nul(AgentGroup),
+    retry_after_seconds: nul(num),
+    used_today: req(num),
+    daily_cap: nul(num),
+    continuable_until: nul(str),
+  });
+  const ContinueScanParams = obj("ContinueScanParams", {
+    scan_id: req(str),
+  });
+  const ScanChainLink = obj("ScanChainLink", {
+    id: req(str),
+    status: req(ScanStatus),
+    partial_reasons: req(arrayOf(PartialReason)),
+    created_at: req(str),
+    finished_at: nul(str),
+  });
+  const ScanChainTotals = obj("ScanChainTotals", {
+    cost_spent_micros: req(num),
+    cost_incomplete: req(bool),
+    tokens_in: req(num),
+    tokens_out: req(num),
+    llm_calls: req(num),
+    duration_seconds: req(num),
+    findings_new: req(num),
+  });
+  const ScanChain = obj("ScanChain", {
+    root_scan_id: req(str),
+    links: req(arrayOf(ScanChainLink)),
+    totals: req(ScanChainTotals),
+  });
   const ScanListItem = obj("ScanListItem", {
     id: req(str),
     project_id: req(str),
@@ -653,6 +842,9 @@ export function stage2Schemas(c: CommonSchemas) {
     budget: req(ScanBudget),
     findings_delta: nul(json),
     threat_model_unapproved: req(bool),
+    continues_scan_id: nul(str),
+    continued_by_scan_id: nul(str),
+    continuation: nul(ScanContinuation),
     created_at: req(str),
     started_at: nul(str),
     finished_at: nul(str),
@@ -663,6 +855,12 @@ export function stage2Schemas(c: CommonSchemas) {
     started_at: nul(str),
     finished_at: nul(str),
     detail: req(json),
+  });
+  const LlmRefusal = obj("LlmRefusal", {
+    connector_id: req(str),
+    model_id: nul(str),
+    model_name: nul(str),
+    error_class: req(LlmErrorClass),
   });
   const Scan = obj("Scan", {
     id: req(str),
@@ -689,6 +887,12 @@ export function stage2Schemas(c: CommonSchemas) {
     config_snapshot: req(json),
     estimate: nul(json),
     summary: nul(json),
+    llm_refusals: req(arrayOf(LlmRefusal)),
+    model_switches: req(arrayOf(ModelSwitch)),
+    continues_scan_id: nul(str),
+    continued_by_scan_id: nul(str),
+    chain: nul(ScanChain),
+    continuation: nul(ScanContinuation),
     created_at: req(str),
     started_at: nul(str),
     finished_at: nul(str),
@@ -723,6 +927,7 @@ export function stage2Schemas(c: CommonSchemas) {
   const ScanAvailability = obj("ScanAvailability", {
     project_id: req(str),
     kinds: req(arrayOf(ScanKindAvailability)),
+    continuable: nul(ScanContinuation),
   });
   const ScanCoverageQuery = obj("ScanCoverageQuery", {
     scan_id: req(str),
@@ -794,16 +999,28 @@ export function stage2Schemas(c: CommonSchemas) {
   const UsageRow = obj("UsageRow", {
     agent_group: req(AgentGroup),
     model_name: req(str),
+    role: req(UsageRole),
+    tasks: req(num),
     calls: req(num),
     input_tokens: req(num),
     output_tokens: req(num),
     cost_micros: req(num),
     failed_calls: req(num),
   });
+  const CallFailureRow = obj("CallFailureRow", {
+    agent_group: req(AgentGroup),
+    model_name: req(str),
+    error_class: nul(LlmErrorClass),
+    http_status: nul(num),
+    calls: req(num),
+    last_at: req(str),
+    message: nul(str),
+  });
   const ScanUsage = obj("ScanUsage", {
     scan_id: req(str),
     rows: req(arrayOf(UsageRow)),
     budget: req(ScanBudget),
+    failures: req(arrayOf(CallFailureRow)),
   });
   const LlmCallsQuery = obj("LlmCallsQuery", {
     scan_id: req(str),
@@ -819,6 +1036,9 @@ export function stage2Schemas(c: CommonSchemas) {
     prompt_version: req(str),
     attempt: req(num),
     outcome: req(LlmCallOutcome),
+    error_class: nul(LlmErrorClass),
+    http_status: nul(num),
+    error_message: nul(str),
     input_tokens: nul(num),
     output_tokens: nul(num),
     cost_micros: req(num),
@@ -827,6 +1047,8 @@ export function stage2Schemas(c: CommonSchemas) {
     seed_applied: req(bool),
     latency_ms: req(num),
     has_payload: req(bool),
+    chain_position: nul(num),
+    trial: req(bool),
     created_at: req(str),
   });
   const LlmCallsResponse = obj("LlmCallsResponse", {
@@ -1313,6 +1535,16 @@ export function stage2Schemas(c: CommonSchemas) {
     LlmConnectorKind,
     ConnectorTestStatus,
     PriceSource,
+    LlmErrorClass,
+    HealthState,
+    HealthCause,
+    HealthBackVia,
+    EvaluationStatus,
+    EvaluationReason,
+    DecisionSource,
+    ModelRole,
+    ModelSwitchKind,
+    UsageRole,
     AgentGroup,
     DecisionEngine,
     DecisionMode,
@@ -1324,6 +1556,7 @@ export function stage2Schemas(c: CommonSchemas) {
     SubmoduleStatus,
     ScanKind,
     ScanUnavailableReason,
+    ScanContinueReason,
     ScanTrigger,
     ScanStatus,
     ScanPhase,
@@ -1376,6 +1609,14 @@ export function stage2Schemas(c: CommonSchemas) {
   ];
   const types = {
     LlmConnector,
+    ConnectorHealth,
+    ModelHealth,
+    GroupEvaluation,
+    ModelEvaluation,
+    ModelSwitch,
+    LlmCallFailure,
+    LlmRefusal,
+    CallFailureRow,
     CreateLlmConnectorRequest,
     UpdateLlmConnectorRequest,
     UpdateLlmConnectorParams,
@@ -1415,6 +1656,11 @@ export function stage2Schemas(c: CommonSchemas) {
     ScanAvailabilityQuery,
     ScanKindAvailability,
     ScanAvailability,
+    ScanContinuation,
+    ContinueScanParams,
+    ScanChainLink,
+    ScanChainTotals,
+    ScanChain,
     ScanCoverageQuery,
     CoverageNode,
     ScanCoverageResponse,
@@ -1526,6 +1772,7 @@ export function stage2Schemas(c: CommonSchemas) {
     "scans.start": m(StartScanParams, Scan),
     "scans.availability": m(ScanAvailabilityQuery, ScanAvailability),
     "scans.cancel": m(c.IdParams, Scan),
+    "scans.continue": m(ContinueScanParams, Scan),
     "scans.coverage": m(ScanCoverageQuery, ScanCoverageResponse),
     "scans.candidates": m(ScanItemsQuery, CandidatePage),
     "scans.analyser_hits": m(AnalyserHitsQuery, AnalyserHitInfoPage),
@@ -1560,12 +1807,36 @@ export function stage2Schemas(c: CommonSchemas) {
     "threat_models.change_requests.decide": m(DecideChangeRequestParams, ThreatModelChangeRequest),
     "verdict_cache.invalidate": m(c.ProjectIdParams, VerdictCacheInvalidated),
   } satisfies Partial<Record<MethodName, { params: AnySchema; result: AnySchema }>>;
-  return { enums, types, methods };
+  // Stage-2 schemas the onboarding descriptions refer to (`schema.onboarding.ts`).
+  const refs = {
+    AgentGroup,
+    AgentClass,
+    ModelRef,
+    LlmModel,
+    JobAccepted,
+    AgentConfigsResponse,
+    LlmErrorClass,
+    PriceSource,
+    ModelRole,
+    DecisionSource,
+    ModelHealth,
+    ModelEvaluation,
+    ConnectorHealth,
+  };
+  return { enums, types, methods, refs };
 }
 
 /** TypeScript types the stage-2 descriptions must equal (see `_TypeChecks` in `schema.ts`). */
 export type Stage2Mirror = {
   LlmConnector: S.LlmConnector;
+  ConnectorHealth: S.ConnectorHealth;
+  ModelHealth: S.ModelHealth;
+  GroupEvaluation: S.GroupEvaluation;
+  ModelEvaluation: S.ModelEvaluation;
+  ModelSwitch: S.ModelSwitch;
+  LlmCallFailure: S.LlmCallFailure;
+  LlmRefusal: S.LlmRefusal;
+  CallFailureRow: S.CallFailureRow;
   CreateLlmConnectorRequest: S.CreateLlmConnectorRequest;
   UpdateLlmConnectorRequest: S.UpdateLlmConnectorRequest;
   UpdateLlmConnectorParams: S.UpdateLlmConnectorParams;
@@ -1605,6 +1876,11 @@ export type Stage2Mirror = {
   ScanAvailabilityQuery: S.ScanAvailabilityQuery;
   ScanKindAvailability: S.ScanKindAvailability;
   ScanAvailability: S.ScanAvailability;
+  ScanContinuation: S.ScanContinuation;
+  ContinueScanParams: S.ContinueScanParams;
+  ScanChainLink: S.ScanChainLink;
+  ScanChainTotals: S.ScanChainTotals;
+  ScanChain: S.ScanChain;
   ScanCoverageQuery: S.ScanCoverageQuery;
   CoverageNode: S.CoverageNode;
   ScanCoverageResponse: S.ScanCoverageResponse;

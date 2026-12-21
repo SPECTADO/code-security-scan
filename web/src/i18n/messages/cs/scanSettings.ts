@@ -97,6 +97,15 @@ export const scanSettings: Record<keyof typeof en, string> = {
   "reasons2.not_allowed_for_group": "Toto nastavení pro tuto skupinu agentů není k dispozici.",
   "reasons2.missing_model": "Vyberte alespoň jeden model.",
   "reasons2.no_usable_models": "Pro požadované skupiny není nastaven žádný použitelný model.",
+  "reasons2.connector_out":
+    "Model je mimo provoz kvůli svému poskytovateli. Vraťte do provozu poskytovatele.",
+  "reasons2.in_use_as_decision_model":
+    "Tento model je rozhodovací model. Nejdřív vyberte jiný rozhodovací model nebo ho zrušte.",
+  "reasons2.no_decision_model":
+    "Rozhodovací model není nastaven nebo je mimo provoz, takže nemůže rozhodovat.",
+  "reasons2.not_a_decision_model": "Tady lze vybrat jen rozhodovací model.",
+  "reasons2.decision_model_section": "Rozhodovací model se nastavuje ve vlastní sekci.",
+  "reasons2.unpriced": "Model zatím nemá cenu. Nejdřív ji zadejte.",
 
   // Project settings navigation
   "scan_settings.nav_label": "Nastavení projektu",

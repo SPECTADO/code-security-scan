@@ -181,7 +181,29 @@ pub(crate) fn parse_usage(v: &Value) -> Option<Usage> {
 fn embedded_error(err: &Value, connector: &Connector) -> LlmError {
     let message = connector.clean(&error_message(Some(&json!({"error": err}))));
     let code = err.get("code").and_then(Value::as_u64).unwrap_or(502);
+    // § 33.2: OpenRouter embeds a 402 (credit exhausted) in a success answer; string codes
+    // (`insufficient_quota`, moderation, `model_not_found`) name the class directly.
+    // The recorded status is the embedded client-error code, else the 200 the answer came with.
+    let numeric = err.get("code").and_then(Value::as_u64);
+    let signal_status = match numeric {
+        Some(c) => u16::try_from(c).ok().filter(|c| (400..=499).contains(c)),
+        None => Some(400),
+    };
+    if let Some(s) = signal_status
+        && let Some(class) =
+            crate::provider_error::provider_signal(s, Some(&json!({ "error": err })), &message)
+    {
+        return LlmError::Provider {
+            status: if numeric.is_some() { s } else { 200 },
+            class,
+            message,
+        };
+    }
     match code {
+        402 => LlmError::Rejected {
+            status: 402,
+            message,
+        },
         429 => LlmError::RateLimited {
             retry_after_ms: None,
             message,

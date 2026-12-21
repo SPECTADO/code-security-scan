@@ -151,6 +151,8 @@ export const llm: Record<keyof typeof en, string> = {
   "llm.price_cache_write_short": "zápis cache",
   "llm.price_source_manual": "Zadáno ručně",
   "llm.price_source_openrouter": "Importováno z OpenRouteru",
+  "llm.price_source_catalogue": "Ceníková cena z katalogu modelů",
+  "llm.price_source_self_hosted": "Vlastní provoz, bez ceny za tokeny",
   "llm.unpriced": "Bez ceny",
   "llm.unpriced_warning":
     "Bez ceny vstupu a výstupu nelze model použít tam, kde platí strop nákladů, a jeho náklady jsou neznámé.",
@@ -217,4 +219,22 @@ export const llm: Record<keyof typeof en, string> = {
   "llm.warn_critic_family":
     "První model Critica je ze stejné rodiny jako některý model Hunterů. Dejte přednost jiné rodině.",
   "llm.discard": "Zahodit změny",
+  "llm.err_class.insufficient_credit": "došel kredit",
+  "llm.err_class.auth": "klíč API byl odmítnut",
+  "llm.err_class.model_not_found": "model nebyl nalezen",
+  "llm.err_class.bad_request": "požadavek byl odmítnut jako neplatný",
+  "llm.err_class.rate_limited": "překročen limit četnosti volání",
+  "llm.err_class.context_overflow": "vstup byl pro model příliš velký",
+  "llm.err_class.timeout": "vypršel čas požadavku",
+  "llm.err_class.connection": "spojení selhalo",
+  "llm.err_class.server_error": "chyba na straně poskytovatele",
+  "llm.err_class.malformed_response": "odpověď neměla očekávaný tvar",
+  "llm.err_class.content_policy": "zablokováno pravidly obsahu poskytovatele",
+  "llm.err_class.blocked_by_network_policy": "zablokováno síťovou politikou této instalace",
+  "llm.err_class.other": "nezařazená chyba",
+  "llm.last_failure": "Poslední selhané volání: {reason}",
+  "llm.last_failure_help":
+    "Pozdější úspěšné volání toto neruší. Test spojení jen vypíše modely, takže chybějící kredit neukáže.",
+  "llm.last_failure_message": "Zpráva poskytovatele",
+  "llm.http_status": "HTTP {status}",
 };

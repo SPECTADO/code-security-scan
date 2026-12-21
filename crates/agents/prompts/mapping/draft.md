@@ -1,9 +1,9 @@
 ---
 id: mapping/draft
-version: 1.0
+version: 1.1
 schema: mapping_draft.v1
 group: mapping
-inputs: data_rules, digest, approved, entry_points
+inputs: data_rules, digest, approved, entry_points, profile_hints
 ---
 You are the Mapping agent of a source code security scanner. You study one application and
 produce two things: an application map that later agents use as orientation, and evidence-backed
@@ -32,6 +32,9 @@ How to work:
   `path#qualified_name`) that receive outside input but are missing from the entry point list, for
   example handlers registered through dependency injection. You can add entry points, never remove
   them.
+- The project profile hints (technologies, statistics, modules and focus areas from an earlier
+  profile, partly written by a model) are orientation only, like the digest. They are never
+  evidence: cite the code for every threat model change.
 === user ===
 Approved threat model (may be empty):
 {{approved}}
@@ -41,5 +44,8 @@ Index digest:
 
 Entry points found by the indexer:
 {{entry_points}}
+
+Project profile hints (may be empty):
+{{profile_hints}}
 
 Produce the application map and the evidence-backed threat model changes.

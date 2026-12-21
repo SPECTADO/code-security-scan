@@ -38,6 +38,7 @@ export interface Stage2Methods {
   "scans.start": { params: S.StartScanParams; result: S.Scan };
   "scans.availability": { params: S.ScanAvailabilityQuery; result: S.ScanAvailability };
   "scans.cancel": { params: T.IdParams; result: S.Scan };
+  "scans.continue": { params: S.ContinueScanParams; result: S.Scan };
   "scans.coverage": { params: S.ScanCoverageQuery; result: S.ScanCoverageResponse };
   "scans.candidates": { params: S.ScanItemsQuery; result: T.Page<S.Candidate> };
   "scans.analyser_hits": { params: S.AnalyserHitsQuery; result: T.Page<S.AnalyserHitInfo> };
@@ -109,6 +110,7 @@ export const STAGE2_METHOD_NAMES = [
   "scans.start",
   "scans.availability",
   "scans.cancel",
+  "scans.continue",
   "scans.coverage",
   "scans.candidates",
   "scans.analyser_hits",

@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use crate::AppResult;
 use crate::domain::{
-    AgentGroup, CommandMode, CostSource, DecisionMode, LlmCallOutcome, Micros, PartialReason,
-    PhaseStatus, ScanErrorCode, ScanKind, ScanPhase, ScanStatus, ScanTrigger, SubmoduleMode,
-    SubmoduleStatus,
+    AgentGroup, CommandMode, CostSource, DecisionMode, LlmCallOutcome, LlmCallPurpose,
+    LlmErrorClass, Micros, PartialReason, PhaseStatus, ScanErrorCode, ScanKind, ScanPhase,
+    ScanStatus, ScanTrigger, SubmoduleMode, SubmoduleStatus,
 };
 use crate::error::{self, AppError};
 use crate::repo::settings::EffectiveSettings;
@@ -130,6 +130,10 @@ pub struct ScanRow {
     pub config_snapshot: Value,
     pub estimate: Option<Value>,
     pub summary: Option<Value>,
+    /// The earlier scan this one continues (§ 32, ADR 0046); `None` for an ordinary scan.
+    pub continues_scan_id: Option<Uuid>,
+    /// The first scan of the chain; set together with `continues_scan_id`.
+    pub chain_root_id: Option<Uuid>,
     pub created_at: OffsetDateTime,
     pub started_at: Option<OffsetDateTime>,
     pub finished_at: Option<OffsetDateTime>,
@@ -137,6 +141,11 @@ pub struct ScanRow {
 }
 
 impl ScanRow {
+    /// The first scan of this scan's chain (itself for an ordinary scan or a chain's root).
+    pub fn chain_root(&self) -> Uuid {
+        self.chain_root_id.unwrap_or(self.id)
+    }
+
     /// `completed`, `partial`, `failed` or `cancelled`.
     pub fn is_finished(&self) -> bool {
         !matches!(self.status, ScanStatus::Queued | ScanStatus::Running)
@@ -173,6 +182,11 @@ pub struct NewScan {
     pub cost_ceiling_micros: Micros,
     pub token_ceiling: Option<i64>,
     pub config_snapshot: Value,
+    /// A pinned commit (continuations only, § 32.6); `scan.source` sets it otherwise.
+    pub commit_sha: Option<String>,
+    /// The scan this one continues and the chain's first scan (§ 32.3); both or neither.
+    pub continues_scan_id: Option<Uuid>,
+    pub chain_root_id: Option<Uuid>,
 }
 
 impl NewScan {
@@ -197,7 +211,39 @@ impl NewScan {
             cost_ceiling_micros: s.cost_ceiling_micros,
             token_ceiling: s.token_ceiling,
             config_snapshot: serde_json::json!({ "settings": ScanConfig::from_effective(s) }),
+            commit_sha: None,
+            continues_scan_id: None,
+            chain_root_id: None,
         }
+    }
+
+    /// A continuation of `earlier` (§ 32.4, ADR 0046 D19/D20): same project, kind, branch and
+    /// commit; `trigger = manual` (it counts toward the daily cap of its kind); a fresh cost
+    /// ceiling and the **current** settings of `s` (an admin's later tightening applies);
+    /// `config_snapshot.continuation` records the link for the worker.
+    pub fn continuation(
+        earlier: &ScanRow,
+        requested_by: Option<Uuid>,
+        s: &EffectiveSettings,
+    ) -> Self {
+        let root = earlier.chain_root();
+        let mut new = Self::full(
+            earlier.project_id,
+            ScanTrigger::Manual,
+            requested_by,
+            None,
+            Some(earlier.branch.clone()),
+            s,
+        )
+        .with_kind(earlier.kind);
+        new.commit_sha = earlier.commit_sha.clone();
+        new.continues_scan_id = Some(earlier.id);
+        new.chain_root_id = Some(root);
+        new.config_snapshot["continuation"] = serde_json::json!({
+            "continues_scan_id": earlier.id,
+            "chain_root_id": root,
+        });
+        new
     }
 
     /// The same scan as another kind: `ScanKind::Quick` for a quick scan (ADR 0040, § 6.8),
@@ -235,6 +281,9 @@ impl NewScan {
                 "settings": ScanConfig::from_effective(s),
                 "resolver_note": note,
             }),
+            commit_sha: None,
+            continues_scan_id: None,
+            chain_root_id: None,
         }
     }
 }
@@ -263,6 +312,12 @@ pub enum PhaseStart {
 pub struct NewLlmCall {
     pub scan_id: Option<Uuid>,
     pub task_id: Option<Uuid>,
+    /// `scan` for scan calls; otherwise `run_id` names the probe run, proposal or profile run
+    /// and `scan_id` is `None` (§ 30.12, DB constraint `llm_calls_purpose_subject`).
+    pub purpose: LlmCallPurpose,
+    pub run_id: Option<Uuid>,
+    /// Profile calls only (`llm_calls_profile_project`).
+    pub project_id: Option<Uuid>,
     pub agent_group: AgentGroup,
     pub connector_id: Option<Uuid>,
     pub model_id: Option<Uuid>,
@@ -272,6 +327,13 @@ pub struct NewLlmCall {
     pub prompt_hash: String,
     pub attempt: i16,
     pub outcome: LlmCallOutcome,
+    /// Failed calls only (`error`, `retryable_error`, `context_overflow`; DB constraint
+    /// `llm_calls_error_only_on_failure`, § 33.2): the typed class, the HTTP status when the
+    /// provider answered, and the sanitised provider message (≤ 300 characters plus an
+    /// ellipsis, key-like strings redacted, no control characters; `llm::provider_error`).
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    pub error_message: Option<String>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cache_read_tokens: Option<i64>,
@@ -281,6 +343,12 @@ pub struct NewLlmCall {
     pub temperature_applied: bool,
     pub seed_applied: bool,
     pub latency_ms: i32,
+    /// Place in the group's chain (0 primary, 1, 2; § 34.7): scan and profile calls of the chain
+    /// only (DB constraint `llm_calls_chain_position_purpose`); `None` for ensemble members,
+    /// probe and referee calls.
+    pub chain_position: Option<i16>,
+    /// The attempt was the trial call of a model or connector out of rotation (§ 34.5).
+    pub trial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -295,7 +363,13 @@ pub struct LlmCallRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageAggregate {
     pub agent_group: AgentGroup,
+    pub model_id: Option<Uuid>,
     pub model_name: String,
+    /// The lowest chain position the model's calls of this group were recorded with (§ 34.7);
+    /// `None` for ensemble members and calls before § 34.
+    pub chain_position: Option<i16>,
+    /// Tasks whose call of this group the model answered (`outcome = ok`).
+    pub tasks: i64,
     pub calls: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -307,8 +381,8 @@ const SCAN_COLS: &str = "id, project_id, kind, target_finding_id, trigger, reque
      branch, commit_sha, status, phase, partial_reasons, error, error_code, cancel_requested_at, \
      cancel_requested_by, cost_ceiling_micros, token_ceiling, cost_spent_micros, \
      cost_reserved_micros, tokens_in, tokens_out, cost_incomplete, threat_model_version_id, \
-     threat_model_unapproved, index_snapshot_id, config_snapshot, estimate, summary, created_at, \
-     started_at, finished_at, updated_at";
+     threat_model_unapproved, index_snapshot_id, config_snapshot, estimate, summary, \
+     continues_scan_id, chain_root_id, created_at, started_at, finished_at, updated_at";
 
 #[derive(FromRow)]
 struct ScanDb {
@@ -341,6 +415,8 @@ struct ScanDb {
     config_snapshot: Value,
     estimate: Option<Value>,
     summary: Option<Value>,
+    continues_scan_id: Option<Uuid>,
+    chain_root_id: Option<Uuid>,
     created_at: OffsetDateTime,
     started_at: Option<OffsetDateTime>,
     finished_at: Option<OffsetDateTime>,
@@ -387,6 +463,8 @@ impl ScanDb {
             config_snapshot: self.config_snapshot,
             estimate: self.estimate,
             summary: self.summary,
+            continues_scan_id: self.continues_scan_id,
+            chain_root_id: self.chain_root_id,
             created_at: self.created_at,
             started_at: self.started_at,
             finished_at: self.finished_at,
@@ -400,15 +478,18 @@ fn sql(prefix: &str, suffix: &str) -> sqlx::AssertSqlSafe<String> {
 }
 
 /// Creates the scan. `conflict` when a scan of the same kind is already active for the project
-/// (`scans_one_active_uq`) or the finding (`scans_one_reverify_uq`). Runs as `scanner_app`
+/// (`scans_one_active_uq`) or the finding (`scans_one_reverify_uq`); `validation_failed`
+/// (`scan_id`, `already_continued`) when the scan a continuation continues was continued
+/// meanwhile (`scans_continues_uq`, the race-safe last line of § 32.3). Runs as `scanner_app`
 /// (`scans.start`, `findings.reverify`), which may not write `scan_phases` (§ 3.9): the worker
 /// creates the phase rows with [`ensure_phases`] when the first phase job runs.
 pub async fn insert(conn: &mut PgConnection, new: &NewScan) -> AppResult<ScanRow> {
     let mut tx = conn.begin().await?;
     let row = sqlx::query_as::<_, ScanDb>(sql(
         "INSERT INTO scans (project_id, kind, target_finding_id, trigger, requested_by, schedule_id, \
-           branch, cost_ceiling_micros, token_ceiling, config_snapshot) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING",
+           branch, cost_ceiling_micros, token_ceiling, config_snapshot, commit_sha, \
+           continues_scan_id, chain_root_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING",
         "",
     ))
     .bind(new.project_id)
@@ -421,10 +502,15 @@ pub async fn insert(conn: &mut PgConnection, new: &NewScan) -> AppResult<ScanRow
     .bind(new.cost_ceiling_micros)
     .bind(new.token_ceiling)
     .bind(&new.config_snapshot)
+    .bind(&new.commit_sha)
+    .bind(new.continues_scan_id)
+    .bind(new.chain_root_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
-        if error::is_unique_violation(&e, Some("scans_one_active_uq"))
+        if error::is_unique_violation(&e, Some("scans_continues_uq")) {
+            AppError::invalid_field("scan_id", "already_continued")
+        } else if error::is_unique_violation(&e, Some("scans_one_active_uq"))
             || error::is_unique_violation(&e, Some("scans_one_reverify_uq"))
         {
             AppError::conflict("a scan is already active")
@@ -472,6 +558,43 @@ pub async fn lock(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ScanRow
         .await?
         .map(ScanDb::into_row)
         .transpose()
+}
+
+/// The scan that continues `scan_id`, if any (at most one, `scans_continues_uq`).
+pub async fn continued_by(pool: &PgPool, scan_id: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM scans WHERE continues_scan_id = $1")
+            .bind(scan_id)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// `(continued scan, its continuation)` for the scans among `ids` that were continued.
+pub async fn continued_by_many(pool: &PgPool, ids: &[Uuid]) -> AppResult<Vec<(Uuid, Uuid)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_as("SELECT continues_scan_id, id FROM scans WHERE continues_scan_id = ANY($1)")
+            .bind(ids)
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+/// Every link of the chain whose first scan is `root`, oldest first (§ 32.8).
+pub async fn chain_links(pool: &PgPool, root: Uuid) -> AppResult<Vec<ScanRow>> {
+    sqlx::query_as::<_, ScanDb>(sql(
+        "SELECT",
+        "FROM scans WHERE id = $1 OR chain_root_id = $1 ORDER BY created_at, id",
+    ))
+    .bind(root)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(ScanDb::into_row)
+    .collect()
 }
 
 /// Keyset page by `created_at` (newest first).
@@ -852,30 +975,34 @@ pub async fn merge_config_snapshot(
     Ok(())
 }
 
-/// Adds connector ids to `config_snapshot.llm_unreachable` (the scan's circuit breaker, ADR
-/// 0040): a sorted set, merged in one statement so concurrent writers lose nothing.
-pub async fn add_llm_unreachable(
-    conn: &mut PgConnection,
-    scan_id: Uuid,
-    connectors: &[Uuid],
-) -> AppResult<()> {
-    if connectors.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<String> = connectors.iter().map(Uuid::to_string).collect();
-    sqlx::query(
-        "UPDATE scans SET config_snapshot = jsonb_set(config_snapshot, '{llm_unreachable}', \
-           (SELECT coalesce(jsonb_agg(DISTINCT x ORDER BY x), '[]'::jsonb) FROM ( \
-              SELECT jsonb_array_elements_text(coalesce(config_snapshot->'llm_unreachable', \
-                       '[]'::jsonb)) AS x \
-              UNION SELECT unnest($2::text[])) u)) \
-         WHERE id = $1",
-    )
-    .bind(scan_id)
-    .bind(&ids)
-    .execute(conn)
-    .await?;
-    Ok(())
+/// One entry of `scans.config_snapshot.llm_refused` (§ 33.4, scans before § 34) or of the
+/// refusals derived from a scan's `group_exhausted` model events (§ 34.8): a connector (or one
+/// of its models) out of rotation for a hard refusal. The snapshot keys are no longer written
+/// (§ 34.9); old scans keep reading them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LlmRefusedEntry {
+    pub connector_id: Uuid,
+    /// Set when only this model was closed (`model_not_found`).
+    #[serde(default)]
+    pub model_id: Option<Uuid>,
+    pub error_class: LlmErrorClass,
+}
+
+/// The refusals recorded in a scan's `config_snapshot.llm_refused`, sorted; unreadable entries
+/// are skipped.
+pub fn llm_refused_of(config_snapshot: &Value) -> Vec<LlmRefusedEntry> {
+    let mut v: Vec<LlmRefusedEntry> = config_snapshot
+        .get("llm_refused")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| serde_json::from_value(e.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v.dedup_by_key(|e| (e.connector_id, e.model_id));
+    v
 }
 
 pub async fn set_estimate(
@@ -1127,9 +1254,10 @@ pub async fn record_call(conn: &mut PgConnection, call: &NewLlmCall) -> AppResul
         "INSERT INTO llm_calls (scan_id, task_id, agent_group, connector_id, model_id, model_name, \
            prompt_id, prompt_version, prompt_hash, attempt, outcome, input_tokens, output_tokens, \
            cache_read_tokens, cache_write_tokens, cost_micros, cost_source, temperature_applied, \
-           seed_applied, latency_ms) \
+           seed_applied, latency_ms, purpose, run_id, project_id, error_class, http_status, \
+           error_message, chain_position, trial) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-           $19, $20) RETURNING id",
+           $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) RETURNING id",
     )
     .bind(call.scan_id)
     .bind(call.task_id)
@@ -1151,6 +1279,14 @@ pub async fn record_call(conn: &mut PgConnection, call: &NewLlmCall) -> AppResul
     .bind(call.temperature_applied)
     .bind(call.seed_applied)
     .bind(call.latency_ms.max(0))
+    .bind(call.purpose.as_str())
+    .bind(call.run_id)
+    .bind(call.project_id)
+    .bind(call.error_class.map(LlmErrorClass::as_str))
+    .bind(call.http_status)
+    .bind(call.error_message.as_deref())
+    .bind(call.chain_position)
+    .bind(call.trial)
     .fetch_one(conn)
     .await?)
 }
@@ -1186,21 +1322,36 @@ pub async fn purge_payloads(conn: &mut PgConnection, now: OffsetDateTime) -> App
 }
 
 pub async fn usage(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<UsageAggregate>> {
-    let rows: Vec<(String, String, i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT agent_group, model_name, count(*), coalesce(sum(input_tokens), 0)::bigint, \
-           coalesce(sum(output_tokens), 0)::bigint, coalesce(sum(cost_micros), 0)::bigint, \
-           count(*) FILTER (WHERE outcome <> 'ok') \
-         FROM llm_calls WHERE scan_id = $1 GROUP BY agent_group, model_name \
-         ORDER BY agent_group, model_name",
+    let rows: Vec<(
+        String,
+        Option<Uuid>,
+        String,
+        Option<i16>,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    )> = sqlx::query_as(
+        "SELECT agent_group, model_id, model_name, min(chain_position), \
+               count(DISTINCT task_id) FILTER (WHERE outcome = 'ok'), count(*), \
+               coalesce(sum(input_tokens), 0)::bigint, coalesce(sum(output_tokens), 0)::bigint, \
+               coalesce(sum(cost_micros), 0)::bigint, count(*) FILTER (WHERE outcome <> 'ok') \
+             FROM llm_calls WHERE scan_id = $1 GROUP BY agent_group, model_id, model_name \
+             ORDER BY agent_group, min(chain_position) NULLS LAST, model_name",
     )
     .bind(scan_id)
     .fetch_all(pool)
     .await?;
     rows.into_iter()
-        .map(|(g, model_name, calls, i, o, c, f)| {
+        .map(|(g, model_id, model_name, pos, tasks, calls, i, o, c, f)| {
             Ok(UsageAggregate {
                 agent_group: parse_db(&g, AgentGroup::parse, "agent group")?,
+                model_id,
                 model_name,
+                chain_position: pos,
+                tasks,
                 calls,
                 input_tokens: i,
                 output_tokens: o,
@@ -1208,6 +1359,65 @@ pub async fn usage(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<UsageAggregate
                 failed_calls: f,
             })
         })
+        .collect()
+}
+
+/// Failed calls of a scan by agent group, model, class and HTTP status (§ 33.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallFailureAggregate {
+    pub agent_group: AgentGroup,
+    pub model_name: String,
+    /// `None` for calls recorded before classes existed.
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    pub calls: i64,
+    pub last_at: OffsetDateTime,
+    /// The newest sanitised provider message of the group (the caller decides who sees it).
+    pub message: Option<String>,
+}
+
+/// Failed calls (`error`, `retryable_error`, `context_overflow`) of a scan grouped by agent
+/// group, model, class and status, most calls first, at most 50 rows (§ 33.7).
+pub async fn call_failures(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<CallFailureAggregate>> {
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<i16>,
+        i64,
+        OffsetDateTime,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT agent_group, model_name, error_class, http_status, count(*), max(created_at), \
+               (array_agg(error_message ORDER BY id DESC) \
+                  FILTER (WHERE error_message IS NOT NULL))[1] \
+             FROM llm_calls WHERE scan_id = $1 \
+               AND outcome IN ('error', 'retryable_error', 'context_overflow') \
+             GROUP BY agent_group, model_name, error_class, http_status \
+             ORDER BY count(*) DESC, agent_group, model_name, error_class NULLS LAST, \
+               http_status NULLS LAST \
+             LIMIT 50",
+    )
+    .bind(scan_id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(
+            |(g, model_name, class, http_status, calls, last_at, message)| {
+                Ok(CallFailureAggregate {
+                    agent_group: parse_db(&g, AgentGroup::parse, "agent group")?,
+                    model_name,
+                    error_class: class
+                        .as_deref()
+                        .map(|c| parse_db(c, LlmErrorClass::parse, "call error class"))
+                        .transpose()?,
+                    http_status,
+                    calls,
+                    last_at,
+                    message,
+                })
+            },
+        )
         .collect()
 }
 
@@ -1225,6 +1435,9 @@ struct CallDb {
     prompt_hash: String,
     attempt: i16,
     outcome: String,
+    error_class: Option<String>,
+    http_status: Option<i16>,
+    error_message: Option<String>,
     input_tokens: Option<i64>,
     output_tokens: Option<i64>,
     cache_read_tokens: Option<i64>,
@@ -1234,6 +1447,8 @@ struct CallDb {
     temperature_applied: bool,
     seed_applied: bool,
     latency_ms: i32,
+    chain_position: Option<i16>,
+    trial: bool,
     has_payload: bool,
     created_at: OffsetDateTime,
 }
@@ -1247,9 +1462,10 @@ pub async fn list_calls(
 ) -> AppResult<Vec<LlmCallRow>> {
     let rows = sqlx::query_as::<_, CallDb>(
         "SELECT c.id, c.scan_id, c.task_id, c.agent_group, c.connector_id, c.model_id, c.model_name, \
-           c.prompt_id, c.prompt_version, c.prompt_hash, c.attempt, c.outcome, c.input_tokens, \
-           c.output_tokens, c.cache_read_tokens, c.cache_write_tokens, c.cost_micros, c.cost_source, \
-           c.temperature_applied, c.seed_applied, c.latency_ms, \
+           c.prompt_id, c.prompt_version, c.prompt_hash, c.attempt, c.outcome, c.error_class, \
+           c.http_status, c.error_message, c.input_tokens, c.output_tokens, c.cache_read_tokens, \
+           c.cache_write_tokens, c.cost_micros, c.cost_source, \
+           c.temperature_applied, c.seed_applied, c.latency_ms, c.chain_position, c.trial, \
            EXISTS (SELECT 1 FROM llm_call_payloads p WHERE p.call_id = c.id) AS has_payload, \
            c.created_at \
          FROM llm_calls c WHERE c.scan_id = $1 AND ($2::bigint IS NULL OR c.id < $2) \
@@ -1267,6 +1483,9 @@ pub async fn list_calls(
                 call: NewLlmCall {
                     scan_id: r.scan_id,
                     task_id: r.task_id,
+                    purpose: LlmCallPurpose::Scan,
+                    run_id: None,
+                    project_id: None,
                     agent_group: parse_db(&r.agent_group, AgentGroup::parse, "agent group")?,
                     connector_id: r.connector_id,
                     model_id: r.model_id,
@@ -1276,6 +1495,13 @@ pub async fn list_calls(
                     prompt_hash: r.prompt_hash,
                     attempt: r.attempt,
                     outcome: parse_db(&r.outcome, LlmCallOutcome::parse, "call outcome")?,
+                    error_class: r
+                        .error_class
+                        .as_deref()
+                        .map(|c| parse_db(c, LlmErrorClass::parse, "call error class"))
+                        .transpose()?,
+                    http_status: r.http_status,
+                    error_message: r.error_message,
                     input_tokens: r.input_tokens,
                     output_tokens: r.output_tokens,
                     cache_read_tokens: r.cache_read_tokens,
@@ -1285,6 +1511,8 @@ pub async fn list_calls(
                     temperature_applied: r.temperature_applied,
                     seed_applied: r.seed_applied,
                     latency_ms: r.latency_ms,
+                    chain_position: r.chain_position,
+                    trial: r.trial,
                 },
                 has_payload: r.has_payload,
                 created_at: r.created_at,
@@ -1306,4 +1534,215 @@ pub async fn get_payload(
     .bind(call_id)
     .fetch_optional(pool)
     .await?)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scan model events (§ 34.17)
+
+/// Most model events stored per scan (§ 34.18).
+pub const MAX_MODEL_EVENTS: i64 = 200;
+
+/// One model event to record: a switch, a restore, an exhausted group or a decision taken by
+/// the fixed rule. Names are snapshots; never provider text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewModelEvent {
+    pub agent_group: AgentGroup,
+    pub kind: api_types::scans::ModelSwitchKind,
+    pub from_model_id: Option<Uuid>,
+    pub from_model_name: Option<String>,
+    pub from_role: Option<api_types::llm::ModelRole>,
+    pub to_model_id: Option<Uuid>,
+    pub to_model_name: Option<String>,
+    pub to_role: Option<api_types::llm::ModelRole>,
+    pub error_class: Option<LlmErrorClass>,
+    pub http_status: Option<i16>,
+    pub cause: Option<api_types::llm::HealthCause>,
+    pub out_until: Option<OffsetDateTime>,
+    /// `out_since` of the health row that caused the event (deduplication per out episode).
+    pub episode: OffsetDateTime,
+}
+
+/// Records a model event once per scan, group, kind, models and episode, while the scan has
+/// fewer than [`MAX_MODEL_EVENTS`] (serialised per scan by an advisory lock), and publishes
+/// `scan.updated` in the same transaction. `true` when a row was inserted.
+pub async fn insert_model_event(
+    pool: &PgPool,
+    scan_id: Uuid,
+    e: &NewModelEvent,
+) -> AppResult<bool> {
+    let name = |n: &Option<String>| {
+        n.as_deref()
+            .map(|n| n.chars().take(200).collect::<String>())
+            .filter(|n| !n.is_empty())
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 34017))")
+        .bind(scan_id)
+        .execute(&mut *tx)
+        .await?;
+    let inserted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO scan_model_events (scan_id, agent_group, kind, from_model_id, \
+           from_model_name, from_role, to_model_id, to_model_name, to_role, error_class, \
+           http_status, cause, out_until, episode) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 \
+         WHERE (SELECT count(*) FROM scan_model_events WHERE scan_id = $1) < $15 \
+           AND EXISTS (SELECT 1 FROM scans WHERE id = $1) \
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(scan_id)
+    .bind(e.agent_group.as_str())
+    .bind(e.kind.as_str())
+    .bind(e.from_model_id)
+    .bind(name(&e.from_model_name))
+    .bind(e.from_role.map(|r| r.as_str()))
+    .bind(e.to_model_id)
+    .bind(name(&e.to_model_name))
+    .bind(e.to_role.map(|r| r.as_str()))
+    .bind(e.error_class.map(LlmErrorClass::as_str))
+    .bind(e.http_status.filter(|s| (100..=599).contains(s)))
+    .bind(e.cause.map(|c| c.as_str()))
+    .bind(e.out_until)
+    .bind(e.episode)
+    .bind(MAX_MODEL_EVENTS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if inserted.is_some() {
+        let (project_id, status, phase): (Uuid, String, String) =
+            sqlx::query_as("SELECT project_id, status, phase FROM scans WHERE id = $1")
+                .bind(scan_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if let Err(err) = crate::events::publish(
+            &mut tx,
+            api_types::ws::stage2_events::SCAN_UPDATED,
+            Some(project_id),
+            serde_json::json!({"scan_id": scan_id, "status": status, "phase": phase}),
+        )
+        .await
+        {
+            tracing::warn!(error = %err, "scan.updated not published");
+        }
+    }
+    tx.commit().await?;
+    Ok(inserted.is_some())
+}
+
+/// One stored model event with the connector of the model it left (for refusals and the
+/// unreachable connectors, § 34.8; `None` when that model was deleted).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelEventRow {
+    pub id: i64,
+    pub at: OffsetDateTime,
+    pub event: NewModelEvent,
+    pub from_connector_id: Option<Uuid>,
+}
+
+#[derive(FromRow)]
+struct ModelEventDb {
+    id: i64,
+    at: OffsetDateTime,
+    agent_group: String,
+    kind: String,
+    from_model_id: Option<Uuid>,
+    from_model_name: Option<String>,
+    from_role: Option<String>,
+    to_model_id: Option<Uuid>,
+    to_model_name: Option<String>,
+    to_role: Option<String>,
+    error_class: Option<String>,
+    http_status: Option<i16>,
+    cause: Option<String>,
+    out_until: Option<OffsetDateTime>,
+    episode: OffsetDateTime,
+    from_connector_id: Option<Uuid>,
+}
+
+/// The scan's model events, oldest first, at most [`MAX_MODEL_EVENTS`].
+pub async fn model_events(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<ModelEventRow>> {
+    use api_types::llm::{HealthCause, ModelRole};
+    use api_types::scans::ModelSwitchKind;
+    let rows: Vec<ModelEventDb> = sqlx::query_as(
+        "SELECT e.id, e.at, e.agent_group, e.kind, e.from_model_id, e.from_model_name, \
+           e.from_role, e.to_model_id, e.to_model_name, e.to_role, e.error_class, e.http_status, \
+           e.cause, e.out_until, e.episode, m.connector_id AS from_connector_id \
+         FROM scan_model_events e LEFT JOIN llm_models m ON m.id = e.from_model_id \
+         WHERE e.scan_id = $1 ORDER BY e.id LIMIT $2",
+    )
+    .bind(scan_id)
+    .bind(MAX_MODEL_EVENTS)
+    .fetch_all(pool)
+    .await?;
+    let role = |r: Option<String>| -> AppResult<Option<ModelRole>> {
+        r.as_deref()
+            .map(|r| parse_db(r, ModelRole::parse, "model role"))
+            .transpose()
+    };
+    rows.into_iter()
+        .map(|r| {
+            Ok(ModelEventRow {
+                id: r.id,
+                at: r.at,
+                from_connector_id: r.from_connector_id,
+                event: NewModelEvent {
+                    agent_group: parse_db(&r.agent_group, AgentGroup::parse, "agent group")?,
+                    kind: parse_db(&r.kind, ModelSwitchKind::parse, "model event kind")?,
+                    from_model_id: r.from_model_id,
+                    from_model_name: r.from_model_name,
+                    from_role: role(r.from_role)?,
+                    to_model_id: r.to_model_id,
+                    to_model_name: r.to_model_name,
+                    to_role: role(r.to_role)?,
+                    error_class: r
+                        .error_class
+                        .as_deref()
+                        .map(|c| parse_db(c, LlmErrorClass::parse, "error class"))
+                        .transpose()?,
+                    http_status: r.http_status,
+                    cause: r
+                        .cause
+                        .as_deref()
+                        .map(|c| parse_db(c, HealthCause::parse, "health cause"))
+                        .transpose()?,
+                    out_until: r.out_until,
+                    episode: r.episode,
+                },
+            })
+        })
+        .collect()
+}
+
+/// What a scan's `group_exhausted` events say for its end (§ 34.8): the refusals (a connector,
+/// or one model for `model_not_found`, out for a hard class) and the connectors of models out
+/// for soft classes only. Both sorted and without duplicates.
+pub fn exhaustion_of(events: &[ModelEventRow]) -> (Vec<LlmRefusedEntry>, Vec<Uuid>) {
+    use api_types::llm::HealthCause;
+    use api_types::scans::ModelSwitchKind;
+    let mut refused = Vec::new();
+    let mut unreachable = Vec::new();
+    for r in events {
+        let e = &r.event;
+        if e.kind != ModelSwitchKind::GroupExhausted {
+            continue;
+        }
+        let (Some(class), Some(connector)) = (e.error_class, r.from_connector_id) else {
+            continue;
+        };
+        if class.is_hard_refusal() {
+            refused.push(LlmRefusedEntry {
+                connector_id: connector,
+                model_id: (e.cause != Some(HealthCause::Connector)
+                    && class == LlmErrorClass::ModelNotFound)
+                    .then_some(e.from_model_id)
+                    .flatten(),
+                error_class: class,
+            });
+        } else {
+            unreachable.push(connector);
+        }
+    }
+    refused.sort();
+    refused.dedup_by_key(|e| (e.connector_id, e.model_id));
+    unreachable.sort();
+    unreachable.dedup();
+    (refused, unreachable)
 }

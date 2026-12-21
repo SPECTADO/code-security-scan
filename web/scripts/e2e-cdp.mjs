@@ -17,6 +17,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runContinueScan } from "./e2e-continue.mjs";
+import { runProfile } from "./e2e-onboarding.mjs";
+import { runProviderErrors } from "./e2e-provider-errors.mjs";
 import { runAdminAndThreatModel } from "./e2e-wp9.mjs";
 import { runScansAndFindings } from "./e2e-wp10.mjs";
 
@@ -27,6 +30,8 @@ const arg = (name, def) => {
 const BASE = arg("base", "https://localhost:18790");
 const INSECURE_BASE = arg("insecure-base", null);
 const SHOTS = arg("shots", null);
+// `--only onboarding` skips the long stage-2 walks (they are not needed to iterate on B3).
+const ONLY = arg("only", null);
 const CHROME = arg("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
 const PORT = Number(arg("cdp-port", "19223"));
 const SETUP_TOKEN = "e2e-setup-token";
@@ -198,9 +203,10 @@ async function shot(name) {
 }
 
 /** Four screenshots of the current screen: desktop/phone x light/dark. */
-async function shots(name, { beforePhone } = {}) {
+async function shots(name, { beforePhone, beforeEach } = {}) {
   for (const vp of ["desktop", "phone"]) {
     await setViewport(vp);
+    if (beforeEach) await beforeEach();
     if (vp === "phone" && beforePhone) await beforePhone();
     for (const theme of ["light", "dark"]) {
       await setTheme(theme);
@@ -487,8 +493,52 @@ try {
   });
 
   // WP9: LLM connectors, scan settings, project scanning settings, threat model (scripts/e2e-wp9.mjs).
-  await runAdminAndThreatModel(
-    {
+  if (ONLY !== "onboarding")
+    await runAdminAndThreatModel(
+      {
+        BASE,
+        step,
+        shot,
+        shots,
+        navigate,
+        waitFor,
+        clickText,
+        clickSelector,
+        typeInto,
+        evaluate,
+        pathname,
+        bodyText,
+        setViewport,
+        sleep,
+      },
+      projectPath,
+    );
+
+  // WP10: scans, scan detail, findings, finding detail and the overview (scripts/e2e-wp10.mjs).
+  if (ONLY !== "onboarding")
+    await runScansAndFindings(
+      {
+        BASE,
+        step,
+        shot,
+        shots,
+        navigate,
+        waitFor,
+        clickText,
+        clickSelector,
+        typeInto,
+        evaluate,
+        pathname,
+        bodyText,
+        setViewport,
+        sleep,
+      },
+      projectPath,
+    );
+
+  // ADR 0046: continuing an unfinished scan (scripts/e2e-continue.mjs).
+  if (ONLY !== "onboarding")
+    await runContinueScan({
       BASE,
       step,
       shot,
@@ -503,12 +553,31 @@ try {
       bodyText,
       setViewport,
       sleep,
+    });
+
+  // B3: profile tab, system marker (scripts/e2e-onboarding.mjs).
+  await runProfile(
+    {
+      BASE,
+      step,
+      shot,
+      navigate,
+      waitFor,
+      clickText,
+      clickSelector,
+      evaluate,
+      pathname,
+      bodyText,
+      setViewport,
+      setTheme,
+      send,
+      sleep,
     },
     projectPath,
   );
 
-  // WP10: scans, scan detail, findings, finding detail and the overview (scripts/e2e-wp10.mjs).
-  await runScansAndFindings(
+  // ADR 0047: provider refusals in the probe, the proposal, the connectors and the scans.
+  await runProviderErrors(
     {
       BASE,
       step,

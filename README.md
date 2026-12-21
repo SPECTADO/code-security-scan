@@ -52,6 +52,15 @@ LLM; a quick scan needs only the `critic` and `reporter` groups); a tools-only s
 of `docker-compose.yml` (`scan-broker`, `css-egress`, `docker-socket-proxy`); see
 [`docs/deployment.md`](docs/deployment.md).
 
+In progress (designed, not yet usable): an **LLM setup wizard** that lists a provider's models,
+imports them with prices and context sizes, measures candidates on a few fixed tasks and proposes
+which model to use for which agent group, nothing saved without the administrator's confirmation
+(ADR 0044); and a **project profile** (technologies, statistics, an architecture map, optionally
+described by a cheap model within a per-project budget of USD 2 by default) with an automatic
+tools-only first scan when a project becomes ready (ADR 0045). The backend of both is built; the
+web screens are sample screens awaiting review ([`docs/design/stage2.md`](docs/design/stage2.md)
+§ 29.2-31).
+
 ## Components
 
 | service | what it is |

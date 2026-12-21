@@ -29,10 +29,389 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Where a model's prices come from (§ 4.6).
+    /// Typed class of a failed model call (§ 33.2, ADR 0047), recorded in `llm_calls.error_class`
+    /// and derived in `crates/llm` from the provider's answer (never from free text alone):
+    /// `insufficient_credit` (HTTP 402 and provider equivalents such as OpenAI's 429
+    /// `insufficient_quota` or Anthropic's "credit balance is too low"), `auth` (401, 403 that is
+    /// not a content refusal), `model_not_found` (404 or the provider's "model does not exist"),
+    /// `bad_request` (400, 413 that is not a context overflow, 422), `rate_limited` (429 that is
+    /// not a credit refusal), `context_overflow`, `timeout`, `connection` (refused, reset or
+    /// failed connection; no HTTP answer), `server_error` (5xx, 408), `malformed_response` (a
+    /// success status with a body that is not the documented shape), `content_policy` (the
+    /// provider refused the request on moderation grounds), `blocked_by_network_policy` (our
+    /// outbound policy refused the address, § 4.8; no request left), `other`.
+    ///
+    /// Hard refusals, which retrying does not heal: `insufficient_credit` and `auth` (per
+    /// connector) and `model_not_found` (per model).
+    pub enum LlmErrorClass {
+        InsufficientCredit => "insufficient_credit",
+        Auth => "auth",
+        ModelNotFound => "model_not_found",
+        BadRequest => "bad_request",
+        RateLimited => "rate_limited",
+        ContextOverflow => "context_overflow",
+        Timeout => "timeout",
+        Connection => "connection",
+        ServerError => "server_error",
+        MalformedResponse => "malformed_response",
+        ContentPolicy => "content_policy",
+        BlockedByNetworkPolicy => "blocked_by_network_policy",
+        Other => "other",
+    }
+}
+
+impl LlmErrorClass {
+    /// A refusal that retrying does not heal (§ 33.3): the probe stops calling the model, and
+    /// model health takes the model (`model_not_found`) or its connector (`insufficient_credit`,
+    /// `auth`) out of rotation at once (§ 34.4).
+    pub fn is_hard_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::InsufficientCredit | Self::Auth | Self::ModelNotFound
+        )
+    }
+}
+
+crate::wire_enum! {
+    /// Instance-wide health of a model or a connector (§ 34.3, ADR 0049 D26). `healthy`: in
+    /// rotation; `out_soft`: out after three soft failures in a row (models only); `out_hard`:
+    /// out after a hard refusal (`model_not_found` for a model, `insufficient_credit` or `auth`
+    /// for a connector); `trial`: one trial call is deciding whether it comes back. A model's
+    /// effective state is the worse of its own and its connector's (`out_hard` > `out_soft` >
+    /// `trial` > `healthy`).
+    pub enum HealthState {
+        Healthy => "healthy",
+        OutSoft => "out_soft",
+        OutHard => "out_hard",
+        Trial => "trial",
+    }
+}
+
+crate::wire_enum! {
+    /// Whose row decides a model's effective health (§ 34.3, § 34.6).
+    pub enum HealthCause {
+        Model => "model",
+        Connector => "connector",
+    }
+}
+
+crate::wire_enum! {
+    /// How a model or connector last came back into rotation (§ 34.5).
+    pub enum HealthBackVia {
+        Trial => "trial",
+        Admin => "admin",
+    }
+}
+
+/// Health of a connector (`llm_connectors.list`/`get`, admin only, § 34.3). A connector out of
+/// rotation takes every model of it out (§ 34.6). `reason_message` is the sanitised provider text
+/// (plain text, at most 300 characters plus an ellipsis); the reason fields are set while the
+/// state is not `healthy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorHealth {
+    /// Never `out_soft`.
+    pub state: HealthState,
+    /// Consecutive out episodes without a successful trial (the backoff step).
+    pub out_count: i16,
+    /// `insufficient_credit` or `auth`.
+    pub reason_class: Option<LlmErrorClass>,
+    pub reason_http_status: Option<i16>,
+    pub reason_message: Option<String>,
+    /// Start of the current out episode.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub out_since: Option<Timestamp>,
+    /// A trial call is due from this time.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub out_until: Option<Timestamp>,
+    pub back_via: Option<HealthBackVia>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub back_at: Option<Timestamp>,
+    /// The admin who put it back (`back_via = admin`).
+    pub back_by: Option<UserRef>,
+}
+
+impl ConnectorHealth {
+    /// No health row: in rotation, never out.
+    pub fn healthy() -> Self {
+        Self {
+            state: HealthState::Healthy,
+            out_count: 0,
+            reason_class: None,
+            reason_http_status: None,
+            reason_message: None,
+            out_since: None,
+            out_until: None,
+            back_via: None,
+            back_at: None,
+            back_by: None,
+        }
+    }
+}
+
+/// Effective health of a model (`llm_models.list`, admin only, § 34.3): the worse of the model's
+/// own row and its connector's. With `cause = connector` the reason, times and `back_*` fields
+/// are the connector's; `soft_failures` is always the model's own count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelHealth {
+    pub state: HealthState,
+    /// `null` while `healthy`.
+    pub cause: Option<HealthCause>,
+    /// Soft failures in a row, 0..=3 (instance-wide).
+    pub soft_failures: i16,
+    pub out_count: i16,
+    pub reason_class: Option<LlmErrorClass>,
+    pub reason_http_status: Option<i16>,
+    /// Sanitised provider text (admin only, plain text).
+    pub reason_message: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub out_since: Option<Timestamp>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub out_until: Option<Timestamp>,
+    pub back_via: Option<HealthBackVia>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub back_at: Option<Timestamp>,
+    pub back_by: Option<UserRef>,
+}
+
+impl ModelHealth {
+    /// No health row for the model or its connector.
+    pub fn healthy() -> Self {
+        Self {
+            state: HealthState::Healthy,
+            cause: None,
+            soft_failures: 0,
+            out_count: 0,
+            reason_class: None,
+            reason_http_status: None,
+            reason_message: None,
+            out_since: None,
+            out_until: None,
+            back_via: None,
+            back_at: None,
+            back_by: None,
+        }
+    }
+}
+
+crate::wire_enum! {
+    /// Evaluation state of a model (§ 34.12, ADR 0049 D27). Stored in
+    /// `llm_models.evaluation_status` except `outdated`, which is computed on read: an
+    /// `evaluated` model whose task-set version is older than the current one. `not_evaluated`
+    /// always carries a reason and never a score.
+    pub enum EvaluationStatus {
+        NotStarted => "none",
+        WaitingForPrice => "waiting_for_price",
+        Queued => "queued",
+        Running => "running",
+        Evaluated => "evaluated",
+        NotEvaluated => "not_evaluated",
+        Outdated => "outdated",
+    }
+}
+
+impl EvaluationStatus {
+    /// The values `llm_models.evaluation_status` stores (all but `outdated`).
+    pub const STORED: &'static [Self] = &[
+        Self::NotStarted,
+        Self::WaitingForPrice,
+        Self::Queued,
+        Self::Running,
+        Self::Evaluated,
+        Self::NotEvaluated,
+    ];
+}
+
+crate::wire_enum! {
+    /// Why a model ended `not_evaluated` (§ 34.12): the provider refused (with a hard class) or
+    /// only failed, the ceiling did not allow the first call, the admin cancelled, no group can
+    /// use the model, or the worker failed.
+    pub enum EvaluationReason {
+        ProviderRefused => "provider_refused",
+        ProviderFailed => "provider_failed",
+        BudgetExhausted => "budget_exhausted",
+        Cancelled => "cancelled",
+        NoApplicableGroup => "no_applicable_group",
+        InternalError => "internal_error",
+    }
+}
+
+crate::wire_enum! {
+    /// Why a model counts as a decision model (§ 34.14, D29): a System One connector, the
+    /// catalogue tier `decision`, or the admin's mark.
+    pub enum DecisionSource {
+        Connector => "connector",
+        Catalogue => "catalogue",
+        Manual => "manual",
+    }
+}
+
+/// A model's measured aptitude for one group (latest run per pair, § 30.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupEvaluation {
+    pub agent_group: AgentGroup,
+    /// 0..=100.
+    pub aptitude: i16,
+    pub median_latency_ms: Option<i32>,
+}
+
+/// A model's evaluation (§ 34.12): state, reason, score and per-group aptitudes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEvaluation {
+    pub status: EvaluationStatus,
+    /// `not_evaluated` only.
+    pub reason: Option<EvaluationReason>,
+    /// With `provider_refused` / `provider_failed` only.
+    pub error_class: Option<LlmErrorClass>,
+    /// `queued` while the model's connector is `out_hard`: the queue skips it until the
+    /// connector is back ("waiting for the provider").
+    pub waiting_for_provider: bool,
+    /// Rounded mean of `groups[].aptitude`; `null` when no group was measured (never 0 for a
+    /// model that was not measured).
+    pub score: Option<i16>,
+    pub groups: Vec<GroupEvaluation>,
+    /// The latest evaluation run (`llm_probe.get` gives its detail).
+    pub run_id: Option<uuid::Uuid>,
+    /// Task-set versions of the latest `evaluated` run.
+    pub version: Option<i16>,
+    pub decision_version: Option<i16>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub evaluated_at: Option<Timestamp>,
+    /// When the current request was queued (`queued`, `running`).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub requested_at: Option<Timestamp>,
+    /// The ceiling of the current or latest request, micro-USD.
+    pub ceiling_micros: Option<i64>,
+}
+
+impl ModelEvaluation {
+    /// Never evaluated (`none`).
+    pub fn not_started() -> Self {
+        Self {
+            status: EvaluationStatus::NotStarted,
+            reason: None,
+            error_class: None,
+            waiting_for_provider: false,
+            score: None,
+            groups: Vec::new(),
+            run_id: None,
+            version: None,
+            decision_version: None,
+            evaluated_at: None,
+            requested_at: None,
+            ceiling_micros: None,
+        }
+    }
+}
+
+crate::wire_enum! {
+    /// A place of a group's model chain (§ 34.7, § 34.10, D28).
+    pub enum ModelRole {
+        Primary => "primary",
+        Backup1 => "backup_1",
+        Backup2 => "backup_2",
+    }
+}
+
+impl ModelRole {
+    /// The role of position `i` of a chain (0 primary); `None` beyond the third place.
+    pub fn at(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+}
+
+/// The last classified failed call of a connector (`llm_connectors.list`/`get`, admin only,
+/// § 33.8). `message` is the sanitised provider text (plain text, at most 300 characters plus an
+/// ellipsis, key-like strings redacted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmCallFailure {
+    pub error_class: LlmErrorClass,
+    pub http_status: Option<i16>,
+    pub model_name: String,
+    pub message: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: Timestamp,
+}
+
+crate::wire_enum! {
+    /// Where a model's prices come from (§ 4.6, § 30.4): entered by an admin, the OpenRouter
+    /// model list, the model catalogue in the repository (with `price_as_of`), or zero confirmed
+    /// by the admin for a self-hosted model.
     pub enum PriceSource {
         Manual => "manual",
         Openrouter => "openrouter",
+        Catalogue => "catalogue",
+        SelfHosted => "self_hosted",
+    }
+}
+
+crate::wire_enum! {
+    /// Where one model parameter came from (§ 30.4).
+    pub enum ParamSource {
+        Manual => "manual",
+        Provider => "provider",
+        Catalogue => "catalogue",
+        Estimate => "estimate",
+        Default => "default",
+    }
+}
+
+crate::wire_enum! {
+    /// Capability tier of a model (§ 30.5): `decision` = a decision-model engine (§ 18).
+    pub enum ModelTier {
+        Frontier => "frontier",
+        Strong => "strong",
+        Efficient => "efficient",
+        Small => "small",
+        Decision => "decision",
+    }
+}
+
+crate::wire_enum! {
+    /// Where a model's tier came from (§ 30.5): a catalogue entry, an estimate from provider
+    /// data (price and context), or the admin.
+    pub enum TierSource {
+        Catalogue => "catalogue",
+        Estimate => "estimate",
+        Manual => "manual",
+    }
+}
+
+/// Source of each parameter of a model (§ 30.4); absent keys in storage read as `manual`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamSources {
+    #[serde(default = "manual")]
+    pub context_tokens: ParamSource,
+    #[serde(default = "manual")]
+    pub max_output_tokens: ParamSource,
+    #[serde(default = "manual")]
+    pub supports_tools: ParamSource,
+    #[serde(default = "manual")]
+    pub supports_json_schema: ParamSource,
+    #[serde(default = "manual")]
+    pub supports_sampling_params: ParamSource,
+    #[serde(default = "manual")]
+    pub supports_seed: ParamSource,
+    #[serde(default = "manual")]
+    pub prices: ParamSource,
+}
+
+fn manual() -> ParamSource {
+    ParamSource::Manual
+}
+
+impl Default for ParamSources {
+    /// Every value entered by hand (rows created before § 30).
+    fn default() -> Self {
+        let m = ParamSource::Manual;
+        Self {
+            context_tokens: m,
+            max_output_tokens: m,
+            supports_tools: m,
+            supports_json_schema: m,
+            supports_sampling_params: m,
+            supports_seed: m,
+            prices: m,
+        }
     }
 }
 
@@ -82,6 +461,11 @@ pub struct LlmConnector {
     pub last_tested_at: Option<Timestamp>,
     pub enabled: bool,
     pub model_count: i32,
+    /// The connector's most recent classified failed call, whenever it happened (a later
+    /// successful call does not clear it; compare `at`). `null` when none is recorded.
+    pub last_failure: Option<LlmCallFailure>,
+    /// Instance-wide health (§ 34.3); healthy when the connector was never taken out.
+    pub health: ConnectorHealth,
     pub created_by: Option<UserRef>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
@@ -185,9 +569,28 @@ pub struct LlmModel {
     pub price_source: PriceSource,
     #[serde(with = "time::serde::rfc3339::option")]
     pub price_updated_at: Option<Timestamp>,
+    /// `YYYY-MM-DD` of the catalogue prices (only with `price_source = catalogue`).
+    pub price_as_of: Option<String>,
+    /// Where each parameter came from (§ 30.4).
+    pub param_sources: ParamSources,
+    /// Matched catalogue entry id and the catalogue version it came from (§ 30.5).
+    pub catalogue_entry: Option<String>,
+    pub catalogue_version: Option<String>,
+    /// Catalogue family id (e.g. `claude`, `qwen`).
+    pub family: Option<String>,
+    pub tier: Option<ModelTier>,
+    pub tier_source: Option<TierSource>,
     pub enabled: bool,
     /// Recorded for decision models (licence drift, § 18).
     pub weights_digest: Option<String>,
+    /// The admin marked the model as a decision model (§ 34.14).
+    pub marked_decision: bool,
+    /// Why the model counts as a decision model; `null` = it is not one (§ 34.14).
+    pub decision_source: Option<DecisionSource>,
+    /// Effective instance-wide health (§ 34.3).
+    pub health: ModelHealth,
+    /// Evaluation state, score and aptitudes (§ 34.12).
+    pub evaluation: ModelEvaluation,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
     #[serde(with = "time::serde::rfc3339")]
@@ -282,6 +685,10 @@ pub struct UpdateLlmModelRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub weights_digest: Option<Option<String>>,
+    /// Mark or unmark the model as a decision model (§ 34.14). Unmarking the configured decision
+    /// model is refused (`conflict`, `in_use_as_decision_model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_decision: Option<bool>,
 }
 
 /// `llm_models.update` params.
@@ -309,8 +716,11 @@ pub struct AgentGroupConfig {
     pub id: uuid::Uuid,
     pub project_id: Option<uuid::Uuid>,
     pub agent_group: AgentGroup,
-    /// Ordered: the first usable model runs, the rest are fallbacks.
-    pub fallback_models: Vec<ModelRef>,
+    /// The model calls go to first (§ 34.7).
+    pub primary: ModelRef,
+    /// Backup 1 and backup 2, in order (0..=2; always empty for `decision`). Calls go to them
+    /// while the primary is out of rotation (§ 34.7, D26).
+    pub backups: Vec<ModelRef>,
     /// Only `hunters` and `critic`.
     pub ensemble_models: Vec<ModelRef>,
     pub max_iterations: i32,
@@ -348,12 +758,17 @@ pub struct AgentConfigsResponse {
 }
 
 /// `agent_configs.put`: global (admin) or a project override (`project_id`, project admin).
+/// `agent_group = decision` is refused (`validation_failed`, field `agent_group`, reason
+/// `decision_model_section`): the decision model is set with `llm_decision_model.set` (§ 34.14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PutAgentConfigParams {
     #[serde(default)]
     pub project_id: Option<uuid::Uuid>,
     pub agent_group: AgentGroup,
-    pub fallback_models: Vec<uuid::Uuid>,
+    pub primary_model_id: uuid::Uuid,
+    /// 0..=2, distinct, not the primary (§ 34.10).
+    #[serde(default)]
+    pub backup_model_ids: Vec<uuid::Uuid>,
     #[serde(default)]
     pub ensemble_models: Vec<uuid::Uuid>,
     #[serde(default)]

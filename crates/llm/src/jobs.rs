@@ -26,19 +26,7 @@ const MAX_PRICE_PAGES: usize = 20;
 const PER_TOKEN_TO_MICROS_PER_MILLION: u32 = 12;
 
 fn error_class(e: &LlmError) -> &'static str {
-    match e {
-        LlmError::Blocked(_) => "blocked_by_network_policy",
-        LlmError::Transient(m) if m == "timeout" => "timeout",
-        LlmError::Transient(_) => "unavailable",
-        LlmError::RateLimited { .. } => "rate_limited",
-        LlmError::Rejected {
-            status: 401 | 403, ..
-        } => "unauthorised",
-        LlmError::Rejected { status: 404, .. } => "not_found",
-        LlmError::Rejected { .. } => "rejected",
-        LlmError::ContextOverflow => "rejected",
-        _ => "error",
-    }
+    crate::provider_error::coarse_class(e)
 }
 
 /// The listing request a connector test sends: cheap, no tokens spent.

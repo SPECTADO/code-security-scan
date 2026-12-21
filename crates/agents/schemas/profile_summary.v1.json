@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "focus_areas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "injection",
+                "authz",
+                "secrets_crypto",
+                "dependencies",
+                "configuration",
+                "business_logic"
+              ]
+            }
+          },
+          "priority": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "title",
+          "reason",
+          "node_ids",
+          "classes",
+          "priority"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "summary",
+    "focus_areas"
+  ],
+  "additionalProperties": false
+}

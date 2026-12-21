@@ -1,0 +1,7 @@
+Application digest (one small Node.js service):
+- src/server.ts: creates the express app, mounts the routers below, listens on port 3000.
+- src/routes/health.ts: app.get("/health", ...) returns the build version.
+- src/routes/auth.ts: app.post("/login", ...) checks a username and password.
+- src/routes/orders.ts: app.get("/orders/:id", ...) returns one order of the signed-in user.
+- src/db.ts: database pool, no routes.
+- src/util/log.ts: logging helper, no routes.

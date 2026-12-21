@@ -8,6 +8,9 @@
 //! `no_connector` or `no_usable_models`, as `scans.start` refuses; a tools-only schedule needs
 //! none).
 //! Either way `next_run_at` advances to the next occurrence in the schedule's time zone.
+//!
+//! The loop also runs [`profile_tick`]: deferred profile model layers whose daily window passed
+//! (§ 31.8).
 
 use std::time::Duration;
 
@@ -142,6 +145,34 @@ pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result
     Ok(())
 }
 
+/// Profile versions whose model layer waited for the daily window (`deferred_daily_limit`,
+/// § 31.8) and are still the latest: decides on them again now that the window has passed.
+/// Returns how many were decided. Model resolution reads the database only (no key needed).
+pub async fn profile_tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<usize> {
+    let models = crate::scan::models::DbModelProvider {
+        keyring: None,
+        stack: llm::StackAddresses::new(Vec::new()),
+    };
+    let due = app_core::repo::profiles::deferred_due(pool, now, BATCH).await?;
+    let mut n = 0;
+    for (_, profile_id) in due {
+        let Some(row) = app_core::repo::profiles::by_id(pool, profile_id).await? else {
+            continue;
+        };
+        crate::profile::build::decide(
+            pool,
+            &models,
+            &row,
+            app_core::domain::ProfileRunTrigger::Auto,
+            None,
+            now,
+        )
+        .await?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// The scheduler loop of one worker replica.
 pub async fn run(pool: PgPool, every: Duration) {
     let mut t = tokio::time::interval(every);
@@ -158,6 +189,11 @@ pub async fn run(pool: PgPool, every: Duration) {
             }
             Ok(_) => {}
             Err(e) => tracing::error!(error = %e, "scheduler tick failed"),
+        }
+        match profile_tick(&pool, now).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(decided = n, "profile model layers due"),
+            Err(e) => tracing::error!(error = %e, "profile tick failed"),
         }
         if let Err(e) = enqueue_daily(&pool, now).await {
             tracing::error!(error = %e, "daily maintenance enqueue failed");

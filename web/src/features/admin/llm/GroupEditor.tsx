@@ -14,6 +14,7 @@ import { type MessageKey, useI18n } from "@/i18n";
 import { serverFieldErrors } from "../scan-settings/reasons";
 import {
   buildPutConfig,
+  chainOf,
   criticSharesFamily,
   draftEqual,
   draftOf,
@@ -215,7 +216,7 @@ export function GroupEditor({
   const all = useMemo(() => [...options.values()], [options]);
   const withRefs = useMemo(() => {
     const m = new Map(options);
-    for (const r of [...(config?.fallback_models ?? []), ...(config?.ensemble_models ?? [])])
+    for (const r of [...(config ? chainOf(config) : []), ...(config?.ensemble_models ?? [])])
       if (!m.has(r.id)) m.set(r.id, optionFromRef(r));
     return m;
   }, [options, config]);

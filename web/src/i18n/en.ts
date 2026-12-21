@@ -9,7 +9,9 @@ import { auth } from "./messages/en/auth";
 import { common } from "./messages/en/common";
 import { findings } from "./messages/en/findings";
 import { llm } from "./messages/en/llm";
+import { llmx } from "./messages/en/llmx";
 import { planned } from "./messages/en/planned";
+import { profile } from "./messages/en/profile";
 import { projects } from "./messages/en/projects";
 import { scanSettings } from "./messages/en/scanSettings";
 import { scans } from "./messages/en/scans";
@@ -23,10 +25,12 @@ export const en = {
   ...projects,
   ...planned,
   ...llm,
+  ...llmx,
   ...scanSettings,
   ...scans,
   ...findings,
   ...threatModel,
+  ...profile,
 } as const;
 
 export type MessageKey = keyof typeof en;

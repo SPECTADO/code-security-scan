@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GroupEditor } from "@/features/admin/llm/GroupEditor";
-import { GROUP_ORDER } from "@/features/admin/llm/logic";
+import { chainOf, GROUP_ORDER } from "@/features/admin/llm/logic";
 import { useModelOptions } from "@/features/admin/llm/useModelOptions";
 import { type MessageKey, useI18n } from "@/i18n";
 
@@ -92,8 +92,10 @@ export function ModelOverrides({ project }: { project: Project }) {
                   </span>
                 </div>
                 <p className="text-[0.8125rem] text-muted-foreground">
-                  {eff && eff.fallback_models.length > 0
-                    ? eff.fallback_models.map((m) => m.display_name).join(" → ")
+                  {eff
+                    ? chainOf(eff)
+                        .map((m) => m.display_name)
+                        .join(" → ")
                     : t("scan_settings.no_models_configured")}
                 </p>
                 {problems.length > 0 ? (

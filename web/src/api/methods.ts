@@ -4,12 +4,13 @@
 // tests/wire-contract.test.ts checks that these names, params and results equal the backend's
 // method table (crates/api/src/ws/methods.rs, via the generated fixture).
 
+import { ONBOARDING_METHOD_NAMES, type OnboardingMethods } from "./methods.onboarding";
 import { STAGE2_METHOD_NAMES, type Stage2Methods } from "./methods.stage2";
 import type * as T from "./types";
 
 type NoParams = Record<string, never> | undefined;
 
-export interface Methods extends Stage2Methods {
+export interface Methods extends Stage2Methods, OnboardingMethods {
   "system.ping": { params: T.PingParams; result: T.PongResult };
   "events.subscribe": { params: T.SubscribeParams; result: T.SubscribeResult };
   "events.unsubscribe": { params: T.UnsubscribeParams; result: T.OkResponse };
@@ -107,6 +108,7 @@ export const METHOD_NAMES = [
   "github_credentials.delete",
   "audit_log.list",
   ...STAGE2_METHOD_NAMES,
+  ...ONBOARDING_METHOD_NAMES,
 ] as const satisfies readonly MethodName[];
 
 // Compile-time check that METHOD_NAMES covers every key of Methods.

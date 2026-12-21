@@ -12,8 +12,9 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router";
 import { useRpc } from "@/api/queries";
-import type { CoverageNode, Scan } from "@/api/types";
+import type { CoverageNode, Project, Scan } from "@/api/types";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { ErrorState } from "@/components/feedback/ErrorState";
 import { Alert } from "@/components/ui/alert";
@@ -23,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Pager } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { chainLink } from "./continuation";
 import { crumbs, nodeLabel, readSummary, submoduleNotScanned } from "./logic";
 import { QuickNotCoveredCard } from "./QuickCards";
 import { ToolsOnlyNotCoveredCard } from "./ToolsOnlyCards";
@@ -386,14 +388,44 @@ function NotReviewedHitsCard({ scan }: { scan: Scan }) {
   );
 }
 
-export function NotScannedTab({ scan }: { scan: Scan }) {
-  const { t } = useI18n();
+export function NotScannedTab({ project, scan }: { project: Project; scan: Scan }) {
+  const { t, formatDateTime } = useI18n();
+  const next = chainLink(scan.chain, scan.continued_by_scan_id);
+  const prev = chainLink(scan.chain, scan.continues_scan_id);
   const summary = readSummary(scan.summary);
   // A quick scan writes no coverage rows: the card states what it did not look for instead.
   const toolsOnly = scan.kind === "tools_only";
   const quick = scan.kind === "quick" || toolsOnly;
+  const href = (id: string) => `/projects/${project.id}/scans/${id}`;
   return (
     <div className="flex flex-col gap-4">
+      {scan.continued_by_scan_id ? (
+        <div data-testid="ns-continued">
+          <Alert tone="info">
+            <p className="font-medium text-foreground">{t("scans.ns.continued_title")}</p>
+            <p className="mt-0.5">
+              {next
+                ? t("scans.ns.continued_text", { date: formatDateTime(next.created_at) })
+                : t("scans.ns.continued_text_plain")}
+            </p>
+            <Link
+              to={href(scan.continued_by_scan_id)}
+              className="mt-1.5 inline-block rounded text-[0.8125rem] font-medium text-link hover:underline"
+            >
+              {t("scans.ns.continued_open")}
+            </Link>
+          </Alert>
+        </div>
+      ) : null}
+      {scan.continues_scan_id ? (
+        <div data-testid="ns-continues">
+          <Alert tone="info">
+            {prev
+              ? t("scans.ns.continues_text", { date: formatDateTime(prev.created_at) })
+              : t("scans.ns.continues_text_plain")}
+          </Alert>
+        </div>
+      ) : null}
       {quick ? (
         <Alert tone="info">
           {t(toolsOnly ? "scans.tools_only.ns_intro" : "scans.quick.ns_intro")}

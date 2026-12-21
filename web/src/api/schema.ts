@@ -12,6 +12,11 @@
 // type: regenerate the fixture, update `types.ts` and the description here until both pass.
 
 import type { MethodName, ParamsOf, ResultOf } from "./methods";
+import {
+  type OnboardingMirror,
+  onboardingBaseSchemas,
+  onboardingSchemas,
+} from "./schema.onboarding";
 import { type Stage2Mirror, stage2Schemas } from "./schema.stage2";
 import {
   type AnySchema,
@@ -479,19 +484,23 @@ const RequestMessageSchema = obj("RequestMessage", {
   params: opt(json),
 });
 
-const STAGE2 = stage2Schemas({
+const COMMON = {
   UserRef,
   OkResponse,
   IdParams,
   NoParams: noParams,
   ProjectIdParams,
-});
+};
+const ONBOARDING_BASE = onboardingBaseSchemas();
+const STAGE2 = stage2Schemas(COMMON, ONBOARDING_BASE);
+const ONBOARDING = onboardingSchemas({ ...COMMON, ...STAGE2.refs }, ONBOARDING_BASE);
 
-export const ENUMS: readonly AnySchema[] = [...STAGE1_ENUMS, ...STAGE2.enums];
+export const ENUMS: readonly AnySchema[] = [...STAGE1_ENUMS, ...STAGE2.enums, ...ONBOARDING.enums];
 
 /** Every described type, by Rust name (the keys of the fixture's `types`). */
 export const TYPES = {
   ...STAGE2.types,
+  ...ONBOARDING.types,
   UserRef,
   OkResponse,
   HealthResponse,
@@ -569,6 +578,7 @@ const m = <P, R>(params: Schema<P>, result: Schema<R>) => ({ params, result });
 
 export const METHOD_SCHEMAS = {
   ...STAGE2.methods,
+  ...ONBOARDING.methods,
   "system.ping": m(PingParams, PongResult),
   "events.subscribe": m(SubscribeParams, SubscribeResult),
   "events.unsubscribe": m(UnsubscribeParams, OkResponse),
@@ -619,77 +629,78 @@ type Ts = typeof TYPES;
 export type _TypeChecks = {
   [K in keyof Ts]: K extends keyof Mirror ? Same<Ts[K], Mirror[K]> : "not mirrored";
 };
-type Mirror = Stage2Mirror & {
-  UserRef: T.UserRef;
-  OkResponse: T.OkResponse;
-  HealthResponse: T.HealthResponse;
-  IdParams: T.IdParams;
-  NoParams: Record<string, never> | undefined;
-  FieldError: T.FieldError;
-  ApiErrorBody: T.ApiErrorBody;
-  ErrorEnvelope: T.ErrorEnvelope;
-  PublicConfig: T.PublicConfig;
-  SetupStatusResponse: T.SetupStatusResponse;
-  SetupRequest: T.SetupRequest;
-  LoginResponse: T.LoginResponse;
-  PasswordLoginRequest: T.PasswordLoginRequest;
-  TotpLoginRequest: T.TotpLoginRequest;
-  RecoveryCodeLoginRequest: T.RecoveryCodeLoginRequest;
-  PasskeyChallengeResponse: T.PasskeyChallengeResponse;
-  PasskeyFinishRequest: T.PasskeyFinishRequest;
-  ReauthRequest: T.ReauthRequest;
-  ReauthResponse: T.ReauthResponse;
-  CurrentUser: T.CurrentUser;
-  SessionInfo: T.SessionInfo;
-  MeResponse: T.MeResponse;
-  UpdateMeRequest: T.UpdateMeRequest;
-  ChangePasswordRequest: T.ChangePasswordRequest;
-  TotpEnrolStartResponse: T.TotpEnrolStartResponse;
-  TotpVerifyRequest: T.TotpVerifyRequest;
-  TotpVerifyResponse: T.TotpVerifyResponse;
-  RecoveryCodesStatus: T.RecoveryCodesStatus;
-  RecoveryCodesResponse: T.RecoveryCodesResponse;
-  SessionSummary: T.SessionSummary;
-  Passkey: T.Passkey;
-  PasskeyRegisterStartRequest: T.PasskeyRegisterStartRequest;
-  PasskeyRegisterFinishRequest: T.PasskeyRegisterFinishRequest;
-  RenamePasskeyParams: T.RenamePasskeyParams;
-  User: T.User;
-  "Page<User>": T.Page<T.User>;
-  UserListQuery: T.UserListQuery;
-  CreateUserRequest: T.CreateUserRequest;
-  UpdateUserRequest: T.UpdateUserRequest;
-  UpdateUserParams: T.UpdateUserParams;
-  AdminResetPasswordParams: T.AdminResetPasswordParams;
-  GithubCredentialRef: T.GithubCredentialRef;
-  Project: T.Project;
-  "Page<Project>": T.Page<T.Project>;
-  ProjectListQuery: T.ProjectListQuery;
-  CreateProjectRequest: T.CreateProjectRequest;
-  UpdateProjectRequest: T.UpdateProjectRequest;
-  UpdateProjectParams: T.UpdateProjectParams;
-  ProjectMember: T.ProjectMember;
-  ProjectIdParams: T.ProjectIdParams;
-  PutMemberParams: T.PutMemberParams;
-  MemberRefParams: T.MemberRefParams;
-  GithubCredential: T.GithubCredential;
-  CreateGithubCredentialRequest: T.CreateGithubCredentialRequest;
-  UpdateGithubCredentialRequest: T.UpdateGithubCredentialRequest;
-  UpdateGithubCredentialParams: T.UpdateGithubCredentialParams;
-  AuditActor: T.AuditActor;
-  AuditEntry: T.AuditEntry;
-  AuditListQuery: T.AuditListQuery;
-  AuditListResponse: T.AuditListResponse;
-  PingParams: T.PingParams;
-  PongResult: T.PongResult;
-  SubscribeParams: T.SubscribeParams;
-  SubscribeResult: T.SubscribeResult;
-  UnsubscribeParams: T.UnsubscribeParams;
-  HelloMessage: HelloMessage;
-  EventMessage: EventMessage;
-  ProtocolErrorMessage: ProtocolErrorMessage;
-  RequestMessage: RequestMessage;
-};
+type Mirror = Stage2Mirror &
+  OnboardingMirror & {
+    UserRef: T.UserRef;
+    OkResponse: T.OkResponse;
+    HealthResponse: T.HealthResponse;
+    IdParams: T.IdParams;
+    NoParams: Record<string, never> | undefined;
+    FieldError: T.FieldError;
+    ApiErrorBody: T.ApiErrorBody;
+    ErrorEnvelope: T.ErrorEnvelope;
+    PublicConfig: T.PublicConfig;
+    SetupStatusResponse: T.SetupStatusResponse;
+    SetupRequest: T.SetupRequest;
+    LoginResponse: T.LoginResponse;
+    PasswordLoginRequest: T.PasswordLoginRequest;
+    TotpLoginRequest: T.TotpLoginRequest;
+    RecoveryCodeLoginRequest: T.RecoveryCodeLoginRequest;
+    PasskeyChallengeResponse: T.PasskeyChallengeResponse;
+    PasskeyFinishRequest: T.PasskeyFinishRequest;
+    ReauthRequest: T.ReauthRequest;
+    ReauthResponse: T.ReauthResponse;
+    CurrentUser: T.CurrentUser;
+    SessionInfo: T.SessionInfo;
+    MeResponse: T.MeResponse;
+    UpdateMeRequest: T.UpdateMeRequest;
+    ChangePasswordRequest: T.ChangePasswordRequest;
+    TotpEnrolStartResponse: T.TotpEnrolStartResponse;
+    TotpVerifyRequest: T.TotpVerifyRequest;
+    TotpVerifyResponse: T.TotpVerifyResponse;
+    RecoveryCodesStatus: T.RecoveryCodesStatus;
+    RecoveryCodesResponse: T.RecoveryCodesResponse;
+    SessionSummary: T.SessionSummary;
+    Passkey: T.Passkey;
+    PasskeyRegisterStartRequest: T.PasskeyRegisterStartRequest;
+    PasskeyRegisterFinishRequest: T.PasskeyRegisterFinishRequest;
+    RenamePasskeyParams: T.RenamePasskeyParams;
+    User: T.User;
+    "Page<User>": T.Page<T.User>;
+    UserListQuery: T.UserListQuery;
+    CreateUserRequest: T.CreateUserRequest;
+    UpdateUserRequest: T.UpdateUserRequest;
+    UpdateUserParams: T.UpdateUserParams;
+    AdminResetPasswordParams: T.AdminResetPasswordParams;
+    GithubCredentialRef: T.GithubCredentialRef;
+    Project: T.Project;
+    "Page<Project>": T.Page<T.Project>;
+    ProjectListQuery: T.ProjectListQuery;
+    CreateProjectRequest: T.CreateProjectRequest;
+    UpdateProjectRequest: T.UpdateProjectRequest;
+    UpdateProjectParams: T.UpdateProjectParams;
+    ProjectMember: T.ProjectMember;
+    ProjectIdParams: T.ProjectIdParams;
+    PutMemberParams: T.PutMemberParams;
+    MemberRefParams: T.MemberRefParams;
+    GithubCredential: T.GithubCredential;
+    CreateGithubCredentialRequest: T.CreateGithubCredentialRequest;
+    UpdateGithubCredentialRequest: T.UpdateGithubCredentialRequest;
+    UpdateGithubCredentialParams: T.UpdateGithubCredentialParams;
+    AuditActor: T.AuditActor;
+    AuditEntry: T.AuditEntry;
+    AuditListQuery: T.AuditListQuery;
+    AuditListResponse: T.AuditListResponse;
+    PingParams: T.PingParams;
+    PongResult: T.PongResult;
+    SubscribeParams: T.SubscribeParams;
+    SubscribeResult: T.SubscribeResult;
+    UnsubscribeParams: T.UnsubscribeParams;
+    HelloMessage: HelloMessage;
+    EventMessage: EventMessage;
+    ProtocolErrorMessage: ProtocolErrorMessage;
+    RequestMessage: RequestMessage;
+  };
 type Ms = typeof METHOD_SCHEMAS;
 export type _MethodChecks = {
   [M in MethodName]: [Same<Ms[M]["params"], ParamsOf<M>>, Same<Ms[M]["result"], ResultOf<M>>];

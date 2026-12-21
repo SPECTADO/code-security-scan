@@ -1,0 +1,863 @@
+# Technology detection rules of the project profile (docs/design/stage2.md § 31.5).
+# Embedded in the worker at build time; parsed by app_core::profile::rules (a strict TOML subset:
+# [[tech]] tables with string and string-array values only). DETECTOR_VERSION in
+# crates/core/src/profile/mod.rs must be raised when this file changes what is detected.
+#
+# Keys: npm / go / cargo / pypi = dependency names in manifests (Go: module path prefix on whole
+# segments); files = globs over repository paths (`*` within one segment; a pattern without `/`
+# matches the file name anywhere); kinds = manifest kinds present; callees = case-insensitive
+# tokens found in an index sink's callee or rule id or a control marker's text;
+# entry_frameworks = index entry-point frameworks; images = container image names;
+# prisma_providers = datasource providers in schema.prisma; datastores = datastore rules this
+# driver or ORM may talk to (map edges, drawn only to datastores that were detected);
+# languages = index languages (category language only).
+
+[[tech]]
+id = "typescript"
+name = "TypeScript"
+category = "language"
+languages = ["typescript", "tsx"]
+
+[[tech]]
+id = "javascript"
+name = "JavaScript"
+category = "language"
+languages = ["javascript", "jsx"]
+
+[[tech]]
+id = "go"
+name = "Go"
+category = "language"
+languages = ["go"]
+
+[[tech]]
+id = "python"
+name = "Python"
+category = "language"
+languages = ["python"]
+
+[[tech]]
+id = "rust"
+name = "Rust"
+category = "language"
+languages = ["rust"]
+
+[[tech]]
+id = "java"
+name = "Java"
+category = "language"
+languages = ["java"]
+
+[[tech]]
+id = "kotlin"
+name = "Kotlin"
+category = "language"
+languages = ["kotlin"]
+
+[[tech]]
+id = "swift"
+name = "Swift"
+category = "language"
+languages = ["swift"]
+
+[[tech]]
+id = "ruby"
+name = "Ruby"
+category = "language"
+languages = ["ruby"]
+
+[[tech]]
+id = "php"
+name = "PHP"
+category = "language"
+languages = ["php"]
+
+[[tech]]
+id = "csharp"
+name = "C#"
+category = "language"
+languages = ["csharp"]
+
+[[tech]]
+id = "c"
+name = "C"
+category = "language"
+languages = ["c"]
+
+[[tech]]
+id = "cpp"
+name = "C++"
+category = "language"
+languages = ["cpp"]
+
+[[tech]]
+id = "shell"
+name = "Shell"
+category = "language"
+languages = ["shell"]
+
+[[tech]]
+id = "sql"
+name = "SQL"
+category = "language"
+languages = ["sql"]
+
+[[tech]]
+id = "nodejs"
+name = "Node.js"
+category = "runtime"
+kinds = ["package_json"]
+
+[[tech]]
+id = "express"
+name = "Express"
+category = "web_framework"
+npm = ["express"]
+entry_frameworks = ["express"]
+
+[[tech]]
+id = "fastify"
+name = "Fastify"
+category = "web_framework"
+npm = ["fastify"]
+entry_frameworks = ["fastify"]
+
+[[tech]]
+id = "nestjs"
+name = "NestJS"
+category = "web_framework"
+npm = ["@nestjs/core", "@nestjs/common"]
+entry_frameworks = ["nestjs"]
+
+[[tech]]
+id = "koa"
+name = "Koa"
+category = "web_framework"
+npm = ["koa"]
+entry_frameworks = ["koa"]
+
+[[tech]]
+id = "hono"
+name = "Hono"
+category = "web_framework"
+npm = ["hono"]
+entry_frameworks = ["hono"]
+
+[[tech]]
+id = "node-http"
+name = "Node.js http"
+category = "web_framework"
+entry_frameworks = ["node-http"]
+
+[[tech]]
+id = "aws-lambda"
+name = "AWS Lambda handlers"
+category = "web_framework"
+npm = ["@types/aws-lambda", "aws-lambda"]
+entry_frameworks = ["aws-lambda"]
+
+[[tech]]
+id = "gin"
+name = "Gin"
+category = "web_framework"
+go = ["github.com/gin-gonic/gin"]
+entry_frameworks = ["gin"]
+
+[[tech]]
+id = "echo"
+name = "Echo"
+category = "web_framework"
+go = ["github.com/labstack/echo"]
+entry_frameworks = ["echo"]
+
+[[tech]]
+id = "chi"
+name = "chi"
+category = "web_framework"
+go = ["github.com/go-chi/chi"]
+entry_frameworks = ["chi"]
+
+[[tech]]
+id = "fiber"
+name = "Fiber"
+category = "web_framework"
+go = ["github.com/gofiber/fiber"]
+entry_frameworks = ["fiber"]
+
+[[tech]]
+id = "gorilla-mux"
+name = "gorilla/mux"
+category = "web_framework"
+go = ["github.com/gorilla/mux"]
+entry_frameworks = ["gorilla"]
+
+[[tech]]
+id = "net-http"
+name = "net/http"
+category = "web_framework"
+entry_frameworks = ["net/http"]
+
+[[tech]]
+id = "axum"
+name = "axum"
+category = "web_framework"
+cargo = ["axum"]
+
+[[tech]]
+id = "actix-web"
+name = "Actix Web"
+category = "web_framework"
+cargo = ["actix-web"]
+
+[[tech]]
+id = "django"
+name = "Django"
+category = "web_framework"
+pypi = ["django"]
+
+[[tech]]
+id = "flask"
+name = "Flask"
+category = "web_framework"
+pypi = ["flask"]
+
+[[tech]]
+id = "fastapi"
+name = "FastAPI"
+category = "web_framework"
+pypi = ["fastapi"]
+
+[[tech]]
+id = "nextjs"
+name = "Next.js"
+category = "frontend_framework"
+npm = ["next"]
+files = ["next.config.js", "next.config.mjs", "next.config.ts"]
+entry_frameworks = ["nextjs"]
+
+[[tech]]
+id = "react"
+name = "React"
+category = "frontend_framework"
+npm = ["react"]
+
+[[tech]]
+id = "vue"
+name = "Vue"
+category = "frontend_framework"
+npm = ["vue"]
+
+[[tech]]
+id = "svelte"
+name = "Svelte"
+category = "frontend_framework"
+npm = ["svelte"]
+
+[[tech]]
+id = "angular"
+name = "Angular"
+category = "frontend_framework"
+npm = ["@angular/core"]
+
+[[tech]]
+id = "nuxt"
+name = "Nuxt"
+category = "frontend_framework"
+npm = ["nuxt"]
+
+[[tech]]
+id = "graphql"
+name = "GraphQL"
+category = "api_style"
+npm = ["graphql"]
+entry_frameworks = ["graphql"]
+
+[[tech]]
+id = "apollo"
+name = "Apollo Server"
+category = "api_style"
+npm = ["@apollo/server", "apollo-server", "apollo-server-express"]
+
+[[tech]]
+id = "gqlgen"
+name = "gqlgen"
+category = "api_style"
+go = ["github.com/99designs/gqlgen"]
+files = ["gqlgen.yml"]
+
+[[tech]]
+id = "grpc"
+name = "gRPC"
+category = "api_style"
+npm = ["@grpc/grpc-js"]
+go = ["google.golang.org/grpc"]
+cargo = ["tonic"]
+pypi = ["grpcio"]
+entry_frameworks = ["grpc"]
+
+[[tech]]
+id = "trpc"
+name = "tRPC"
+category = "api_style"
+npm = ["@trpc/server"]
+entry_frameworks = ["trpc"]
+
+[[tech]]
+id = "prisma"
+name = "Prisma"
+category = "orm"
+npm = ["prisma", "@prisma/client"]
+kinds = ["prisma"]
+callees = ["prisma."]
+datastores = ["postgresql", "mysql", "sqlite", "mongodb"]
+
+[[tech]]
+id = "typeorm"
+name = "TypeORM"
+category = "orm"
+npm = ["typeorm"]
+callees = ["typeorm"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "drizzle"
+name = "Drizzle ORM"
+category = "orm"
+npm = ["drizzle-orm"]
+callees = ["drizzle"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "sequelize"
+name = "Sequelize"
+category = "orm"
+npm = ["sequelize"]
+callees = ["sequelize."]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "mongoose"
+name = "Mongoose"
+category = "orm"
+npm = ["mongoose"]
+callees = ["mongoose."]
+datastores = ["mongodb"]
+
+[[tech]]
+id = "knex"
+name = "Knex"
+category = "orm"
+npm = ["knex"]
+callees = ["knex."]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "gorm"
+name = "GORM"
+category = "orm"
+go = ["gorm.io/gorm", "github.com/jinzhu/gorm"]
+callees = ["gorm"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "sqlc"
+name = "sqlc"
+category = "orm"
+kinds = ["sqlc"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "ent"
+name = "ent"
+category = "orm"
+go = ["entgo.io/ent"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "diesel"
+name = "Diesel"
+category = "orm"
+cargo = ["diesel"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "sqlx-rust"
+name = "SQLx"
+category = "orm"
+cargo = ["sqlx"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "sqlalchemy"
+name = "SQLAlchemy"
+category = "orm"
+pypi = ["sqlalchemy"]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "pgx"
+name = "pgx"
+category = "database_driver"
+go = ["github.com/jackc/pgx"]
+datastores = ["postgresql"]
+
+[[tech]]
+id = "database-sql"
+name = "database/sql"
+category = "database_driver"
+callees = ["go.sql."]
+datastores = ["postgresql", "mysql", "sqlite"]
+
+[[tech]]
+id = "node-postgres"
+name = "node-postgres (pg)"
+category = "database_driver"
+npm = ["pg"]
+datastores = ["postgresql"]
+
+[[tech]]
+id = "mysql2"
+name = "mysql2"
+category = "database_driver"
+npm = ["mysql2", "mysql"]
+datastores = ["mysql"]
+
+[[tech]]
+id = "go-sql-driver-mysql"
+name = "Go MySQL driver"
+category = "database_driver"
+go = ["github.com/go-sql-driver/mysql"]
+datastores = ["mysql"]
+
+[[tech]]
+id = "lib-pq"
+name = "lib/pq"
+category = "database_driver"
+go = ["github.com/lib/pq"]
+datastores = ["postgresql"]
+
+[[tech]]
+id = "mongodb-driver"
+name = "MongoDB driver"
+category = "database_driver"
+npm = ["mongodb"]
+go = ["go.mongodb.org/mongo-driver"]
+datastores = ["mongodb"]
+
+[[tech]]
+id = "ioredis"
+name = "Redis client"
+category = "database_driver"
+npm = ["ioredis", "redis"]
+go = ["github.com/redis/go-redis", "github.com/go-redis/redis"]
+datastores = ["redis"]
+
+[[tech]]
+id = "sqlite-driver"
+name = "SQLite driver"
+category = "database_driver"
+npm = ["better-sqlite3", "sqlite3"]
+go = ["github.com/mattn/go-sqlite3", "modernc.org/sqlite"]
+datastores = ["sqlite"]
+
+[[tech]]
+id = "postgresql"
+name = "PostgreSQL"
+category = "datastore"
+npm = ["pg", "postgres"]
+go = ["github.com/jackc/pgx", "github.com/lib/pq"]
+images = ["postgres", "postgis"]
+prisma_providers = ["postgresql"]
+
+[[tech]]
+id = "mysql"
+name = "MySQL"
+category = "datastore"
+npm = ["mysql2", "mysql"]
+go = ["github.com/go-sql-driver/mysql"]
+images = ["mysql", "mariadb"]
+prisma_providers = ["mysql"]
+
+[[tech]]
+id = "sqlite"
+name = "SQLite"
+category = "datastore"
+npm = ["better-sqlite3", "sqlite3"]
+go = ["github.com/mattn/go-sqlite3", "modernc.org/sqlite"]
+prisma_providers = ["sqlite"]
+
+[[tech]]
+id = "mongodb"
+name = "MongoDB"
+category = "datastore"
+npm = ["mongodb", "mongoose"]
+go = ["go.mongodb.org/mongo-driver"]
+images = ["mongo"]
+prisma_providers = ["mongodb"]
+
+[[tech]]
+id = "redis"
+name = "Redis"
+category = "datastore"
+npm = ["ioredis", "redis"]
+go = ["github.com/redis/go-redis", "github.com/go-redis/redis"]
+images = ["redis", "valkey"]
+
+[[tech]]
+id = "passport"
+name = "Passport"
+category = "auth"
+npm = ["passport"]
+callees = ["passport."]
+
+[[tech]]
+id = "nextauth"
+name = "Auth.js / NextAuth"
+category = "auth"
+npm = ["next-auth", "@auth/core"]
+
+[[tech]]
+id = "jsonwebtoken"
+name = "jsonwebtoken"
+category = "auth"
+npm = ["jsonwebtoken"]
+callees = ["jwt.verify", "jwt.sign", "jwt.decode"]
+
+[[tech]]
+id = "jose"
+name = "jose"
+category = "auth"
+npm = ["jose"]
+callees = ["jwtverify"]
+
+[[tech]]
+id = "express-session"
+name = "express-session"
+category = "auth"
+npm = ["express-session"]
+
+[[tech]]
+id = "bcrypt"
+name = "bcrypt"
+category = "auth"
+npm = ["bcrypt", "bcryptjs"]
+
+callees = ["bcrypt."]
+
+[[tech]]
+id = "argon2"
+name = "Argon2"
+category = "auth"
+npm = ["argon2"]
+
+callees = ["argon2."]
+
+[[tech]]
+id = "golang-jwt"
+name = "golang-jwt"
+category = "auth"
+go = ["github.com/golang-jwt/jwt", "github.com/dgrijalva/jwt-go"]
+callees = ["jwt.parse"]
+
+[[tech]]
+id = "oauth2-go"
+name = "golang.org/x/oauth2"
+category = "auth"
+go = ["golang.org/x/oauth2"]
+
+[[tech]]
+id = "casbin"
+name = "Casbin"
+category = "auth"
+npm = ["casbin"]
+go = ["github.com/casbin/casbin"]
+
+[[tech]]
+id = "zod"
+name = "Zod"
+category = "validation"
+npm = ["zod"]
+
+[[tech]]
+id = "joi"
+name = "Joi"
+category = "validation"
+npm = ["joi"]
+
+[[tech]]
+id = "yup"
+name = "Yup"
+category = "validation"
+npm = ["yup"]
+
+[[tech]]
+id = "class-validator"
+name = "class-validator"
+category = "validation"
+npm = ["class-validator"]
+
+[[tech]]
+id = "go-validator"
+name = "go-playground/validator"
+category = "validation"
+go = ["github.com/go-playground/validator"]
+
+[[tech]]
+id = "ejs"
+name = "EJS"
+category = "templating"
+npm = ["ejs"]
+
+[[tech]]
+id = "handlebars"
+name = "Handlebars"
+category = "templating"
+npm = ["handlebars", "express-handlebars"]
+
+[[tech]]
+id = "pug"
+name = "Pug"
+category = "templating"
+npm = ["pug"]
+
+[[tech]]
+id = "bullmq"
+name = "BullMQ"
+category = "queue"
+npm = ["bullmq", "bull"]
+
+[[tech]]
+id = "kafka"
+name = "Kafka"
+category = "queue"
+npm = ["kafkajs"]
+go = ["github.com/segmentio/kafka-go", "github.com/IBM/sarama"]
+images = ["kafka"]
+
+[[tech]]
+id = "rabbitmq"
+name = "RabbitMQ"
+category = "queue"
+npm = ["amqplib"]
+go = ["github.com/rabbitmq/amqp091-go"]
+images = ["rabbitmq"]
+
+[[tech]]
+id = "nats"
+name = "NATS"
+category = "queue"
+npm = ["nats"]
+go = ["github.com/nats-io/nats.go"]
+images = ["nats"]
+
+[[tech]]
+id = "aws-sdk"
+name = "AWS SDK"
+category = "cloud_sdk"
+npm = ["aws-sdk", "@aws-sdk/client-s3", "@aws-sdk/client-dynamodb", "@aws-sdk/client-sqs", "@aws-sdk/client-lambda"]
+go = ["github.com/aws/aws-sdk-go", "github.com/aws/aws-sdk-go-v2"]
+pypi = ["boto3"]
+
+[[tech]]
+id = "gcp-sdk"
+name = "Google Cloud SDK"
+category = "cloud_sdk"
+npm = ["@google-cloud/storage", "@google-cloud/pubsub", "firebase-admin"]
+go = ["cloud.google.com/go"]
+
+[[tech]]
+id = "azure-sdk"
+name = "Azure SDK"
+category = "cloud_sdk"
+npm = ["@azure/storage-blob", "@azure/identity"]
+go = ["github.com/Azure/azure-sdk-for-go"]
+
+[[tech]]
+id = "stripe"
+name = "Stripe"
+category = "cloud_sdk"
+npm = ["stripe"]
+go = ["github.com/stripe/stripe-go"]
+
+[[tech]]
+id = "docker"
+name = "Docker"
+category = "container"
+kinds = ["dockerfile"]
+
+[[tech]]
+id = "docker-compose"
+name = "Docker Compose"
+category = "container"
+kinds = ["compose"]
+
+[[tech]]
+id = "kubernetes"
+name = "Kubernetes"
+category = "orchestration"
+kinds = ["kubernetes", "kustomize"]
+
+[[tech]]
+id = "helm"
+name = "Helm"
+category = "orchestration"
+kinds = ["helm"]
+
+[[tech]]
+id = "terraform"
+name = "Terraform"
+category = "iac"
+kinds = ["terraform"]
+
+[[tech]]
+id = "github-actions"
+name = "GitHub Actions"
+category = "ci"
+files = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+
+[[tech]]
+id = "gitlab-ci"
+name = "GitLab CI"
+category = "ci"
+files = [".gitlab-ci.yml"]
+
+[[tech]]
+id = "circleci"
+name = "CircleCI"
+category = "ci"
+files = [".circleci/config.yml"]
+
+[[tech]]
+id = "jenkins"
+name = "Jenkins"
+category = "ci"
+files = ["Jenkinsfile"]
+
+[[tech]]
+id = "azure-pipelines"
+name = "Azure Pipelines"
+category = "ci"
+files = ["azure-pipelines.yml"]
+
+[[tech]]
+id = "jest"
+name = "Jest"
+category = "test_framework"
+npm = ["jest"]
+
+[[tech]]
+id = "vitest"
+name = "Vitest"
+category = "test_framework"
+npm = ["vitest"]
+
+[[tech]]
+id = "mocha"
+name = "Mocha"
+category = "test_framework"
+npm = ["mocha"]
+
+[[tech]]
+id = "playwright"
+name = "Playwright"
+category = "test_framework"
+npm = ["@playwright/test"]
+
+[[tech]]
+id = "testify"
+name = "testify"
+category = "test_framework"
+go = ["github.com/stretchr/testify"]
+
+[[tech]]
+id = "pytest"
+name = "pytest"
+category = "test_framework"
+pypi = ["pytest"]
+
+[[tech]]
+id = "npm"
+name = "npm"
+category = "package_manager"
+files = ["package-lock.json", "npm-shrinkwrap.json"]
+
+[[tech]]
+id = "pnpm"
+name = "pnpm"
+category = "package_manager"
+files = ["pnpm-lock.yaml", "pnpm-workspace.yaml"]
+
+[[tech]]
+id = "yarn"
+name = "Yarn"
+category = "package_manager"
+files = ["yarn.lock"]
+
+[[tech]]
+id = "bun"
+name = "Bun"
+category = "package_manager"
+files = ["bun.lockb", "bun.lock"]
+
+[[tech]]
+id = "go-modules"
+name = "Go modules"
+category = "package_manager"
+kinds = ["go_mod"]
+
+[[tech]]
+id = "cargo"
+name = "Cargo"
+category = "package_manager"
+kinds = ["cargo_toml"]
+
+[[tech]]
+id = "poetry"
+name = "Poetry"
+category = "package_manager"
+files = ["poetry.lock"]
+
+[[tech]]
+id = "pip"
+name = "pip"
+category = "package_manager"
+kinds = ["requirements"]
+
+[[tech]]
+id = "vite"
+name = "Vite"
+category = "build_tool"
+npm = ["vite"]
+
+[[tech]]
+id = "webpack"
+name = "webpack"
+category = "build_tool"
+npm = ["webpack"]
+
+[[tech]]
+id = "esbuild"
+name = "esbuild"
+category = "build_tool"
+npm = ["esbuild"]
+
+[[tech]]
+id = "turborepo"
+name = "Turborepo"
+category = "build_tool"
+npm = ["turbo"]
+files = ["turbo.json"]
+
+[[tech]]
+id = "cobra"
+name = "Cobra"
+category = "build_tool"
+go = ["github.com/spf13/cobra"]
+entry_frameworks = ["cobra"]
+
+[[tech]]
+id = "commander"
+name = "Commander"
+category = "build_tool"
+npm = ["commander"]
+entry_frameworks = ["commander"]

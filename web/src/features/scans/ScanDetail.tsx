@@ -18,6 +18,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { ChainCard, ContinueAction, ContinueScanDialog } from "./Continue";
+import { ModelSwitchesNotice } from "./failover";
 import { durationMs, formatDuration, isActive, shortSha } from "./logic";
 import { NotScannedTab } from "./NotScanned";
 import {
@@ -42,6 +44,7 @@ function Header({ project, scan }: { project: Project; scan: Scan }) {
   const { t, formatDateTime } = useI18n();
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
+  const [continuing, setContinuing] = useState(false);
   const cancel = useRpcMutation("scans.cancel", {
     onSuccess: () => {
       toast(t("scans.cancel_requested"));
@@ -80,6 +83,20 @@ function Header({ project, scan }: { project: Project; scan: Scan }) {
           {dur !== null ? <span className="tabular-nums">{formatDuration(dur)}</span> : null}
         </p>
       </div>
+      <ContinueAction
+        project={project}
+        scan={scan}
+        className="sm:max-w-xs sm:shrink-0"
+        onOpen={() => setContinuing(true)}
+      />
+      {scan.continuation ? (
+        <ContinueScanDialog
+          project={project}
+          scan={scan}
+          open={continuing}
+          onOpenChange={setContinuing}
+        />
+      ) : null}
       {canCancel ? (
         <>
           <Button
@@ -207,7 +224,13 @@ export function ScanDetail({ project }: { project: Project }) {
         ) : null}
         <QuickScanNote scan={scan} />
         <ToolsOnlyScanNote scan={scan} project={project} />
-        <PartialBanner scan={scan} onShow={() => setTab("not_scanned")} />
+        <PartialBanner
+          scan={scan}
+          onShow={() => setTab("not_scanned")}
+          onShowFailures={() => setTab("usage")}
+        />
+        <ModelSwitchesNotice scan={scan} />
+        <ChainCard project={project} scan={scan} />
         <div className="grid gap-4 lg:grid-cols-3">
           {showProgress ? (
             <Card className="lg:col-span-2">
@@ -257,7 +280,7 @@ export function ScanDetail({ project }: { project: Project }) {
         </nav>
         <div role="tabpanel">
           {tab === "summary" ? <SummaryTab project={project} scan={scan} /> : null}
-          {tab === "not_scanned" ? <NotScannedTab scan={scan} /> : null}
+          {tab === "not_scanned" ? <NotScannedTab project={project} scan={scan} /> : null}
           {tab === "candidates" ? <CandidatesTab scan={scan} /> : null}
           {tab === "analysers" ? <AnalysersTab scan={scan} /> : null}
           {tab === "usage" ? <UsageTab scan={scan} /> : null}

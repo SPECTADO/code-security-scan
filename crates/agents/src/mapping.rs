@@ -695,6 +695,9 @@ async fn apply(
 }
 
 /// The Mapping task.
+/// Key of the digest under which the worker passes the project profile hints (§ 31.9).
+pub const PROFILE_HINTS_KEY: &str = "profile_hints";
+
 pub async fn mapping(
     agents: &LlmAgents,
     cx: &AgentContext,
@@ -717,10 +720,25 @@ pub async fn mapping(
         ),
         None => "No approved threat model exists yet.".to_owned(),
     };
+    // § 31.9: the project profile travels in the digest as `profile_hints` and is fenced as its
+    // own labelled, untrusted block.
+    let mut digest_value = input.digest.clone();
+    let hints = digest_value
+        .as_object_mut()
+        .and_then(|o| o.remove(PROFILE_HINTS_KEY));
+    let profile_hints = match hints {
+        Some(h) if !h.is_null() => fence_cut(
+            "profile_hints",
+            &[("label", "untrusted profile hints".into())],
+            &masker.apply(&serde_json::to_string_pretty(&h).unwrap_or_default()),
+            budget / 10,
+        ),
+        _ => "No project profile exists yet.".to_owned(),
+    };
     let digest = fence_cut(
         "index_digest",
         &[],
-        &masker.apply(&serde_json::to_string_pretty(&input.digest).unwrap_or_default()),
+        &masker.apply(&serde_json::to_string_pretty(&digest_value).unwrap_or_default()),
         digest_cap,
     );
     let eps = store.entry_points(cx.index_snapshot_id).await?;
@@ -753,6 +771,7 @@ pub async fn mapping(
             ("digest", &digest),
             ("approved", &approved),
             ("entry_points", &entry_points),
+            ("profile_hints", &profile_hints),
         ],
         &[],
     )

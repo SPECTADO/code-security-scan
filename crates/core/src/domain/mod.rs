@@ -16,7 +16,18 @@ pub use api_types::findings::{
     UserInteraction, VerificationLevel,
 };
 pub use api_types::llm::{
-    AgentGroup, ConnectorTestStatus, DecisionEngine, LlmConnectorKind, PriceSource,
+    AgentGroup, ConnectorTestStatus, DecisionEngine, DecisionSource, EvaluationReason,
+    EvaluationStatus, HealthBackVia, HealthCause, HealthState, LlmConnectorKind, LlmErrorClass,
+    ModelRole, ModelTier, ParamSource, ParamSources, PriceSource, TierSource,
+};
+pub use api_types::llm_setup::{
+    DecisionModelWarning, EvaluateRefusalReason, ExclusionReason, ImportSkipReason, ModelListError,
+    ModelListStatus, ProbeModelState, ProbeOrigin, ProbeOutcome, ProbeRunStatus, ProposalOrigin,
+    ProposalReason, ProposalStatus, ProposalWarning, RankMethod, SeatReason,
+};
+pub use api_types::profile::{
+    MapEdgeKind, MapNodeKind, ProfileModelStatus, ProfileRunStatus, ProfileRunTrigger,
+    TechCategory, TechConfidence, TechEvidenceKind,
 };
 pub use api_types::projects::RepoVisibility;
 pub use api_types::scans::{
@@ -24,6 +35,7 @@ pub use api_types::scans::{
     HitDisposition, LlmCallOutcome, PartialReason, PhaseStatus, ScanErrorCode, ScanKind, ScanPhase,
     ScanStatus, ScanTrigger, SubmoduleStatus, TaskKind, TaskStatus,
 };
+pub use api_types::scans::{ModelSwitchKind, UsageRole};
 pub use api_types::settings::{
     CommandMode, DecisionMode, ProjectDecisionMode, RegistryKind, SubmoduleMode,
 };
@@ -31,6 +43,17 @@ pub use api_types::threat_models::{
     ChangeRequestStatus, ThreatModelOrigin, ThreatModelStatus, TmChangeKind, TmExposure,
     TmPatchKind, TmSection, TmSensitivity,
 };
+
+api_types::wire_enum! {
+    /// Why an LLM call was made (`llm_calls.purpose`, § 30.12): a scan, or a run outside scans
+    /// (aptitude probe, proposal judge, profile model layer) named by `llm_calls.run_id`.
+    pub enum LlmCallPurpose {
+        Scan => "scan",
+        Probe => "probe",
+        Judge => "judge",
+        Profile => "profile",
+    }
+}
 
 api_types::wire_enum! {
     /// Where a project's source comes from (`projects.source_kind`). Benchmark projects read

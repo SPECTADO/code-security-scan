@@ -268,9 +268,9 @@ describe("tolerant readers of worker JSON", () => {
     expect(s?.bySeverity).toEqual({ critical: 1 });
     expect(readDelta({ new: 1 })).toEqual({ new: 1, fixed: 0, regressions: 0, open: null });
     expect(readDelta({})).toBeNull();
-    expect(readEstimate({ cost_micros: 5, tiers_fit: ["full", 3] })).toMatchObject({
+    expect(readEstimate({ cost_micros: 5, tiers_fit: ["full", 3, null] })).toMatchObject({
       costMicros: 5,
-      tiersFit: ["full"],
+      tiersFit: ["full", "3"],
     });
     expect(readEstimate({})).toBeNull();
     expect(readProgress({ done: 12, total: 10 })).toEqual({ done: 10, total: 10 });

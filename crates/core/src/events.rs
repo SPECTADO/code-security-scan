@@ -69,7 +69,11 @@ pub const SPECS: &[EventSpec] = &[
         name: names::SCAN_CREATED,
         audience: Project,
         project_scoped: true,
-        fields: &[("scan_id", F::Uuid, true)],
+        // `continues_scan_id`: the earlier scan of a continuation (§ 32.10).
+        fields: &[
+            ("scan_id", F::Uuid, true),
+            ("continues_scan_id", F::Uuid, false),
+        ],
     },
     EventSpec {
         name: names::SCAN_UPDATED,
@@ -200,6 +204,48 @@ pub const SPECS: &[EventSpec] = &[
         audience: Admins,
         project_scoped: false,
         fields: &[],
+    },
+    // LLM setup wizard (§ 30.13)
+    EventSpec {
+        name: names::LLM_CONNECTOR_MODELS_LISTED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[("connector_id", F::Uuid, true)],
+    },
+    EventSpec {
+        name: names::LLM_PROBE_UPDATED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[("run_id", F::Uuid, true)],
+    },
+    // Model failover and LLM settings (§ 34.18)
+    EventSpec {
+        name: names::LLM_ASSIGNMENT_UPDATED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[("proposal_id", F::Uuid, false)],
+    },
+    EventSpec {
+        name: names::LLM_HEALTH_CHANGED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[
+            ("connector_id", F::Uuid, true),
+            ("model_id", F::Uuid, false),
+        ],
+    },
+    EventSpec {
+        name: names::LLM_SETTINGS_UPDATED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[],
+    },
+    // Project profile (§ 31.11)
+    EventSpec {
+        name: names::PROJECT_PROFILE_UPDATED,
+        audience: Project,
+        project_scoped: true,
+        fields: &[("profile_id", F::Uuid, true)],
     },
 ];
 
@@ -403,6 +449,31 @@ mod tests {
         assert_eq!(e.project_id, Some(p));
         assert_eq!(e.spec.audience, Audience::Project);
         assert_eq!(e.data["done"], 3);
+    }
+
+    #[test]
+    fn a_continuation_names_the_earlier_scan_in_scan_created() {
+        let (p, s, earlier) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (_, payload) = build(
+            names::SCAN_CREATED,
+            Some(p),
+            json!({"scan_id": s, "continues_scan_id": earlier}),
+        )
+        .unwrap();
+        assert_eq!(
+            parse(&payload).unwrap().data["continues_scan_id"],
+            json!(earlier)
+        );
+        // Optional: an ordinary scan omits it; a malformed id is refused.
+        assert!(build(names::SCAN_CREATED, Some(p), json!({"scan_id": s})).is_ok());
+        assert!(
+            build(
+                names::SCAN_CREATED,
+                Some(p),
+                json!({"scan_id": s, "continues_scan_id": "x"})
+            )
+            .is_err()
+        );
     }
 
     #[test]

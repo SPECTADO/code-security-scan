@@ -366,7 +366,10 @@ export function readEstimate(raw: unknown): ScanEstimate | null {
   const r = asRecord(raw);
   if (!r) return null;
   const tiers = Array.isArray(r.tiers_fit)
-    ? r.tiers_fit.filter((x): x is string => typeof x === "string")
+    ? // The backend writes the task tiers as whole numbers (1, 2, 3); older records had names.
+      r.tiers_fit
+        .filter((x): x is string | number => typeof x === "string" || Number.isFinite(x))
+        .map(String)
     : [];
   const out: ScanEstimate = {
     costMicros: asNumber(r.cost_micros),
@@ -453,6 +456,7 @@ export const PARTIAL_REASON_KEYS: Record<PartialReason, string> = {
   time_limit: "scans.partial.time_limit",
   tasks_failed: "scans.partial.tasks_failed",
   llm_unreachable: "scans.partial.llm_unreachable",
+  llm_refused: "scans.partial.llm_refused",
 };
 
 /** A submodule with this status was not scanned (D12); `fetched` ones were. */
@@ -518,4 +522,12 @@ export function nodeLabel(node: CoverageNode, prefix: string): string {
   const rel =
     prefix && node.path.startsWith(`${prefix}/`) ? node.path.slice(prefix.length + 1) : node.path;
   return rel || node.path;
+}
+
+/**
+ * A scan the system started by itself (ADR 0045: the automatic first scan of a ready project),
+ * not a person and not a schedule. The list marks it so nobody looks for who pressed the button.
+ */
+export function startedBySystem(scan: Pick<ScanListItem, "trigger" | "requested_by">): boolean {
+  return scan.trigger === "auto" && scan.requested_by === null;
 }

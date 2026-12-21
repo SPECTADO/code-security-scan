@@ -33,6 +33,12 @@ const OWN: Record<string, MessageKey> = {
   not_allowed_for_group: "reasons2.not_allowed_for_group",
   missing_model: "reasons2.missing_model",
   no_usable_models: "reasons2.no_usable_models",
+  connector_out: "reasons2.connector_out",
+  in_use_as_decision_model: "reasons2.in_use_as_decision_model",
+  no_decision_model: "reasons2.no_decision_model",
+  not_a_decision_model: "reasons2.not_a_decision_model",
+  decision_model_section: "reasons2.decision_model_section",
+  unpriced: "reasons2.unpriced",
 };
 
 export function fieldReason(t: T, reason: string): string {

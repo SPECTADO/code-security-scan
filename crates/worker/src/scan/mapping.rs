@@ -2,6 +2,7 @@
 //! model draft, promoted entry points), the threat model proposal and the threat model the scan
 //! uses. A Mapping failure never fails the scan: it continues with the deterministic entry
 //! points, an empty app map and the approved threat model (or none, marked unapproved).
+//! A continuation (§ 32.5) skips Mapping: [`super::continuation::mapping`].
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -154,6 +155,9 @@ fn draft_ok(content: &Value) -> bool {
 }
 
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
+    if scan.continues_scan_id.is_some() {
+        return super::continuation::mapping(env, scan).await;
+    }
     let approved = threat_models::approved(&env.pool, scan.project_id).await?;
     let approved_content: Option<ThreatModelContent> = approved
         .as_ref()
@@ -169,7 +173,17 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         )
         .await?;
     }
-    let digest = digest(env, scan).await?;
+    let mut digest = digest(env, scan).await?;
+    // § 31.9: a full scan reads the latest profile as hints and records the version used.
+    if scan.kind == app_core::domain::ScanKind::Full
+        && let Some((profile_id, hints)) =
+            crate::profile::scan_hints(&env.pool, scan.project_id).await?
+    {
+        digest[agents::mapping::PROFILE_HINTS_KEY] = hints;
+        let mut conn = env.pool.acquire().await?;
+        scans::merge_config_snapshot(&mut conn, scan.id, &json!({ "profile_id": profile_id }))
+            .await?;
+    }
     let task =
         match super::task::start_inline(env, scan.id, TaskKind::Mapping, "mapping", json!({}))
             .await?

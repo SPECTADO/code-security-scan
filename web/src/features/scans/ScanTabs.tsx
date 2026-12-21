@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useRpc } from "@/api/queries";
-import type { AnalyserTool, HitDisposition, Project, Scan } from "@/api/types";
+import type { AnalyserTool, CallFailureRow, HitDisposition, Project, Scan } from "@/api/types";
 import { useMe } from "@/app/session";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { ErrorState } from "@/components/feedback/ErrorState";
@@ -16,7 +16,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { SEVERITIES, SeverityBar, severityBg } from "@/components/viz/SeverityBar";
 import { Pager } from "@/features/admin/shared";
 import { type MessageKey, useI18n } from "@/i18n";
+import { errorClassKey } from "@/lib/llmErrors";
 import { cn } from "@/lib/utils";
+import { roleKey } from "./failover";
 import {
   durationMs,
   flattenJson,
@@ -410,6 +412,19 @@ function LlmCallsCard({ scan }: { scan: Scan }) {
               >
                 {formatDateTime(c.created_at)}
               </time>
+              {c.error_class ? (
+                <p className="col-span-2 text-xs text-state-warn sm:col-span-4">
+                  {t(errorClassKey(c.error_class))}
+                  {c.http_status !== null
+                    ? ` · ${t("llm.http_status", { status: c.http_status })}`
+                    : ""}
+                  {c.error_message ? (
+                    <span className="mt-0.5 block font-mono break-words whitespace-pre-wrap text-muted-foreground">
+                      {c.error_message}
+                    </span>
+                  ) : null}
+                </p>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -418,13 +433,68 @@ function LlmCallsCard({ scan }: { scan: Scan }) {
   );
 }
 
+/** Failed calls by group, model, class and status; the provider's message only when the server sent it. */
+export function FailuresCard({ failures }: { failures: readonly CallFailureRow[] }) {
+  const { t, formatNumber, formatRelative } = useI18n();
+  return (
+    <Card className="overflow-hidden" data-testid="failures-card">
+      <CardHeader>
+        <div>
+          <CardTitle>{t("scans.failures.title")}</CardTitle>
+          <CardDescription>{t("scans.failures.text")}</CardDescription>
+        </div>
+      </CardHeader>
+      <ul className="divide-y divide-border border-t border-border">
+        {failures.map((f) => (
+          <li
+            key={`${f.agent_group}:${f.model_name}:${f.error_class ?? ""}:${f.http_status ?? ""}`}
+            className="flex flex-col gap-1 px-4 py-3 text-[0.8125rem] sm:px-5"
+            data-testid="failure-row"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+              <p className="min-w-0 font-medium break-words">
+                {f.error_class ? t(errorClassKey(f.error_class)) : t("scans.failures.unclassified")}
+                {f.http_status !== null ? (
+                  <span className="ml-2 font-normal text-muted-foreground">
+                    {t("llm.http_status", { status: f.http_status })}
+                  </span>
+                ) : null}
+              </p>
+              <p className="text-state-warn tabular-nums">
+                {t("scans.failures.calls", { n: formatNumber(f.calls) })}
+              </p>
+            </div>
+            <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+              <span>{t(`scans.group.${f.agent_group}` as MessageKey)}</span>
+              <span className="break-all">{f.model_name}</span>
+              <span>{t("scans.failures.last", { when: formatRelative(f.last_at) })}</span>
+            </p>
+            {f.message ? (
+              <p className="mt-0.5 rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">
+                <span className="mb-0.5 block font-sans text-[0.6875rem] font-medium text-subtle-foreground">
+                  {t("scans.failures.message")}
+                </span>
+                {f.message}
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export function UsageTab({ scan }: { scan: Scan }) {
   const { t, locale, formatNumber } = useI18n();
   const me = useMe();
   const q = useRpc("scans.usage", { id: scan.id });
+  // Calls per group: the share of the work each model did in its group (§ 34.17).
+  const groupCalls = new Map<string, number>();
+  for (const r of q.data?.rows ?? [])
+    groupCalls.set(r.agent_group, (groupCalls.get(r.agent_group) ?? 0) + r.calls);
   return (
     <div className="flex flex-col gap-4">
-      <Card className="overflow-hidden">
+      <Card className="overflow-hidden" data-testid="model-usage">
         <CardHeader>
           <div>
             <CardTitle>{t("scans.usage.title")}</CardTitle>
@@ -465,7 +535,25 @@ export function UsageTab({ scan }: { scan: Scan }) {
                   <span className="font-medium">
                     {t(`scans.group.${r.agent_group}` as MessageKey)}
                   </span>
-                  <span className="truncate text-muted-foreground">{r.model_name}</span>
+                  <span className="min-w-0 text-muted-foreground">
+                    <span className="block truncate">{r.model_name}</span>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                      <Badge tone={r.role === "primary" ? "neutral" : "info"}>
+                        {t(roleKey(r.role))}
+                      </Badge>
+                      <span className="tabular-nums">
+                        {t("llmx.use_tasks", { n: formatNumber(r.tasks) })}
+                      </span>
+                      {groupCalls.get(r.agent_group) ? (
+                        <span className="tabular-nums">
+                          ·{" "}
+                          {t("llmx.use_share", {
+                            pct: Math.round((r.calls / (groupCalls.get(r.agent_group) ?? 1)) * 100),
+                          })}
+                        </span>
+                      ) : null}
+                    </span>
+                  </span>
                   <span className="text-muted-foreground tabular-nums sm:text-right">
                     <span className="sm:hidden">{t("scans.usage.col_calls")}: </span>
                     {formatNumber(r.calls)}
@@ -493,6 +581,7 @@ export function UsageTab({ scan }: { scan: Scan }) {
           </>
         )}
       </Card>
+      {q.data && q.data.failures.length > 0 ? <FailuresCard failures={q.data.failures} /> : null}
       <Card>
         <CardHeader>
           <CardTitle>{t("scans.budget.title")}</CardTitle>

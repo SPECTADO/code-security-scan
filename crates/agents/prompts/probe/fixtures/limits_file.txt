@@ -1,0 +1,3 @@
+# limits of the fixture service
+max_upload_mb = 37
+max_sessions = 4

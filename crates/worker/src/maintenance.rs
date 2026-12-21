@@ -1,6 +1,7 @@
 //! Job bodies on the `default` queue (§ 4.8, § 19, § 23): `llm.connector_test`,
 //! `llm.import_prices`, `maintenance.trivy_db` and `maintenance.osv_db` (daily broker steps that
-//! refresh the read-only trivy and osv-scanner database volumes), `maintenance.prune` (expired debug payloads, old index snapshots), and the
+//! refresh the read-only trivy and osv-scanner database volumes), `maintenance.prune` (expired debug payloads, old index snapshots, profile versions beyond
+//! the newest 20), and the
 //! refresh of the stack's own addresses that the LLM layer's SSRF check refuses (§ 4.8).
 
 use std::net::IpAddr;
@@ -173,7 +174,8 @@ impl JobHandler for DbUpdate {
     }
 }
 
-/// `maintenance.prune`: expired LLM debug payloads (§ 23).
+/// `maintenance.prune`: expired LLM debug payloads (§ 23) and old project profile versions
+/// (§ 33.9).
 pub struct Prune;
 
 #[async_trait::async_trait]
@@ -181,6 +183,15 @@ impl JobHandler for Prune {
     async fn run(&self, ctx: &JobContext, _job: &Job) -> anyhow::Result<Option<serde_json::Value>> {
         let mut conn = ctx.pool.acquire().await?;
         let payloads = scans::purge_payloads(&mut conn, time::OffsetDateTime::now_utc()).await?;
-        Ok(Some(json!({"payloads_purged": payloads})))
+        // § 33.9: profile versions beyond the newest 20, with their exceptions.
+        let profiles = app_core::repo::profiles::prune(
+            &mut conn,
+            app_core::repo::profiles::PRUNE_KEEP_VERSIONS,
+            app_core::repo::profiles::PRUNE_MAX_ROWS,
+        )
+        .await?;
+        Ok(Some(
+            json!({"payloads_purged": payloads, "profile_versions_pruned": profiles}),
+        ))
     }
 }

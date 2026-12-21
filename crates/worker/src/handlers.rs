@@ -90,7 +90,7 @@ pub fn stage2_registry(
         k::LLM_IMPORT_PRICES,
         Arc::new(crate::maintenance::ImportPrices {
             keyring: env.keyring.clone(),
-            stack,
+            stack: stack.clone(),
         }),
     );
     m.insert(
@@ -110,6 +110,9 @@ pub fn stage2_registry(
         }),
     );
     m.insert(k::MAINTENANCE_PRUNE, Arc::new(crate::maintenance::Prune));
+    // docs/design/stage2.md § 30.12 and § 31.12
+    crate::llm_setup::register(&mut m, &env, &stack);
+    crate::profile::register(&mut m, &env, &stack);
     m
 }
 

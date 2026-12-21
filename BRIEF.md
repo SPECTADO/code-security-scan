@@ -370,3 +370,59 @@ building-block survey. Summary in `docs/design/stage2.md` § 26 and the update n
   counts (leaked secrets and vulnerable dependencies are shown among regular findings with a
   label). A later quick or full scan verifies them. Scan types that need a model are disabled
   until a provider and models are configured.
+
+## Decisions added on 2026-12-20 (LLM setup wizard and project profile, ADR 0044 and 0045)
+
+- **D16** Model recommendations per agent group come from fixed group role descriptions, a
+  versioned catalogue of model families in the repository (incl. open families such as Gemma, Qwen,
+  DeepSeek) and an estimate for unknown models from provider data.
+- **D17** The proposed assignment is based on a short aptitude probe of each model and, when a
+  decision model is configured, on that model as a judge; otherwise a fixed rule. The admin
+  confirms everything. Wizard: provider, optional decision model, model import with prices and
+  context, probe, assignment.
+- **D18** Project profile created automatically after a project is added: a layer without a model
+  (technologies, own architecture map from the index) and a layer with a cheap model (descriptions,
+  focus areas; ceiling USD 2 per project). A tools-only scan starts automatically when the project
+  is ready. Sample screens of the wizard and the profile are shown for approval before the rest.
+
+## Decisions added on 2026-12-21 (continuing an unfinished scan, ADR 0046)
+
+- **D19** An unfinished scan is continued by a new linked scan of the same kind on the same
+  commit, which takes over the finished work and does only the rest. Nothing is reopened in place.
+- **D20** A continuation counts toward the daily cap, gets its own cost ceiling and follows the
+  same permissions as an ordinary scan; the detail shows the cost of the whole chain.
+- **D21** Full and quick scans only; partial always, failed only with usable work; only the last
+  link of a chain, once; at most 14 days old; changed threat model or models mean old verdicts are
+  not taken over.
+
+## Decisions added on 2026-12-21 (targeted scan, ADR 0048)
+
+- **D22** A targeted scan sits between the quick and the full scan. It is driven by fixed check
+  packs kept in the repository and chosen from the project profile; the model answers only the
+  questions a pack asks and does not choose its own targets. A detected technology without a pack
+  is listed in the scan detail as not covered.
+- **D23** A targeted scan contains everything the quick scan does (classic analysers, the Critic
+  verifies) and adds the packs, so the kinds form a ladder: tools-only, quick, targeted, full.
+- **D24** First packs: general web API, Express, Next.js, Prisma and SQL in Node, sign-in and
+  sessions, Go `net/http` with chi and gin. Further packs are added later as separate files.
+- **D25** The rules of the quick scan apply: admin and resolver may start it within daily caps, own
+  cost ceiling, disabled without a model provider, continuable (ADR 0046), no threat model, pack
+  findings are verified by the Critic and otherwise stay unverified.
+
+## Decisions added on 2026-12-21 (model failover and reworked LLM settings, ADR 0049)
+
+- **D26** Model health is tracked for the whole instance. A hard refusal (no credit, invalid key,
+  model not found) takes a model out of rotation at once; three soft failures in a row (timeout,
+  server error, overload) do the same. A model is out for 10 minutes, then one trial call decides;
+  the time doubles up to one hour. Calls meanwhile go to the group's first and then second backup
+  model. With none available the scan ends partial with the reason and can be continued. The scan
+  detail and the LLM settings show what was switched and why.
+- **D27** Adding a model loads its price and starts its evaluation automatically, with a ceiling
+  of USD 0.50 per model and a switch to turn the automation off. A model without a price waits.
+  A model the provider refused is "not evaluated", never zero. Re-evaluation only on request.
+- **D28** One screen assigns a primary and two backup models to every agent group, proposed from
+  the evaluation, price, context and speed; backups prefer a different provider than the primary.
+  Nothing is applied without the admin's confirmation; a new model never rewrites an assignment.
+- **D29** The decision model is set in its own section, outside agent groups. Only real decision
+  models are offered (by catalogue or marked by hand). It is optional, has no backups (the fixed
+  rule decides when it is missing or out), and gets its own short evaluation.

@@ -13,6 +13,7 @@ import { Donut } from "@/components/viz/Donut";
 import { ProgressRing } from "@/components/viz/ProgressRing";
 import { SEVERITIES, type Severity, SeverityBar, severityBg } from "@/components/viz/SeverityBar";
 import { Sparkline } from "@/components/viz/Sparkline";
+import { ContinueAction, ContinueScanDialog } from "@/features/scans/Continue";
 import { openTrend, readDelta } from "@/features/scans/logic";
 import { BudgetBar, DeltaChips, DraftBadge, ScanStatusBadge } from "@/features/scans/parts";
 import { StartScanDialog } from "@/features/scans/ScansTab";
@@ -178,6 +179,7 @@ function LastScanCard({
   const { t, formatRelative, formatDateTime } = useI18n();
   const last = scans.data?.items[0];
   const canStart = project.my_access !== "reader";
+  const [continuing, setContinuing] = useState(false);
   return (
     <Card>
       <CardHeader>
@@ -207,6 +209,20 @@ function LastScanCard({
               </time>
             </div>
             <BudgetBar budget={last.budget} />
+            <ContinueAction
+              project={project}
+              scan={last}
+              compact
+              onOpen={() => setContinuing(true)}
+            />
+            {last.continuation ? (
+              <ContinueScanDialog
+                project={project}
+                scan={last}
+                open={continuing}
+                onOpenChange={setContinuing}
+              />
+            ) : null}
             <div className="flex items-center justify-between gap-3">
               <DeltaChips delta={readDelta(last.findings_delta)} />
               <Link

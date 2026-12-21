@@ -37,26 +37,18 @@ export async function runAdminAndThreatModel(h, projectPath) {
     for (const t of texts) if (!text.includes(t)) throw new Error(`missing "${t}"`);
   };
 
-  // --- LLM connectors ---------------------------------------------------------------------------
+  // --- LLM settings (the providers section; the whole page is walked by e2e-llm-settings.mjs) -----
 
-  await step("llm: connectors and models, key shown only as a hint", async () => {
+  await step("llm: providers and models, key shown only as a hint", async () => {
     await navigate(`${BASE}/admin/llm`, "openrouter");
-    await want("LLM connectors", "local-ollama", "Connection ok");
+    await want("LLM settings", "local-ollama", "Connection ok", "claude-sonnet-4");
     if ((await bodyText()).includes("sk-or-v1")) throw new Error("the stored key is visible");
-    await noOverflowOnPhone("llm connectors");
+    await noOverflowOnPhone("llm settings");
   });
-  await shots("30-llm-connectors");
+  await shots("30-llm-settings");
 
-  await step("llm: the models of a connector with prices", async () => {
-    await clickText("Models: 3");
-    await waitFor("models", has("Claude Sonnet 4"));
-    await want("GPT-5 mini", "Import prices");
-    await noOverflowOnPhone("llm models");
-  });
-  await shots("30b-llm-models");
-
-  await step("llm: create a connector; the key is never echoed back", async () => {
-    await clickText("New connector");
+  await step("llm: add a provider; the key is never echoed back", async () => {
+    await clickText("Add provider");
     await waitFor("dialog", has("Create connector"));
     await typeInto("#lc-name", "e2e-endpoint");
     await typeInto("#lc-url", "https://llm.e2e.example/v1");
@@ -70,22 +62,20 @@ export async function runAdminAndThreatModel(h, projectPath) {
     await waitFor("created", has("e2e-endpoint"));
     await sleep(300);
     if ((await bodyText()).includes("sk-e2e-secret-key")) throw new Error("the key was echoed");
-    await want("7890");
   });
 
   await step("llm: test a connection and see the result arrive through the event", async () => {
+    // A new provider opens the add-model dialog with its model list: close it first.
+    await waitFor("add-model dialog", has("Add model"));
+    await evaluate(
+      "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))",
+    );
+    await waitFor("closed", () => evaluate("!document.querySelector('[role=dialog]')"));
+    await clickSelector("button[aria-label='Actions for connector e2e-endpoint']");
+    await waitFor("menu", () => evaluate("!!document.querySelector('[role=menu]')"));
     await clickText("Test");
-    await waitFor("running", has("Testing the connection"), 3000);
-    await waitFor("result", hasNot("Testing the connection"), 8000);
-    await want("Connection ok");
+    await waitFor("result", has("Connection ok"), 8000);
   });
-
-  await step("llm: agent groups with the resolved configuration", async () => {
-    await navigate(`${BASE}/admin/llm/groups`, "Agent groups");
-    await want("Hunters", "Critic");
-    await noOverflowOnPhone("agent groups");
-  });
-  await shots("31-llm-groups");
 
   // --- global scan settings ---------------------------------------------------------------------
 

@@ -6,33 +6,37 @@
 //!   [`ConnectorHandle`] (one per configured connector: SSRF-checked transport, key, concurrency
 //!   limit), see [`connector`] and the `adapters` module.
 //! - [`LlmClient`]: reservation before every call, settlement, recording, retries, local schema
-//!   validation with one repair turn, fallback and ensembles.
+//!   validation with one repair turn, failover along primary and backups through instance-wide
+//!   model health ([`health`], § 34), and ensembles.
 //! - The worker job bodies [`test_connector`] and [`import_openrouter_prices`].
 
-pub mod breaker;
 pub mod budget;
 pub mod client;
 pub mod connector;
 pub mod cost;
+pub mod health;
 pub mod http;
 pub mod jobs;
+pub mod listing;
+pub mod provider_error;
 pub mod secret;
 pub mod validate;
 
 mod adapters;
 
 pub use adapters::systemone::{MAX_QUESTIONS as MAX_DECISION_QUESTIONS, SCORE_LEVELS};
-pub use breaker::CircuitBreaker;
 pub use client::{LlmClient, RetryPolicy, structured_decision_request};
 pub use connector::{ConnectorConfig, ConnectorHandle, capabilities_of};
+pub use health::{HealthGate, MemoryGate};
 pub use http::{Lookup, StackAddresses, SystemLookup};
 pub use jobs::{import_openrouter_prices, test_connector};
+pub use provider_error::{CallFailure, classify};
 pub use secret::ApiKey;
 pub use validate::validate_output;
 
 use std::sync::Arc;
 
-use api_types::llm::AgentGroup;
+use api_types::llm::{AgentGroup, LlmErrorClass};
 use app_core::NotImplemented;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -233,15 +237,28 @@ pub enum LlmError {
     /// Not retried on the same model (400, 401, 403, 404, 413).
     #[error("request rejected ({status}): {message}")]
     Rejected { status: u16, message: String },
+    /// The provider's error body named a class its status alone does not give (§ 33.2): missing
+    /// credit sent as 429 or 400, moderation, an unknown model sent as 400. Not retried on the
+    /// same model; falls back by class (§ 33.3). `message` is sanitised.
+    #[error("provider error ({status}, {class}): {message}")]
+    Provider {
+        status: u16,
+        class: LlmErrorClass,
+        message: String,
+    },
     /// Every model of the group failed; `(model name, reason)` per model.
     #[error("all models failed")]
     Exhausted(Vec<(String, String)>),
     #[error("no usable model configured for group {0}")]
     NoModel(AgentGroup),
-    /// The connector was unreachable too often in this scan; it is no longer called
-    /// ([`breaker::CircuitBreaker`], ADR 0040).
-    #[error("circuit open: connector unreachable")]
-    CircuitOpen,
+    /// No model of the group was available (§ 34.7 step 4): every one was out of rotation
+    /// instance-wide (or became so through this call) and no trial could be claimed. No request,
+    /// no reservation, no recorded call for the skipped models. `class` is the reason of the
+    /// models left: a hard refusal (`insufficient_credit`, `auth`, `model_not_found`) when any of
+    /// them was out for one, else the first model's soft class. Replaces the per-scan circuit
+    /// breaker's `CircuitOpen` and `ProviderRefused` (ADR 0049).
+    #[error("out of rotation ({class})")]
+    OutOfRotation { class: LlmErrorClass },
 }
 
 /// A chat model behind one connector (§ 4.1).
@@ -321,7 +338,9 @@ pub struct ResolvedModel {
 /// A group's resolved models (from `scans.config_snapshot`).
 pub struct ResolvedGroup {
     pub group: AgentGroup,
-    /// Ordered fallback list.
+    /// The chain: primary, backup 1, backup 2 (the usable ones at scan start, § 34.7). The
+    /// configured place of each entry is given to the client with
+    /// [`LlmClient::with_roles`]; without it the index is the place.
     pub models: Vec<ResolvedModel>,
     /// Ensemble members (`hunters`, `critic` only).
     pub ensemble: Vec<ResolvedModel>,

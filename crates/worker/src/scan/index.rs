@@ -222,6 +222,8 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     {
         let mut conn = env.pool.acquire().await?;
         scans::set_index_snapshot(&mut conn, scan.id, s.id).await?;
+        drop(conn);
+        store_manifests(env, scan, s.id).await;
         return Ok(Outcome::done(json!({"snapshot_id": s.id, "reused": true})));
     }
     let sandbox = super::sandbox::sandbox_id(env, scan.id)
@@ -275,6 +277,8 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         Err(e) => return Err(e.into()),
     };
     scans::set_index_snapshot(&mut conn, scan.id, snap.id).await?;
+    drop(conn);
+    store_manifests(env, scan, snap.id).await;
     let library_mode = data.entry_points.is_empty();
     Ok(Outcome::done(json!({
         "snapshot_id": snap.id,
@@ -284,4 +288,26 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         "entry_points": data.entry_points.len(),
         "library_mode": library_mode,
     })))
+}
+
+/// Collects the manifest facts of the project profile (§ 31.5) from the pristine source copy
+/// once per snapshot (`index_snapshots.manifests IS NULL`). Never fails the scan: an error is
+/// logged and the profile then reports `manifests_missing`.
+async fn store_manifests(env: &Arc<ScanEnv>, scan: &ScanRow, snapshot_id: uuid::Uuid) {
+    let r: anyhow::Result<()> = async {
+        if !repo_index::manifests_missing(&env.pool, snapshot_id).await? {
+            return Ok(());
+        }
+        let root = super::source::root(env, scan).await?;
+        let facts =
+            tokio::task::spawn_blocking(move || crate::profile::collect::collect(&root)).await?;
+        let value = serde_json::to_value(&facts)?;
+        let mut conn = env.pool.acquire().await?;
+        repo_index::set_manifests(&mut conn, snapshot_id, &value).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(scan_id = %scan.id, error = %e, "manifest facts not collected");
+    }
 }

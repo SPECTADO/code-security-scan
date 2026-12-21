@@ -22,8 +22,7 @@ const UserDetailPage = lazy(() => app().then((m) => ({ default: m.UserDetailPage
 const GithubCredentialsPage = lazy(() => app().then((m) => ({ default: m.GithubCredentialsPage })));
 const AuditLogPage = lazy(() => app().then((m) => ({ default: m.AuditLogPage })));
 // Stage 2 (docs/design/stage2.md § 22): stubs until WP9 builds the screens.
-const LlmConnectorsPage = lazy(() => app().then((m) => ({ default: m.LlmConnectorsPage })));
-const AgentGroupsPage = lazy(() => app().then((m) => ({ default: m.AgentGroupsPage })));
+const LlmSettingsPage = lazy(() => app().then((m) => ({ default: m.LlmSettingsPage })));
 const ScanSettingsPage = lazy(() => app().then((m) => ({ default: m.ScanSettingsPage })));
 
 function Loading() {
@@ -126,15 +125,7 @@ export function AppRoutes() {
             path="/admin/llm"
             element={
               <RequireAdmin fallback={<NotFoundPage />}>
-                <LlmConnectorsPage />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/admin/llm/groups"
-            element={
-              <RequireAdmin fallback={<NotFoundPage />}>
-                <AgentGroupsPage />
+                <LlmSettingsPage />
               </RequireAdmin>
             }
           />

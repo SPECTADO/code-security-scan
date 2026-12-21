@@ -19,9 +19,90 @@ pub(super) fn ex_llm_connector() -> LlmConnector {
         last_tested_at: Some(ts()),
         enabled: true,
         model_count: 1,
+        last_failure: Some(ex_llm_call_failure()),
+        health: ex_connector_health(),
         created_by: Some(user_ref()),
         created_at: ts(),
         updated_at: ts(),
+    }
+}
+pub(super) fn ex_connector_health() -> ConnectorHealth {
+    ConnectorHealth {
+        state: HealthState::OutHard,
+        out_count: 1,
+        reason_class: Some(LlmErrorClass::InsufficientCredit),
+        reason_http_status: Some(402),
+        reason_message: Some("x".into()),
+        out_since: Some(ts()),
+        out_until: Some(ts()),
+        back_via: Some(HealthBackVia::Admin),
+        back_at: Some(ts()),
+        back_by: Some(user_ref()),
+    }
+}
+pub(super) fn ex_model_health() -> ModelHealth {
+    ModelHealth {
+        state: HealthState::OutSoft,
+        cause: Some(HealthCause::Model),
+        soft_failures: 1,
+        out_count: 1,
+        reason_class: Some(LlmErrorClass::RateLimited),
+        reason_http_status: Some(429),
+        reason_message: Some("x".into()),
+        out_since: Some(ts()),
+        out_until: Some(ts()),
+        back_via: Some(HealthBackVia::Trial),
+        back_at: Some(ts()),
+        back_by: Some(user_ref()),
+    }
+}
+pub(super) fn ex_group_evaluation() -> GroupEvaluation {
+    GroupEvaluation {
+        agent_group: AgentGroup::Critic,
+        aptitude: 1,
+        median_latency_ms: Some(1),
+    }
+}
+pub(super) fn ex_model_evaluation() -> ModelEvaluation {
+    ModelEvaluation {
+        status: EvaluationStatus::NotEvaluated,
+        reason: Some(EvaluationReason::ProviderRefused),
+        error_class: Some(LlmErrorClass::InsufficientCredit),
+        waiting_for_provider: true,
+        score: Some(1),
+        groups: vec![ex_group_evaluation()],
+        run_id: Some(id(9)),
+        version: Some(1),
+        decision_version: Some(1),
+        evaluated_at: Some(ts()),
+        requested_at: Some(ts()),
+        ceiling_micros: Some(500_000),
+    }
+}
+pub(super) fn ex_model_switch() -> ModelSwitch {
+    ModelSwitch {
+        at: ts(),
+        agent_group: AgentGroup::Hunters,
+        kind: ModelSwitchKind::Switched,
+        from_model_id: Some(id(9)),
+        from_model_name: Some("x".into()),
+        from_role: Some(ModelRole::Primary),
+        to_model_id: Some(id(8)),
+        to_model_name: Some("x".into()),
+        to_role: Some(ModelRole::Backup1),
+        error_class: Some(LlmErrorClass::RateLimited),
+        http_status: Some(429),
+        cause: Some(HealthCause::Model),
+        out_until: Some(ts()),
+    }
+}
+pub(super) fn ex_llm_call_failure() -> LlmCallFailure {
+    LlmCallFailure {
+        error_class: LlmErrorClass::InsufficientCredit,
+        http_status: Some(402),
+        model_name: "x".into(),
+        message: Some("x".into()),
+        at: ts(),
     }
 }
 pub(super) fn ex_create_llm_connector_request() -> CreateLlmConnectorRequest {
@@ -79,8 +160,19 @@ pub(super) fn ex_llm_model() -> LlmModel {
         price_cache_write: Some(1),
         price_source: PriceSource::Manual,
         price_updated_at: Some(ts()),
+        price_as_of: Some("2026-12-01".into()),
+        param_sources: ParamSources::default(),
+        catalogue_entry: Some("x".into()),
+        catalogue_version: Some("x".into()),
+        family: Some("x".into()),
+        tier: Some(ModelTier::Strong),
+        tier_source: Some(TierSource::Catalogue),
         enabled: true,
         weights_digest: Some("x".into()),
+        marked_decision: true,
+        decision_source: Some(DecisionSource::Manual),
+        health: ex_model_health(),
+        evaluation: ex_model_evaluation(),
         created_at: ts(),
         updated_at: ts(),
     }
@@ -129,6 +221,7 @@ pub(super) fn ex_update_llm_model_request() -> UpdateLlmModelRequest {
         price_cache_write: Some(Some(1)),
         enabled: Some(true),
         weights_digest: Some(Some("x".into())),
+        marked_decision: Some(true),
     }
 }
 pub(super) fn ex_update_llm_model_params() -> UpdateLlmModelParams {
@@ -152,7 +245,8 @@ pub(super) fn ex_agent_group_config() -> AgentGroupConfig {
         id: id(9),
         project_id: Some(id(9)),
         agent_group: AgentGroup::Mapping,
-        fallback_models: vec![ex_model_ref()],
+        primary: ex_model_ref(),
+        backups: vec![ex_model_ref()],
         ensemble_models: vec![ex_model_ref()],
         max_iterations: 1,
         max_output_tokens: Some(1),
@@ -185,7 +279,8 @@ pub(super) fn ex_put_agent_config_params() -> PutAgentConfigParams {
     PutAgentConfigParams {
         project_id: Some(id(9)),
         agent_group: AgentGroup::Mapping,
-        fallback_models: vec![id(9)],
+        primary_model_id: id(9),
+        backup_model_ids: vec![id(8)],
         ensemble_models: vec![id(9)],
         max_iterations: Some(1),
         max_output_tokens: Some(1),
@@ -213,6 +308,8 @@ pub(super) fn ex_scan_settings() -> ScanSettings {
         manual_scans_per_day: 1,
         reverify_per_day: 1,
         tools_only_scans_per_day: 1,
+        profile_ceiling_micros: 1,
+        auto_first_scan: true,
         updated_by: Some(user_ref()),
         updated_at: ts(),
     }
@@ -232,6 +329,8 @@ pub(super) fn ex_update_scan_settings_request() -> UpdateScanSettingsRequest {
         manual_scans_per_day: Some(1),
         reverify_per_day: Some(1),
         tools_only_scans_per_day: Some(1),
+        profile_ceiling_micros: Some(1),
+        auto_first_scan: Some(true),
     }
 }
 pub(super) fn ex_project_scan_config_admin() -> ProjectScanConfigAdmin {
@@ -252,6 +351,7 @@ pub(super) fn ex_effective_scan_config() -> EffectiveScanConfig {
         manual_scans_per_day: 1,
         reverify_per_day: 1,
         tools_only_scans_per_day: 1,
+        profile_ceiling_micros: 1,
     }
 }
 pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
@@ -270,6 +370,7 @@ pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
         manual_scans_per_day: Some(1),
         reverify_per_day: Some(1),
         tools_only_scans_per_day: Some(1),
+        profile_ceiling_micros: Some(1),
         submodules: SubmoduleMode::List,
         admin: Some(ex_project_scan_config_admin()),
         effective: ex_effective_scan_config(),
@@ -296,6 +397,7 @@ pub(super) fn ex_update_project_scan_config_request() -> UpdateProjectScanConfig
         manual_scans_per_day: Some(Some(1)),
         reverify_per_day: Some(Some(1)),
         tools_only_scans_per_day: Some(Some(1)),
+        profile_ceiling_micros: Some(Some(1)),
         submodules: Some(SubmoduleMode::FetchGithub),
     }
 }
@@ -391,9 +493,52 @@ pub(super) fn ex_scan_list_item() -> ScanListItem {
         budget: ex_scan_budget(),
         findings_delta: Some(json!({"k": 1})),
         threat_model_unapproved: true,
+        continues_scan_id: Some(id(9)),
+        continued_by_scan_id: Some(id(9)),
+        continuation: Some(ex_scan_continuation()),
         created_at: ts(),
         started_at: Some(ts()),
         finished_at: Some(ts()),
+    }
+}
+pub(super) fn ex_scan_continuation() -> ScanContinuation {
+    ScanContinuation {
+        scan_id: id(9),
+        kind: ScanKind::Full,
+        available: false,
+        reason: Some(ScanContinueReason::NoUsableModels),
+        group: Some(AgentGroup::Critic),
+        retry_after_seconds: Some(1),
+        used_today: 1,
+        daily_cap: Some(1),
+        continuable_until: Some(ts()),
+    }
+}
+pub(super) fn ex_scan_chain_link() -> ScanChainLink {
+    ScanChainLink {
+        id: id(9),
+        status: ScanStatus::Partial,
+        partial_reasons: vec![PartialReason::BudgetExhausted],
+        created_at: ts(),
+        finished_at: Some(ts()),
+    }
+}
+pub(super) fn ex_scan_chain_totals() -> ScanChainTotals {
+    ScanChainTotals {
+        cost_spent_micros: 1,
+        cost_incomplete: true,
+        tokens_in: 1,
+        tokens_out: 1,
+        llm_calls: 1,
+        duration_seconds: 1,
+        findings_new: 1,
+    }
+}
+pub(super) fn ex_scan_chain() -> ScanChain {
+    ScanChain {
+        root_scan_id: id(9),
+        links: vec![ex_scan_chain_link()],
+        totals: ex_scan_chain_totals(),
     }
 }
 pub(super) fn ex_scan_phase_info() -> ScanPhaseInfo {
@@ -431,6 +576,12 @@ pub(super) fn ex_scan() -> Scan {
         config_snapshot: json!({"k": 1}),
         estimate: Some(json!({"k": 1})),
         summary: Some(json!({"k": 1})),
+        llm_refusals: vec![ex_llm_refusal()],
+        model_switches: vec![ex_model_switch()],
+        continues_scan_id: Some(id(9)),
+        continued_by_scan_id: Some(id(9)),
+        chain: Some(ex_scan_chain()),
+        continuation: Some(ex_scan_continuation()),
         created_at: ts(),
         started_at: Some(ts()),
         finished_at: Some(ts()),
@@ -541,6 +692,8 @@ pub(super) fn ex_usage_row() -> UsageRow {
     UsageRow {
         agent_group: AgentGroup::Mapping,
         model_name: "x".into(),
+        role: UsageRole::Backup1,
+        tasks: 1,
         calls: 1,
         input_tokens: 1,
         output_tokens: 1,
@@ -548,11 +701,31 @@ pub(super) fn ex_usage_row() -> UsageRow {
         failed_calls: 1,
     }
 }
+pub(super) fn ex_call_failure_row() -> CallFailureRow {
+    CallFailureRow {
+        agent_group: AgentGroup::Hunters,
+        model_name: "x".into(),
+        error_class: Some(LlmErrorClass::InsufficientCredit),
+        http_status: Some(402),
+        calls: 1,
+        last_at: ts(),
+        message: Some("x".into()),
+    }
+}
+pub(super) fn ex_llm_refusal() -> LlmRefusal {
+    LlmRefusal {
+        connector_id: id(9),
+        model_id: Some(id(9)),
+        model_name: Some("x".into()),
+        error_class: LlmErrorClass::ModelNotFound,
+    }
+}
 pub(super) fn ex_scan_usage() -> ScanUsage {
     ScanUsage {
         scan_id: id(9),
         rows: vec![ex_usage_row()],
         budget: ex_scan_budget(),
+        failures: vec![ex_call_failure_row()],
     }
 }
 pub(super) fn ex_llm_calls_query() -> LlmCallsQuery {
@@ -572,6 +745,9 @@ pub(super) fn ex_llm_call_info() -> LlmCallInfo {
         prompt_version: "x".into(),
         attempt: 1,
         outcome: LlmCallOutcome::Ok,
+        error_class: Some(LlmErrorClass::Auth),
+        http_status: Some(401),
+        error_message: Some("x".into()),
         input_tokens: Some(1),
         output_tokens: Some(1),
         cost_micros: 1,
@@ -580,6 +756,8 @@ pub(super) fn ex_llm_call_info() -> LlmCallInfo {
         seed_applied: true,
         latency_ms: 1,
         has_payload: true,
+        chain_position: Some(1),
+        trial: true,
         created_at: ts(),
     }
 }
@@ -1207,7 +1385,75 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Ok,
         Failed
     }));
-    all.extend(enum_values!(PriceSource { Manual, Openrouter }));
+    all.extend(enum_values!(PriceSource {
+        Manual,
+        Openrouter,
+        Catalogue,
+        SelfHosted
+    }));
+    all.extend(enum_values!(LlmErrorClass {
+        InsufficientCredit,
+        Auth,
+        ModelNotFound,
+        BadRequest,
+        RateLimited,
+        ContextOverflow,
+        Timeout,
+        Connection,
+        ServerError,
+        MalformedResponse,
+        ContentPolicy,
+        BlockedByNetworkPolicy,
+        Other
+    }));
+    all.extend(enum_values!(HealthState {
+        Healthy,
+        OutSoft,
+        OutHard,
+        Trial
+    }));
+    all.extend(enum_values!(HealthCause { Model, Connector }));
+    all.extend(enum_values!(HealthBackVia { Trial, Admin }));
+    all.extend(enum_values!(EvaluationStatus {
+        NotStarted,
+        WaitingForPrice,
+        Queued,
+        Running,
+        Evaluated,
+        NotEvaluated,
+        Outdated
+    }));
+    all.extend(enum_values!(EvaluationReason {
+        ProviderRefused,
+        ProviderFailed,
+        BudgetExhausted,
+        Cancelled,
+        NoApplicableGroup,
+        InternalError
+    }));
+    all.extend(enum_values!(DecisionSource {
+        Connector,
+        Catalogue,
+        Manual
+    }));
+    all.extend(enum_values!(ModelRole {
+        Primary,
+        Backup1,
+        Backup2
+    }));
+    all.extend(enum_values!(ModelSwitchKind {
+        Switched,
+        Restored,
+        GroupExhausted,
+        DecisionFixedRule
+    }));
+    all.extend(enum_values!(UsageRole {
+        Primary,
+        Backup1,
+        Backup2,
+        Ensemble,
+        Other
+    }));
     all.extend(enum_values!(AgentGroup {
         Mapping,
         Planner,
@@ -1244,7 +1490,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         CloneFailed,
         IndexFailed,
         NoUsableModels,
-        Internal
+        Internal,
+        CommitUnavailable
     }));
     all.extend(enum_values!(SubmoduleStatus {
         Fetched,
@@ -1264,16 +1511,34 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
     all.extend(enum_values!(ScanUnavailableReason {
         NoConnector,
         NoUsableModels,
+        ModelsOutOfRotation,
         ProjectNotReady,
         CapReached,
         ScanActive,
         NotAllowed
     }));
+    all.extend(enum_values!(ScanContinueReason {
+        NotAllowed,
+        KindNotContinuable,
+        NotUnfinished,
+        NoUsableWork,
+        AlreadyContinued,
+        Superseded,
+        TooOld,
+        DataPruned,
+        ProjectNotReady,
+        CapReached,
+        NoConnector,
+        NoUsableModels,
+        ModelsOutOfRotation,
+        ScanActive
+    }));
     all.extend(enum_values!(ScanTrigger {
         Manual,
         Schedule,
         Bench,
-        Reverify
+        Reverify,
+        Auto
     }));
     all.extend(enum_values!(ScanStatus {
         Queued,
@@ -1311,7 +1576,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         TokenLimit,
         TimeLimit,
         TasksFailed,
-        LlmUnreachable
+        LlmUnreachable,
+        LlmRefused
     }));
     all.extend(enum_values!(TaskKind {
         Mapping,
@@ -1588,6 +1854,12 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
 
 pub(super) fn add_types(c: &mut Contract) {
     c.add("LlmConnector", Dir::Response, ex_llm_connector());
+    c.add("LlmCallFailure", Dir::Response, ex_llm_call_failure());
+    c.add("ConnectorHealth", Dir::Response, ex_connector_health());
+    c.add("ModelHealth", Dir::Response, ex_model_health());
+    c.add("GroupEvaluation", Dir::Response, ex_group_evaluation());
+    c.add("ModelEvaluation", Dir::Response, ex_model_evaluation());
+    c.add("ModelSwitch", Dir::Response, ex_model_switch());
     c.add(
         "CreateLlmConnectorRequest",
         Dir::Request,
@@ -1700,8 +1972,18 @@ pub(super) fn add_types(c: &mut Contract) {
         ScanAvailability {
             project_id: id(9),
             kinds: vec![ex_scan_kind_availability()],
+            continuable: Some(ex_scan_continuation()),
         },
     );
+    c.add("ScanContinuation", Dir::Response, ex_scan_continuation());
+    c.add(
+        "ContinueScanParams",
+        Dir::Request,
+        ContinueScanParams { scan_id: id(9) },
+    );
+    c.add("ScanChainLink", Dir::Response, ex_scan_chain_link());
+    c.add("ScanChainTotals", Dir::Response, ex_scan_chain_totals());
+    c.add("ScanChain", Dir::Response, ex_scan_chain());
     c.add("ScanCoverageQuery", Dir::Request, ex_scan_coverage_query());
     c.add("CoverageNode", Dir::Response, ex_coverage_node());
     c.add(
@@ -1715,6 +1997,8 @@ pub(super) fn add_types(c: &mut Contract) {
     c.add("AnalyserHitInfo", Dir::Response, ex_analyser_hit_info());
     c.add("UsageRow", Dir::Response, ex_usage_row());
     c.add("ScanUsage", Dir::Response, ex_scan_usage());
+    c.add("CallFailureRow", Dir::Response, ex_call_failure_row());
+    c.add("LlmRefusal", Dir::Response, ex_llm_refusal());
     c.add("LlmCallsQuery", Dir::Request, ex_llm_calls_query());
     c.add("LlmCallInfo", Dir::Response, ex_llm_call_info());
     c.add("LlmCallsResponse", Dir::Response, ex_llm_calls_response());

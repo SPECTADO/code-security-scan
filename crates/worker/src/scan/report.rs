@@ -1,7 +1,8 @@
 //! `scan.report` (§ 6.1): the Reporter writes title, description, impact and fix proposal in the
 //! project's output language for every open finding verified in this scan. Output is masked
 //! before it is stored. A Reporter failure leaves the Critic's title and is reported in the phase
-//! detail; the scan continues.
+//! detail; the scan continues. A continuation (§ 32.5) reports the open findings verified by any
+//! link of its chain that no earlier link reported.
 
 use std::sync::Arc;
 
@@ -20,13 +21,18 @@ use super::state::Outcome;
 const MAX_REPORTS: i64 = 200;
 
 pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
+    let chain = super::continuation::chain_ids(env, scan).await?;
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM findings WHERE project_id = $1 AND last_verified_scan_id = $2 \
-           AND state IN ('new', 'confirmed') ORDER BY number LIMIT $3",
+        "SELECT f.id FROM findings f WHERE f.project_id = $1 AND f.last_verified_scan_id = ANY($2) \
+           AND f.state IN ('new', 'confirmed') \
+           AND NOT EXISTS (SELECT 1 FROM scan_tasks t WHERE t.scan_id = ANY($2) \
+             AND t.scan_id <> $4 AND t.task_key = 'report:' || f.id::text AND t.status = 'done') \
+         ORDER BY f.number LIMIT $3",
     )
     .bind(scan.project_id)
-    .bind(scan.id)
+    .bind(&chain)
     .bind(MAX_REPORTS)
+    .bind(scan.id)
     .fetch_all(&env.pool)
     .await?;
     if ids.is_empty() {
@@ -104,7 +110,6 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         }
         super::state::progress(env, scan, ScanPhase::Report, done + failed, total, false).await;
     }
-    super::task::record_unreachable(env, scan).await?;
     let detail = json!({"reported": done, "failed": failed, "stopped": stopped});
     Ok(if failed > 0 && done == 0 {
         Outcome::PhaseFailed(detail)

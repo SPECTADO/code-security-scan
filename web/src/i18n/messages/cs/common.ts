@@ -74,7 +74,7 @@ export const common: Record<keyof typeof en, string> = {
   "nav.users": "Uživatelé",
   "nav.github_credentials": "Přístupy ke GitHubu",
   "nav.audit_log": "Auditní záznam",
-  "nav.llm": "LLM konektory",
+  "nav.llm": "Nastavení LLM",
   "nav.scan_settings": "Nastavení skenů",
   "nav.account": "Účet",
   "nav.collapse": "Sbalit postranní panel",

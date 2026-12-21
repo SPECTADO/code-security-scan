@@ -18,6 +18,7 @@
 //! | [`net_policy`] | outbound address and base-URL policy (SSRF protection)          |
 //! | [`findings`] | findings engine signatures (severity, CVSS, fingerprints, ...)    |
 //! | [`availability`] | which scan types can run: required agent groups, usable models |
+//! | [`continuation`] | continuing an unfinished scan: eligibility, continuable scan, chain |
 //! | [`not_implemented`] | the typed error of stage-2 skeletons                       |
 //!
 //! Authentication tables (credentials, sessions, challenges, setup tokens, login attempts) are
@@ -28,6 +29,7 @@
 pub mod audit;
 pub mod availability;
 pub mod config;
+pub mod continuation;
 pub mod crypto;
 pub mod db;
 pub mod domain;
@@ -35,8 +37,11 @@ pub mod error;
 pub mod events;
 pub mod findings;
 pub mod jobs;
+pub mod llm_health;
+pub mod llm_setup;
 pub mod net_policy;
 pub mod not_implemented;
+pub mod profile;
 pub mod repo;
 pub mod secrets;
 pub mod telemetry;

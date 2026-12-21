@@ -45,8 +45,14 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0038](0038-stage2-product-defaults.md) | Stage 2 product choices: private registries, who starts scans, protected severity, submodules, benchmark holdout |
 | [0039](0039-public-repositories-need-no-token.md) | Public repositories need no GitHub token; anonymous visibility check in the worker |
 | [0040](0040-quick-scan.md) | Quick scan: classic analysers find, the Critic verifies; gosec and osv-scanner added |
-| [0041](0041-quick-scan-coverage-and-llm-circuit-breaker.md) | Quick-scan coverage rule (per-finding analyser rules) and per-scan LLM circuit breaker |
+| [0041](0041-quick-scan-coverage-and-llm-circuit-breaker.md) | Quick-scan coverage rule (per-finding analyser rules) and per-scan LLM circuit breaker — *breaker replaced by 0049* |
 | [0042](0042-tools-only-scan.md) | Tools-only scan: analysers without any model call, findings marked unverified; model scans disabled until a provider is set |
 | [0043](0043-unverified-findings-and-scan-availability.md) | Unverified findings (outcome, tool severity, `counted`), Critic dismissal, scan availability reasons, separate tools-only cap (Proposed) |
+| [0044](0044-llm-setup-wizard-and-model-recommendations.md) | LLM setup wizard: model import, catalogue, aptitude probe, decision model as judge |
+| [0045](0045-project-profile-and-automatic-first-scan.md) | Project profile in two layers, own architecture map, automatic first scan |
+| [0046](0046-continuing-an-unfinished-scan.md) | Continuing an unfinished scan as a new linked scan on the same commit |
+| [0047](0047-provider-refusals-probe-not-run-and-refusal-breaker.md) | Provider refusals: "not run" in the aptitude probe, refusal circuit breaker and `llm_refused` in scans (Proposed) — *breaker replaced by 0049* |
+| [0048](0048-targeted-scan-with-check-packs.md) | Targeted scan between quick and full, driven by fixed check packs chosen from the project profile |
+| [0049](0049-model-failover-and-reworked-llm-settings.md) | Instance-wide model health with failover to two backups, self-evaluating models, one assignment screen, separate decision model (replaces the wizard steps of 0044 and the per-scan breaker of 0047) |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.

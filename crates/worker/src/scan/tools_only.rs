@@ -296,6 +296,7 @@ async fn store(
                 submodule_path,
                 dependency: g.class.dependency.clone(),
                 critic: &critic,
+                cache: true,
             },
         )
         .await?;

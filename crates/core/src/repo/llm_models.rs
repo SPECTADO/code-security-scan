@@ -1,12 +1,19 @@
-//! `llm_models` (WP2; `docs/design/stage2.md` § 3.2, § 4.6). Prices are micro-USD per million
-//! tokens; `NULL` = unknown (unusable while a cost ceiling applies).
+//! `llm_models` (WP2; `docs/design/stage2.md` § 3.2, § 4.6, § 34.12). Prices are micro-USD per
+//! million tokens; `NULL` = unknown (unusable while a cost ceiling applies). Each model carries
+//! its evaluation state (§ 34.12: the queue of `llm.evaluate` lives on this table) and the
+//! admin's decision-model mark (§ 34.14).
+
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{Connection, FromRow, PgConnection, PgPool, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::AppResult;
-use crate::domain::{Micros, PriceSource};
+use crate::domain::{
+    EvaluationReason, EvaluationStatus, LlmErrorClass, Micros, ModelTier, ParamSource,
+    ParamSources, PriceSource, TierSource,
+};
 use crate::error::{self, AppError};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,10 +39,76 @@ pub struct LlmModelRow {
     pub prices: Prices,
     pub price_source: PriceSource,
     pub price_updated_at: Option<OffsetDateTime>,
+    /// Catalogue prices only (§ 30.4).
+    pub price_as_of: Option<time::Date>,
+    pub param_sources: ParamSources,
+    pub catalogue: Option<CatalogueRef>,
+    pub family: Option<String>,
+    pub tier: Option<(ModelTier, TierSource)>,
     pub enabled: bool,
     pub weights_digest: Option<String>,
+    /// The admin marked the model as a decision model (§ 34.14).
+    pub marked_decision: bool,
+    pub evaluation: EvaluationRow,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+}
+
+/// The stored evaluation columns of a model (§ 34.12). `status` is never `outdated` (computed on
+/// read, `llm_setup::evaluation::view`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluationRow {
+    pub status: EvaluationStatus,
+    pub reason: Option<EvaluationReason>,
+    pub error_class: Option<LlmErrorClass>,
+    pub requested_at: Option<OffsetDateTime>,
+    pub ceiling_micros: Option<i64>,
+    pub run_id: Option<Uuid>,
+    pub version: Option<i16>,
+    pub decision_version: Option<i16>,
+    pub evaluated_at: Option<OffsetDateTime>,
+}
+
+impl Default for EvaluationRow {
+    fn default() -> Self {
+        Self {
+            status: EvaluationStatus::NotStarted,
+            reason: None,
+            error_class: None,
+            requested_at: None,
+            ceiling_micros: None,
+            run_id: None,
+            version: None,
+            decision_version: None,
+            evaluated_at: None,
+        }
+    }
+}
+
+impl LlmModelRow {
+    /// Input and output prices known (0 counts as priced).
+    pub fn priced(&self) -> bool {
+        self.prices.input.is_some() && self.prices.output.is_some()
+    }
+}
+
+/// The catalogue entry a model was matched to and the catalogue version (§ 30.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueRef {
+    pub entry: String,
+    pub version: String,
+}
+
+/// What `llm_models.import` adds to a [`NewLlmModel`] (§ 30.4): where each value came from and
+/// the catalogue facts. Written by [`insert_imported`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportFacts {
+    pub price_source: PriceSource,
+    pub price_as_of: Option<time::Date>,
+    pub param_sources: ParamSources,
+    pub catalogue: Option<CatalogueRef>,
+    pub family: Option<String>,
+    pub tier: Option<(ModelTier, TierSource)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,12 +142,16 @@ pub struct LlmModelPatch {
     pub price_cache_write: Option<Option<Micros>>,
     pub enabled: Option<bool>,
     pub weights_digest: Option<Option<String>>,
+    pub marked_decision: Option<bool>,
 }
 
 const COLUMNS: &str = "id, connector_id, model_name, display_name, context_tokens,
     max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params,
     supports_seed, price_input, price_output, price_cache_read, price_cache_write, price_source,
-    price_updated_at, enabled, weights_digest, created_at, updated_at";
+    price_updated_at, price_as_of, param_sources, catalogue_entry, catalogue_version, family, tier,
+    tier_source, enabled, weights_digest, marked_decision, evaluation_status, evaluation_reason,
+    evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id,
+    evaluation_version, evaluation_decision_version, evaluated_at, created_at, updated_at";
 
 #[derive(FromRow)]
 struct RawRow {
@@ -94,10 +171,31 @@ struct RawRow {
     price_cache_write: Option<i64>,
     price_source: String,
     price_updated_at: Option<OffsetDateTime>,
+    price_as_of: Option<time::Date>,
+    param_sources: serde_json::Value,
+    catalogue_entry: Option<String>,
+    catalogue_version: Option<String>,
+    family: Option<String>,
+    tier: Option<String>,
+    tier_source: Option<String>,
     enabled: bool,
     weights_digest: Option<String>,
+    marked_decision: bool,
+    evaluation_status: String,
+    evaluation_reason: Option<String>,
+    evaluation_error_class: Option<String>,
+    evaluation_requested_at: Option<OffsetDateTime>,
+    evaluation_ceiling_micros: Option<i64>,
+    evaluation_run_id: Option<Uuid>,
+    evaluation_version: Option<i16>,
+    evaluation_decision_version: Option<i16>,
+    evaluated_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+}
+
+fn unknown(what: &str, v: &str) -> AppError {
+    AppError::Internal(format!("unknown {what} {v:?} in database"))
 }
 
 impl TryFrom<RawRow> for LlmModelRow {
@@ -110,6 +208,44 @@ impl TryFrom<RawRow> for LlmModelRow {
                 r.price_source
             ))
         })?;
+        let tier = match (r.tier.as_deref(), r.tier_source.as_deref()) {
+            (Some(t), Some(s)) => Some((
+                ModelTier::parse(t)
+                    .ok_or_else(|| AppError::Internal(format!("unknown tier {t:?} in database")))?,
+                TierSource::parse(s).ok_or_else(|| {
+                    AppError::Internal(format!("unknown tier source {s:?} in database"))
+                })?,
+            )),
+            _ => None,
+        };
+        // Absent keys read as `manual` (rows created before § 30 have `{}`).
+        let param_sources: ParamSources = serde_json::from_value(r.param_sources)
+            .map_err(|e| AppError::Internal(format!("malformed param_sources in database: {e}")))?;
+        let catalogue = match (r.catalogue_entry, r.catalogue_version) {
+            (Some(entry), Some(version)) => Some(CatalogueRef { entry, version }),
+            _ => None,
+        };
+        let evaluation = EvaluationRow {
+            status: EvaluationStatus::parse(&r.evaluation_status)
+                .filter(|s| EvaluationStatus::STORED.contains(s))
+                .ok_or_else(|| unknown("evaluation status", &r.evaluation_status))?,
+            reason: r
+                .evaluation_reason
+                .as_deref()
+                .map(|v| EvaluationReason::parse(v).ok_or_else(|| unknown("evaluation reason", v)))
+                .transpose()?,
+            error_class: r
+                .evaluation_error_class
+                .as_deref()
+                .map(|v| LlmErrorClass::parse(v).ok_or_else(|| unknown("error class", v)))
+                .transpose()?,
+            requested_at: r.evaluation_requested_at,
+            ceiling_micros: r.evaluation_ceiling_micros,
+            run_id: r.evaluation_run_id,
+            version: r.evaluation_version,
+            decision_version: r.evaluation_decision_version,
+            evaluated_at: r.evaluated_at,
+        };
         Ok(Self {
             id: r.id,
             connector_id: r.connector_id,
@@ -129,8 +265,15 @@ impl TryFrom<RawRow> for LlmModelRow {
             },
             price_source,
             price_updated_at: r.price_updated_at,
+            price_as_of: r.price_as_of,
+            param_sources,
+            catalogue,
+            family: r.family,
+            tier,
             enabled: r.enabled,
             weights_digest: r.weights_digest,
+            marked_decision: r.marked_decision,
+            evaluation,
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -151,7 +294,11 @@ fn convert(rows: Vec<RawRow>) -> AppResult<Vec<LlmModelRow>> {
     rows.into_iter().map(TryInto::try_into).collect()
 }
 
-async fn get_conn(conn: &mut PgConnection, id: Uuid, lock: bool) -> AppResult<Option<LlmModelRow>> {
+pub async fn get_conn(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> AppResult<Option<LlmModelRow>> {
     let lock = if lock { " FOR UPDATE" } else { "" };
     let sql = format!("SELECT {COLUMNS} FROM llm_models WHERE id = $1{lock}");
     let row: Option<RawRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -266,6 +413,7 @@ pub async fn update(
         col!(patch.supports_seed, "supports_seed");
         col!(patch.enabled, "enabled");
         col!(patch.weights_digest, "weights_digest");
+        col!(patch.marked_decision, "marked_decision");
         for (v, name) in [
             (patch.price_input, "price_input = "),
             (patch.price_output, "price_output = "),
@@ -281,6 +429,29 @@ pub async fn update(
         if price {
             set.push("price_source = 'manual'");
             set.push("price_updated_at = now()");
+            set.push("price_as_of = NULL");
+        }
+        // § 30.4: a value the admin sets by hand is `manual` from then on.
+        let mut manual = serde_json::Map::new();
+        for (sent, key) in [
+            (patch.context_tokens.is_some(), "context_tokens"),
+            (patch.max_output_tokens.is_some(), "max_output_tokens"),
+            (patch.supports_tools.is_some(), "supports_tools"),
+            (patch.supports_json_schema.is_some(), "supports_json_schema"),
+            (
+                patch.supports_sampling_params.is_some(),
+                "supports_sampling_params",
+            ),
+            (patch.supports_seed.is_some(), "supports_seed"),
+            (price, "prices"),
+        ] {
+            if sent {
+                manual.insert(key.into(), serde_json::Value::from("manual"));
+            }
+        }
+        if !manual.is_empty() {
+            set.push("param_sources = param_sources || ")
+                .push_bind_unseparated(serde_json::Value::Object(manual));
         }
     }
     if !any {
@@ -316,7 +487,8 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
     }
     let referenced: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM agent_group_configs
-                         WHERE $1 = ANY (fallback_models) OR $1 = ANY (ensemble_models))",
+                         WHERE $1 IN (primary_model_id, backup1_model_id, backup2_model_id)
+                            OR $1 = ANY (ensemble_models))",
     )
     .bind(id)
     .fetch_one(&mut *tx)
@@ -335,6 +507,15 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
     Ok(n == 1)
 }
 
+/// The parameter source recorded for prices of a given price source (§ 30.4).
+pub fn price_param_source(source: PriceSource) -> ParamSource {
+    match source {
+        PriceSource::Manual | PriceSource::SelfHosted => ParamSource::Manual,
+        PriceSource::Openrouter => ParamSource::Provider,
+        PriceSource::Catalogue => ParamSource::Catalogue,
+    }
+}
+
 /// Worker: price import (column grant `price_*`, `price_source`, `price_updated_at`).
 /// `not_found` when the model was deleted meanwhile.
 pub async fn set_prices(
@@ -346,7 +527,9 @@ pub async fn set_prices(
     let n = sqlx::query(
         "UPDATE llm_models
             SET price_input = $2, price_output = $3, price_cache_read = $4,
-                price_cache_write = $5, price_source = $6, price_updated_at = now()
+                price_cache_write = $5, price_source = $6, price_updated_at = now(),
+                price_as_of = NULL,
+                param_sources = param_sources || jsonb_build_object('prices', $7::text)
           WHERE id = $1",
     )
     .bind(id)
@@ -355,6 +538,7 @@ pub async fn set_prices(
     .bind(prices.cache_read)
     .bind(prices.cache_write)
     .bind(source.as_str())
+    .bind(price_param_source(source).as_str())
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -362,4 +546,376 @@ pub async fn set_prices(
         return Err(AppError::not_found());
     }
     Ok(())
+}
+
+/// `llm_models.import` (§ 30.4): inserts a model with the parameter sources and catalogue facts
+/// the import resolved. Same errors as [`insert`] (`taken` for a name the connector already has).
+pub async fn insert_imported(
+    conn: &mut PgConnection,
+    new: &NewLlmModel,
+    facts: &ImportFacts,
+) -> AppResult<LlmModelRow> {
+    let sql = format!(
+        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens,
+             max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params,
+             supports_seed, price_input, price_output, price_cache_read, price_cache_write,
+             price_source, price_updated_at, enabled, weights_digest, price_as_of, param_sources,
+             catalogue_entry, catalogue_version, family, tier, tier_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                 CASE WHEN $10::bigint IS NULL AND $11::bigint IS NULL
+                           AND $12::bigint IS NULL AND $13::bigint IS NULL
+                      THEN NULL ELSE now() END,
+                 $15, $16, $17, $18, $19, $20, $21, $22, $23)
+         RETURNING {COLUMNS}"
+    );
+    let sources = serde_json::to_value(facts.param_sources)
+        .map_err(|e| AppError::Internal(format!("param_sources: {e}")))?;
+    let row: RawRow = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(new.connector_id)
+        .bind(&new.model_name)
+        .bind(&new.display_name)
+        .bind(new.context_tokens)
+        .bind(new.max_output_tokens)
+        .bind(new.supports_tools)
+        .bind(new.supports_json_schema)
+        .bind(new.supports_sampling_params)
+        .bind(new.supports_seed)
+        .bind(new.prices.input)
+        .bind(new.prices.output)
+        .bind(new.prices.cache_read)
+        .bind(new.prices.cache_write)
+        .bind(facts.price_source.as_str())
+        .bind(new.enabled)
+        .bind(&new.weights_digest)
+        .bind(facts.price_as_of)
+        .bind(sources)
+        .bind(facts.catalogue.as_ref().map(|c| c.entry.as_str()))
+        .bind(facts.catalogue.as_ref().map(|c| c.version.as_str()))
+        .bind(&facts.family)
+        .bind(facts.tier.map(|t| t.0.as_str()))
+        .bind(facts.tier.map(|t| t.1.as_str()))
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_write_error)?;
+    row.try_into()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Evaluation queue (§ 34.12) and the health facts it and the ranking need (§ 34.3)
+// ---------------------------------------------------------------------------------------------
+
+/// Every model, ordered by connector and name (the settings page, counts and the ranking).
+pub async fn list_all(pool: &PgPool) -> AppResult<Vec<LlmModelRow>> {
+    let sql =
+        format!("SELECT {COLUMNS} FROM llm_models ORDER BY connector_id, lower(display_name), id");
+    let rows: Vec<RawRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await?;
+    convert(rows)
+}
+
+/// What the evaluation queue and `rank.v2` need of instance health (§ 34.3, read straight from
+/// the two health tables; a missing row is healthy). A row in `trial` counts as out with the
+/// kind of its reason (§ 34.22 item 39): hard for `model_not_found` (model) and for every
+/// connector reason, soft otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HealthFlags {
+    pub model_out_hard: HashSet<Uuid>,
+    pub model_out_soft: HashSet<Uuid>,
+    pub connector_out_hard: HashSet<Uuid>,
+}
+
+impl HealthFlags {
+    /// The model or its connector is out for a hard refusal.
+    pub fn out_hard(&self, m: &LlmModelRow) -> bool {
+        self.model_out_hard.contains(&m.id) || self.connector_out_hard.contains(&m.connector_id)
+    }
+
+    pub fn out_soft(&self, m: &LlmModelRow) -> bool {
+        self.model_out_soft.contains(&m.id)
+    }
+}
+
+pub async fn health_flags(conn: &mut PgConnection) -> AppResult<HealthFlags> {
+    let models: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT model_id, state, reason_class FROM llm_model_health WHERE state <> 'healthy'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let connectors: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT connector_id FROM llm_connector_health WHERE state <> 'healthy'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut f = HealthFlags {
+        connector_out_hard: connectors.into_iter().collect(),
+        ..HealthFlags::default()
+    };
+    for (id, state, reason) in models {
+        let hard = state == "out_hard"
+            || (state == "trial" && reason.as_deref() == Some("model_not_found"));
+        if hard {
+            f.model_out_hard.insert(id);
+        } else {
+            f.model_out_soft.insert(id);
+        }
+    }
+    Ok(f)
+}
+
+/// API: queues the evaluation of `ids` with `ceiling` (§ 34.12): models in `none`,
+/// `waiting_for_price`, `evaluated` or `not_evaluated` become `queued` (reason and class
+/// cleared). Returns the ids queued; the caller checked price, enabled and the queue cap.
+pub async fn queue_evaluation(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    ceiling: i64,
+) -> AppResult<Vec<Uuid>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "UPDATE llm_models
+            SET evaluation_status = 'queued', evaluation_reason = NULL,
+                evaluation_error_class = NULL, evaluation_requested_at = clock_timestamp(),
+                evaluation_ceiling_micros = $2
+          WHERE id = ANY($1)
+            AND evaluation_status IN ('none', 'waiting_for_price', 'evaluated', 'not_evaluated')
+         RETURNING id",
+    )
+    .bind(ids)
+    .bind(ceiling)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// API: an unpriced model added with the automation on waits for its price (§ 34.11).
+pub async fn set_waiting_for_price(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'waiting_for_price'
+          WHERE id = $1 AND evaluation_status = 'none'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// API: a model that waited for its price, priced while the automation is off, goes back to
+/// `none` (§ 34.11).
+pub async fn clear_waiting_for_price(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'none'
+          WHERE id = $1 AND evaluation_status = 'waiting_for_price'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Models queued now (the cap of § 34.12).
+pub async fn queued_count(conn: &mut PgConnection) -> AppResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM llm_models WHERE evaluation_status = 'queued'")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// API: a `queued` model leaves the queue (§ 34.12): back to `evaluated` when it has an earlier
+/// evaluation, else to `none`. `false` when it was not queued (any more).
+pub async fn cancel_queued(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE llm_models
+            SET evaluation_status = CASE WHEN evaluated_at IS NOT NULL
+                                         AND (evaluation_version IS NOT NULL
+                                              OR evaluation_decision_version IS NOT NULL)
+                                         THEN 'evaluated' ELSE 'none' END,
+                evaluation_requested_at = NULL
+          WHERE id = $1 AND evaluation_status = 'queued'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Worker: locks the oldest `queued` model whose connector is in rotation (§ 34.12 step 1;
+/// `FOR UPDATE SKIP LOCKED`, so two workers never take the same model). Call inside a
+/// transaction that then inserts the run and marks the model `running`.
+pub async fn lock_next_queued(conn: &mut PgConnection) -> AppResult<Option<LlmModelRow>> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT m.id FROM llm_models m
+          WHERE m.evaluation_status = 'queued'
+            AND NOT EXISTS (SELECT 1 FROM llm_connector_health h
+                             WHERE h.connector_id = m.connector_id AND h.state <> 'healthy')
+          ORDER BY m.evaluation_requested_at, m.id
+          LIMIT 1
+          FOR UPDATE OF m SKIP LOCKED",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    match id {
+        Some(id) => get_conn(conn, id, false).await,
+        None => Ok(None),
+    }
+}
+
+/// Worker: `queued` -> `running` with its run.
+pub async fn set_running(conn: &mut PgConnection, id: Uuid, run_id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'running', evaluation_run_id = $2
+          WHERE id = $1 AND evaluation_status = 'queued'",
+    )
+    .bind(id)
+    .bind(run_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Worker: the run measured at least one group (§ 34.12 step 3). `version` / `decision_version`
+/// are the task-set versions of what was measured (at least one is set).
+pub async fn finish_evaluated(
+    conn: &mut PgConnection,
+    id: Uuid,
+    run_id: Uuid,
+    version: Option<i16>,
+    decision_version: Option<i16>,
+) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE llm_models
+            SET evaluation_status = 'evaluated', evaluation_reason = NULL,
+                evaluation_error_class = NULL, evaluation_version = $3,
+                evaluation_decision_version = $4, evaluated_at = now()
+          WHERE id = $1 AND evaluation_status = 'running' AND evaluation_run_id = $2",
+    )
+    .bind(id)
+    .bind(run_id)
+    .bind(version)
+    .bind(decision_version)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Worker: `not_evaluated` with its reason (and class for provider refusals and failures).
+/// `run_id = None` for a model that was never run (`no_applicable_group`, from `queued`).
+pub async fn finish_not_evaluated(
+    conn: &mut PgConnection,
+    id: Uuid,
+    run_id: Option<Uuid>,
+    reason: EvaluationReason,
+    class: Option<LlmErrorClass>,
+) -> AppResult<bool> {
+    let class = matches!(
+        reason,
+        EvaluationReason::ProviderRefused | EvaluationReason::ProviderFailed
+    )
+    .then(|| class.unwrap_or(LlmErrorClass::Other));
+    let n = sqlx::query(
+        "UPDATE llm_models
+            SET evaluation_status = 'not_evaluated', evaluation_reason = $3,
+                evaluation_error_class = $4
+          WHERE id = $1
+            AND ((evaluation_status = 'running' AND evaluation_run_id = $2)
+                 OR ($2::uuid IS NULL AND evaluation_status IN ('queued', 'running')))",
+    )
+    .bind(id)
+    .bind(run_id)
+    .bind(reason.as_str())
+    .bind(class.map(LlmErrorClass::as_str))
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// The `running` models of a run (cancel and resume of a stale run).
+pub async fn running_for_run(conn: &mut PgConnection, run_id: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM llm_models WHERE evaluation_status = 'running' AND evaluation_run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// § 34.12: a connector returned to `healthy` (trial or put back) resumes the evaluation queue
+/// for its models. Kicks the job only when one of its models is still `queued` (the job ended
+/// when only models of an out connector were left).
+pub async fn kick_evaluation_for_connector(pool: &PgPool, connector_id: Uuid) -> AppResult<()> {
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM llm_models
+                         WHERE connector_id = $1 AND evaluation_status = 'queued')",
+    )
+    .bind(connector_id)
+    .fetch_one(pool)
+    .await?;
+    if waiting {
+        kick_evaluation(pool).await?;
+    }
+    Ok(())
+}
+
+/// Makes sure an `llm.evaluate` job will start after the caller's committed change (§ 34.12):
+/// enqueues the job; while one is already running (it may have looked at the queue before the
+/// change), a follow-up job is queued so the new work is never left waiting. Call after the
+/// transaction that queued models commits.
+pub async fn kick_evaluation(pool: &PgPool) -> AppResult<()> {
+    use crate::domain::jobs::evaluate_job;
+    let mut job = evaluate_job();
+    let main = job.dedupe_key.clone();
+    for key in [main.clone(), main.map(|k| format!("{k}:next"))] {
+        job.dedupe_key = key.clone();
+        if crate::jobs::enqueue(pool, &job).await?.is_some() {
+            return Ok(());
+        }
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1 AND status = 'queued')",
+        )
+        .bind(key.as_deref())
+        .fetch_one(pool)
+        .await?;
+        if queued {
+            return Ok(());
+        }
+    }
+    job.dedupe_key = None;
+    crate::jobs::enqueue(pool, &job).await?;
+    Ok(())
+}
+
+/// The latest measured aptitude per (model, group) of `model_ids` (empty = every model), from the
+/// latest run that probed each pair (§ 34.12 score). Returned as `model -> [(group, aptitude,
+/// median latency)]`, groups in `AgentGroup::ALL` order.
+pub fn aptitudes_by_model(
+    results: &[super::llm_setup::ProbeResultRow],
+) -> HashMap<Uuid, Vec<api_types::llm::GroupEvaluation>> {
+    let mut keys: Vec<(Uuid, crate::domain::AgentGroup)> = results
+        .iter()
+        .map(|r| (r.model_id, r.agent_group))
+        .collect();
+    keys.sort_by_key(|k| (k.0, k.1));
+    keys.dedup();
+    let mut out: HashMap<Uuid, Vec<api_types::llm::GroupEvaluation>> = HashMap::new();
+    for (m, g) in keys {
+        let rows: Vec<&super::llm_setup::ProbeResultRow> = results
+            .iter()
+            .filter(|r| r.model_id == m && r.agent_group == g)
+            .collect();
+        if let Some(a) = crate::llm_setup::rank::aptitude(&rows) {
+            out.entry(m)
+                .or_default()
+                .push(api_types::llm::GroupEvaluation {
+                    agent_group: g,
+                    aptitude: a.score,
+                    median_latency_ms: a.median_latency_ms,
+                });
+        }
+    }
+    out
 }

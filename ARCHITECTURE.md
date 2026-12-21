@@ -17,6 +17,13 @@ Critic, isolated tests, Reporter, partial results), the findings engine, every s
 method with its events, the scan, findings, administration and threat model screens, and the
 benchmark runner and scorer. A dry run of the whole stack without an LLM provider passes; the
 end-to-end run with real connectors on the benchmark (stage-2 exit criterion, ADR 0031) is next.
+The **LLM setup wizard** (model listing and import with catalogue prices, aptitude probe, proposals
+with an optional decision model as judge; ADR 0044, § 30) and the **project profile** with an
+architecture map and the automatic first tools-only scan (ADR 0045, § 31) have their schema,
+types, method guards and skeletons in place; their bodies are being built (§ 29.2).
+**Continuing an unfinished scan** (ADR 0046, § 32): the backend is built (one eligibility function
+in `app_core::continuation`, `scans.continue`, the worker takeover in `worker::scan::continuation`;
+§ 32.14); the screens are C2's (§ 32.15).
 
 ## Components
 
@@ -48,17 +55,17 @@ end-to-end run with real connectors on the benchmark (stage-2 exit criterion, AD
 | component | binary / crate | responsibility |
 |---|---|---|
 | API | `api` (`crates/api`) | library (`lib.rs`: router, state; also used by the integration tests in `crates/api/tests/`) plus a thin binary (`main.rs`: config, serve). `ops/`: one transport-neutral function per operation with its own guards (session state, role, step-up, `rbac::require_project`), validation and audit. `ws/`: the `css.v1` WebSocket (`connection.rs`: handshake, per-message authorisation, limits, subscriptions, session end; `methods.rs`: the method table that dispatches to `ops/`). `routes/`: the remaining REST (health, config, setup, login/re-auth flows, logout, `GET /me`, password change, TOTP enrolment). Middleware: TLS guard, CSRF, request id, timeouts, body limit. Optional GitHub token live check (`github_check.rs`) |
-| Worker | `worker` (`crates/worker`) | claims jobs from `jobs` (queues `default`, `scan`, `agent`), runs handlers with leases/heartbeats; anonymous GitHub repository visibility check (`github.repo_visibility`, ADR 0039); stage 2 (WP5): one job per scan phase (`scan/`: state machine, clone and per-replica source copies, sandbox calls through the broker, index import, analysers, masking set, Mapping, planner, dispatcher of `scan.task` jobs, SQL budget, verdicts, isolated tests, Reporter, finalise, cleanup; the quick scan of ADR 0040 in `scan/quick.rs`: analyser hits become Critic candidates, no Mapping, Planner or Hunters, and only findings its analysers cover may change; the tools-only scan of ADR 0042/0043 in `scan/tools_only.rs`: hits stored as unverified findings with the tool's severity estimate, no model call, never closes or downgrades), scheduler tick (full, quick or tools-only per schedule; a type whose models are not configured is skipped and audited), daily maintenance (trivy DB, osv-scanner DB, prune), connector test and price import jobs. Never talks to Docker |
+| Worker | `worker` (`crates/worker`) | claims jobs from `jobs` (queues `default`, `scan`, `agent`), runs handlers with leases/heartbeats; anonymous GitHub repository visibility check (`github.repo_visibility`, ADR 0039); stage 2 (WP5): one job per scan phase (`scan/`: state machine, clone and per-replica source copies, sandbox calls through the broker, index import, analysers, masking set, Mapping, planner, dispatcher of `scan.task` jobs, SQL budget, verdicts, isolated tests, Reporter, finalise, cleanup; the quick scan of ADR 0040 in `scan/quick.rs`: analyser hits become Critic candidates, no Mapping, Planner or Hunters, and only findings its analysers cover may change; the tools-only scan of ADR 0042/0043 in `scan/tools_only.rs`: hits stored as unverified findings with the tool's severity estimate, no model call, never closes or downgrades), scheduler tick (full, quick or tools-only per schedule; a type whose models are not configured is skipped and audited), daily maintenance (trivy DB, osv-scanner DB, prune), connector test and price import jobs; the model health view and the database `HealthGate` of the scans (`llm_health.rs`: cached health rows read at most every 5 s, trial claims, signals, scan model events; § 34.5); LLM settings jobs `llm.list_models`, `llm.probe`, `llm.propose`, `llm.evaluate` (`llm_setup.rs`, `llm_setup/evaluate.rs`) and profile jobs `profile.build`, `profile.describe`, `project.auto_scan` (`profile/`; § 30, § 31). Never talks to Docker |
 | CLI | `scanctl` (`crates/cli`) | migrations, bootstrap admin, setup token, MFA reset, unlock, session revocation, re-encryption; stage 2: `bench run|score|lint` (benchmark runner for full, quick or tools-only scans, scorer and lint, `bench/`), `doctor` (broker, images, trivy DB, osv-scanner DB, connectors) |
-| LLM layer (stage 2) | `crates/llm` | `ChatModel`, `DecisionModel`, `Budget`, `CallRecorder` traits and `LlmClient` (reservation, retries, fallback, schema validation with one repair turn, ensembles, cancellation, per-scan circuit breaker for unreachable connectors); adapters for OpenAI-compatible, Anthropic, Ollama and System One endpoints; outbound HTTP under the SSRF policy at connect time (`http.rs`); connector test and price import job bodies (WP2) |
-| Agents (stage 2) | `crates/agents` | `Agents` trait and its implementation `LlmAgents` (WP6): embedded prompts and strict output schemas, per-block nonce fences around repository content, masking, read-only snapshot tools confined to the scan's source copy, the agent loop, one module per task kind (Mapping, planner, first pass and decision layer, hunters, Critic, test writer, Reporter), injection markers |
+| LLM layer (stage 2) | `crates/llm` | `ChatModel`, `DecisionModel`, `Budget`, `CallRecorder` traits and `LlmClient` (reservation, retries, failover per call through the group's chain of primary, backup 1 and backup 2 with the place recorded per call, schema validation with one repair turn, ensembles, cancellation; instance-wide model health behind the `HealthGate` trait, `health.rs`: models and connectors out of rotation are skipped, a due trial call is claimed, signals by error class per `docs/design/stage2.md` § 34.4, scan model events; typed error class, HTTP status and sanitised provider message per failed call, `provider_error.rs`); adapters for OpenAI-compatible, Anthropic, Ollama and System One endpoints; outbound HTTP under the SSRF policy at connect time (`http.rs`); connector test and price import job bodies (WP2) |
+| Agents (stage 2) | `crates/agents` | `Agents` trait and its implementation `LlmAgents` (WP6): embedded prompts and strict output schemas, per-block nonce fences around repository content, masking, read-only snapshot tools confined to the scan's source copy, the agent loop, one module per task kind (Mapping, planner, first pass and decision layer, hunters, Critic, test writer, Reporter), injection markers, selection and fenced rendering of the project profile's hints for the Hunters (`hints.rs`, chosen at plan time and stored in the task input) |
 | Sandbox broker (stage 2) | `scan-broker`, `css-egress` (`crates/broker`) | `scan-broker`: the only Docker API client (through `docker-socket-proxy`), fixed container templates with an invariant check (`templates.rs`), request validation, tar normalisation, per-scan volumes and internal networks, registry tokens for install steps only, output masking, sweeper, `/v1/doctor`. `css-egress`: CONNECT-only allow-list proxy on port 443 with per-step registrations and its control API. Worker side: `SandboxClient` and `HttpSandboxClient` (WP3) |
 | Analysers (stage 2) | `crates/analysers`, `analysers/semgrep/` | parsers of semgrep, gitleaks, trivy, gosec and osv-scanner JSON (caps, path normalisation, fingerprints) and secret-masking helpers; the bundled semgrep rules (own rules, WP11) |
 | Indexer (stage 2) | `css-indexer` (`crates/indexer`) | `index.v1` NDJSON record types and JSON Schema (`schema/index.v1.json`); tree-sitter extraction for TS/JS and Go (full tier) and Rust, Kotlin, Swift (basic tier), entry points, sinks, call graph and distances; runs in the sandbox (WP4). No database, network or `app-core` dependency |
 | Shared DTOs | `crates/api-types` | wire types, WebSocket envelopes (`ws.rs`) + error codes, serde only; the web UI mirrors them in `web/src/api/types.ts` |
-| Core | `crates/core` (`app-core`) | config, DB pool + migrations, keyring/AEAD, secrets, audit, error model, job queue, repositories; stage 2: `domain/` (wire enums, severity helpers, `jobs.rs`: queues, job kinds and payloads), `events.rs` (`pg_notify` event specs), `net_policy.rs` (SSRF policy), `findings/` (findings engine, WP7: `severity`, `cvss`, `cwe`, `fingerprint`, `lifecycle`, `overrides`, `verdict`, `canonical` JSON hashing), `tree.rs` (working-tree hash shared by the worker and `scanctl bench run`), `availability.rs` (which agent groups a scan type calls and whether usable models exist: the one source for `scans.start`, `scans.availability` and the scheduler, ADR 0043), `NotImplemented` + `stub!` |
+| Core | `crates/core` (`app-core`) | config, DB pool + migrations, keyring/AEAD, secrets, audit, error model, job queue, repositories; stage 2: `domain/` (wire enums, severity helpers, `jobs.rs`: queues, job kinds and payloads), `events.rs` (`pg_notify` event specs), `net_policy.rs` (SSRF policy), `findings/` (findings engine, WP7: `severity`, `cvss`, `cwe`, `fingerprint`, `lifecycle`, `overrides`, `verdict`, `canonical` JSON hashing), `tree.rs` (working-tree hash shared by the worker and `scanctl bench run`), `availability.rs` (which agent groups a scan type calls and whether usable models exist, and whether every model of a needed group is out of rotation for a hard refusal: the one source for `scans.start`, `scans.availability`, continuation and the scheduler, ADR 0043, § 34.8), `llm_health.rs` + `repo/llm_health.rs` (instance-wide model and connector health: state machine, backoff, trial claims, put back; § 34.3-§ 34.5), `llm_setup/` (model catalogue, agent roles, ranking rule `rank.v2`, evaluation states; § 30, § 34), `profile/` (technology detection, fingerprint, architecture map; § 31), `repo/llm_spend.rs` (ledger of model runs outside scans), `NotImplemented` + `stub!` |
 | Auth | `crates/auth` | passwords, TOTP, recovery codes, passkeys, sessions, throttling, OIDC trait, `AuthService` |
-| Web UI | `web/` | Vite + React + TypeScript (strict) + Tailwind CSS, shadcn/ui components copied into `src/components/ui` (ADR 0023, `docs/frontend.md`). Built into static files by `deploy/frontend.Dockerfile` and served by its own Caddy container. One WebSocket client per tab (`src/api/ws/client.ts`: ids, timeouts, heartbeat, backoff, close codes, re-auth retry), a small REST client for the session flows, React Router, TanStack Query, own typed i18n (en, cs). The scan screens only mirror the backend: scan types the server says cannot be started (`scans.availability`) are shown inactive with its reason, and the finding counters come from `findings.counts` |
+| Web UI | `web/` | Vite + React + TypeScript (strict) + Tailwind CSS, shadcn/ui components copied into `src/components/ui` (ADR 0023, `docs/frontend.md`). Built into static files by `deploy/frontend.Dockerfile` and served by its own Caddy container. One WebSocket client per tab (`src/api/ws/client.ts`: ids, timeouts, heartbeat, backoff, close codes, re-auth retry), a small REST client for the session flows, React Router, TanStack Query, own typed i18n (en, cs). The scan screens only mirror the backend: scan types the server says cannot be started (`scans.availability`) are shown inactive with its reason, and the finding counters come from `findings.counts`. The LLM settings are one page, `/admin/llm` (`web/src/features/admin/llm/settings/`: providers, models, assignment, decision model; § 34), and a scan shows its model switches and per-model usage by role |
 
 Dependency direction: `api-types` <- `app-core` <- `auth` <- `api`, `cli`; `worker` -> `app-core`.
 `api-types` depends on nothing internal. Stage 2: `llm` -> `app-core`; `agents` -> `llm`,
@@ -97,7 +104,32 @@ threat model versions and change requests, the verdict cache and benchmark runs.
 full, quick, re-verification and tools-only; a finding's outcome `unverified` marks one only the
 analysers reported (tools-only scan), with the tool's severity estimate, counted among the regular
 findings only for leaked secrets and vulnerable dependencies (`findings.counted`). The domain
-model, schema, sandbox and pipeline are in `docs/design/stage2.md` (ADRs 0026-0043).
+model, schema, sandbox and pipeline are in `docs/design/stage2.md` (ADRs 0026-0043). Added by
+ADRs 0044 and 0045: provider model lists, probe runs and results, setup proposals and the wizard
+state (admin only); project profiles (versions with technologies, statistics, an architecture map
+and an optional model layer), profile runs and the automatic first-scan ledger (members read).
+Added by ADR 0046: **scan chains**. A partial or failed full or quick scan can be continued by a
+new scan of the same kind on the same pinned commit (`scans.continues_scan_id`, `chain_root_id`;
+at most one continuation per scan, enforced by a unique index); the continuation takes over the
+finished work of the link before it and does only the rest (`docs/design/stage2.md` § 32).
+Eligibility is decided only on the server by `app_core::continuation` (typed reasons, also used
+by `scans.get`, `scans.list` and `scans.availability`); the worker's takeover per phase lives in
+`worker::scan::continuation` (Mapping skipped, plan and coverage taken over on the same index
+snapshot, unverified candidates carried, the commit pinned by tree hash).
+Added by ADR 0049 (`docs/design/stage2.md` § 34, migration `20261221000016`): **instance-wide
+model and connector health** (`llm_model_health`, `llm_connector_health`; a missing row means
+healthy) that takes a failing model or provider out of rotation for every scan; each agent group
+has a **primary and up to two backups** (`agent_group_configs.primary_model_id`,
+`backup1_model_id`, `backup2_model_id`, foreign keys, no backups for `decision`); what a scan
+switched is recorded in `scan_model_events`; **automatic evaluation** of models (evaluation state
+on `llm_models`, settings singleton `llm_settings`, replacing the wizard state) and assignment
+proposals (`llm_setup_proposals`, now with `origin` and `better_groups`). The API's `put_back`
+operations live in `crates/api/src/ops/llm_health.rs`; settings, evaluation, assignment and the
+decision model in `crates/api/src/ops/llm_setup.rs`. The worker's `llm.evaluate` job
+(`crates/worker/src/llm_setup/evaluate.rs`) evaluates the queued models one at a time and stores
+a rule-only `rank.v2` proposal when the queue drains; the rules are pure functions in
+`app_core::llm_setup` (`rank.rs` v2, `evaluation.rs`, `proposal.rs` with the "better" rule), the
+decision task set is `agents::probe::decision`.
 
 ## Data flows
 
@@ -234,11 +266,13 @@ clients refetch. Which topic carries which stage-2 event (`Topic::covers`, `proj
 - `python3 -I deploy/tests/test_deploy.py` — compose invariants, proxy/TLS/CSP and image checks,
   database roles and the privilege matrix after `db-roles.sh` (needs Docker).
 - Stage 2: `crates/api/tests/stage2_authz.rs` (every stage-2 method for admin, resolver, reader,
-  non-member and a stale step-up, served as `scanner_app`) and `stage2_ops.rs` (behaviour, events,
+  non-member and a stale step-up, served as `scanner_app`; a skeleton method, if any is pending,
+  must answer exactly `not_implemented` after its guards) and `stage2_ops.rs` (behaviour, events,
   LISTEN bridge, caps incl. concurrency), `crates/worker/tests/scan_flow.rs` (whole scans with a
   fake sandbox and scripted agents on a real database as `scanner_worker`),
   `crates/agents/tests/agents.rs` (fencing, tool confinement, schemas, injection, masking),
-  `crates/core/tests/{privileges,findings_engine,stage2_schema}.rs`, `crates/llm/tests/`, the
+  `crates/core/tests/{privileges,findings_engine,stage2_schema}.rs` (the last also checks the
+  spend ledger of runs outside scans), `crates/llm/tests/`, the
   broker's real-engine sandbox tests in `deploy/tests/test_deploy.py`.
 - `node web/scripts/e2e-stack.mjs` — headless Chrome against a fresh, throwaway deployment
   (setup, TOTP, sign-in, projects with members, settings and archiving, every admin screen,

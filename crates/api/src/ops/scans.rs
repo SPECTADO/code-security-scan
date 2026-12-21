@@ -6,20 +6,27 @@
 //! ceilings). Admin-only: the LLM call log and the debug payloads (which contain source code;
 //! reading one needs a recent step-up and is audited). Guard order: session -> role -> project
 //! access -> step-up -> validation -> write.
+//!
+//! Continuing an unfinished scan (§ 32, ADR 0046): `scans.continue` with the guards and limits of
+//! `scans.start`; whether a scan can be continued is decided only by
+//! [`app_core::continuation`], whose answer `scans.get`, `scans.list` and `scans.availability`
+//! carry.
 
 use api_types::audit::actions;
 use api_types::scans::{
-    AnalyserHitInfo, AnalyserHitsQuery, Candidate, CoverageNode, LlmCallInfo, LlmCallsQuery,
-    LlmCallsResponse, LlmPayload, LlmPayloadParams, Scan, ScanAvailability, ScanAvailabilityQuery,
-    ScanBudget, ScanCoverageQuery, ScanCoverageResponse, ScanItemsQuery, ScanKind,
-    ScanKindAvailability, ScanListItem, ScanListQuery, ScanListResponse, ScanPhaseInfo,
-    ScanSubmodule, ScanTrigger, ScanUnavailableReason, ScanUsage, StartScanParams, SubmoduleStatus,
-    UsageRow,
+    AnalyserHitInfo, AnalyserHitsQuery, Candidate, ContinueScanParams, CoverageNode, LlmCallInfo,
+    LlmCallsQuery, LlmCallsResponse, LlmPayload, LlmPayloadParams, Scan, ScanAvailability,
+    ScanAvailabilityQuery, ScanBudget, ScanContinueReason, ScanCoverageQuery, ScanCoverageResponse,
+    ScanItemsQuery, ScanKind, ScanKindAvailability, ScanListItem, ScanListQuery, ScanListResponse,
+    ScanPhaseInfo, ScanSubmodule, ScanTrigger, ScanUnavailableReason, ScanUsage, StartScanParams,
+    SubmoduleStatus, UsageRow,
 };
+use api_types::scans::{CallFailureRow, LlmRefusal, UsageRole};
 use api_types::ws::stage2_events as ev;
 use api_types::{ErrorCode, IdParams, Page};
 use app_core::audit::{self, AuditEvent};
 use app_core::availability::{self, ModelBlock};
+use app_core::continuation::{self, Caller};
 use app_core::domain::ParseStatus;
 use app_core::domain::jobs::{phase_job, repo_visibility_job};
 use app_core::repo::scans::{self as scan_repo, NewScan, ScanRow};
@@ -63,11 +70,127 @@ fn config_view(snapshot: &serde_json::Value, admin: bool) -> serde_json::Value {
     v
 }
 
-/// The full scan view (phases, submodules, display names).
+/// The refusals of the scan typed (§ 33.6): derived from its `group_exhausted` model events
+/// (§ 34.8) and, for scans before § 34, read from `config_snapshot.llm_refused`; with the model's
+/// name (from the scan's own model snapshot) when only a model was out. Class and ids only:
+/// never provider text.
+fn llm_refusals(
+    snapshot: &serde_json::Value,
+    events: &[scan_repo::ModelEventRow],
+) -> Vec<LlmRefusal> {
+    let name_of = |id: Uuid| -> Option<String> {
+        snapshot
+            .pointer("/models/groups")?
+            .as_array()?
+            .iter()
+            .flat_map(|g| {
+                ["fallback", "ensemble"]
+                    .into_iter()
+                    .filter_map(move |k| g.get(k).and_then(serde_json::Value::as_array))
+                    .flatten()
+            })
+            .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(&id.to_string()))
+            .and_then(|m| m.get("model_name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+    };
+    let mut refused = scan_repo::exhaustion_of(events).0;
+    refused.extend(scan_repo::llm_refused_of(snapshot));
+    refused.sort();
+    refused.dedup_by_key(|e| (e.connector_id, e.model_id));
+    refused
+        .into_iter()
+        .map(|r| LlmRefusal {
+            connector_id: r.connector_id,
+            model_id: r.model_id,
+            model_name: r.model_id.and_then(name_of),
+            error_class: r.error_class,
+        })
+        .collect()
+}
+
+/// One stored model event as members and admins see it (§ 34.17).
+fn model_switch(r: &scan_repo::ModelEventRow) -> api_types::scans::ModelSwitch {
+    let e = &r.event;
+    api_types::scans::ModelSwitch {
+        at: r.at,
+        agent_group: e.agent_group,
+        kind: e.kind,
+        from_model_id: e.from_model_id,
+        from_model_name: e.from_model_name.clone(),
+        from_role: e.from_role,
+        to_model_id: e.to_model_id,
+        to_model_name: e.to_model_name.clone(),
+        to_role: e.to_role,
+        error_class: e.error_class,
+        http_status: e.http_status,
+        cause: e.cause,
+        out_until: e.out_until,
+    }
+}
+
+/// The place of a usage row (§ 34.17): the lowest chain position its calls were recorded with,
+/// else an ensemble member of the group in the scan's model snapshot, else `other`.
+fn usage_role(
+    snapshot: &serde_json::Value,
+    group: api_types::llm::AgentGroup,
+    model_id: Option<Uuid>,
+    position: Option<i16>,
+) -> UsageRole {
+    match position {
+        Some(0) => return UsageRole::Primary,
+        Some(1) => return UsageRole::Backup1,
+        Some(2) => return UsageRole::Backup2,
+        _ => {}
+    }
+    let ensemble = model_id.is_some_and(|id| {
+        snapshot
+            .pointer("/models/groups")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|g| g.get("group").and_then(serde_json::Value::as_str) == Some(group.as_str()))
+            .filter_map(|g| g.get("ensemble").and_then(serde_json::Value::as_array))
+            .flatten()
+            .any(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(&id.to_string()))
+    });
+    if ensemble {
+        UsageRole::Ensemble
+    } else {
+        UsageRole::Other
+    }
+}
+
+/// The eligibility caller of a request with project access `access`.
+fn caller_of(access: api_types::ProjectAccess) -> Caller {
+    Caller {
+        admin: access == api_types::ProjectAccess::Admin,
+        may_resolve: access != api_types::ProjectAccess::Reader,
+    }
+}
+
+/// The full scan view for a caller who may start scans of the project (the answers of
+/// `scans.start`, `scans.continue`, `scans.cancel` and `findings.reverify`, all resolver
+/// methods).
 pub(crate) async fn scan_view(state: &AppState, r: &ScanRow, admin: bool) -> AppResult<Scan> {
+    scan_view_as(
+        state,
+        r,
+        Caller {
+            admin,
+            may_resolve: true,
+        },
+    )
+    .await
+}
+
+/// The full scan view (phases, submodules, display names, the chain and whether `caller` can
+/// continue it, § 32.10).
+pub(crate) async fn scan_view_as(state: &AppState, r: &ScanRow, caller: Caller) -> AppResult<Scan> {
+    let admin = caller.admin;
     let pool = &state.pool;
     let phases = scan_repo::phases(pool, r.id).await?;
     let submodules = scan_repo::submodules(pool, r.id).await?;
+    let events = scan_repo::model_events(pool, r.id).await?;
     let users = user_refs(pool, [r.requested_by, r.cancel_requested_by]).await?;
     Ok(Scan {
         id: r.id,
@@ -112,6 +235,13 @@ pub(crate) async fn scan_view(state: &AppState, r: &ScanRow, admin: bool) -> App
         config_snapshot: config_view(&r.config_snapshot, admin),
         estimate: r.estimate.clone(),
         summary: r.summary.clone(),
+        llm_refusals: llm_refusals(&r.config_snapshot, &events),
+        // § 34.17: from `scan_model_events` (at most 200, no provider text).
+        model_switches: events.iter().map(model_switch).collect(),
+        continues_scan_id: r.continues_scan_id,
+        continued_by_scan_id: scan_repo::continued_by(pool, r.id).await?,
+        chain: continuation::chain(pool, r).await?,
+        continuation: continuation::eligibility(pool, caller, r).await?,
         created_at: r.created_at,
         started_at: r.started_at,
         finished_at: r.finished_at,
@@ -127,17 +257,30 @@ pub async fn list(
 ) -> AppResult<ScanListResponse> {
     who.require_full()?;
     let project_id = p.project_id;
-    rbac::require_project(state, who, project_id, Need::Read).await?;
+    let access = rbac::require_project(state, who, project_id, Need::Read).await?;
     let limit = i64::from(p.limit.unwrap_or(50).clamp(1, 200));
     let rows = scan_repo::list(&state.pool, project_id, p.status, p.before, limit).await?;
     let users = user_refs(&state.pool, rows.iter().map(|r| r.requested_by)).await?;
     let next_before = (rows.len() as i64 == limit)
         .then(|| rows.last().map(|r| r.created_at))
         .flatten();
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let continued: std::collections::HashMap<Uuid, Uuid> =
+        scan_repo::continued_by_many(&state.pool, &ids)
+            .await?
+            .into_iter()
+            .collect();
+    // One context for the page: settings, caps, model blocks and active scans are shared.
+    let mut ctx = continuation::Context::load(&state.pool, caller_of(access), project_id).await?;
+    let mut answers = Vec::with_capacity(rows.len());
+    for r in &rows {
+        answers.push(ctx.answer(&state.pool, r).await?);
+    }
     Ok(ScanListResponse {
         items: rows
             .iter()
-            .map(|r| ScanListItem {
+            .zip(answers)
+            .map(|(r, continuation)| ScanListItem {
                 id: r.id,
                 project_id: r.project_id,
                 kind: r.kind,
@@ -154,6 +297,9 @@ pub async fn list(
                     .as_ref()
                     .and_then(|s| s.get("findings_delta").cloned()),
                 threat_model_unapproved: r.threat_model_unapproved,
+                continues_scan_id: r.continues_scan_id,
+                continued_by_scan_id: continued.get(&r.id).copied(),
+                continuation,
                 created_at: r.created_at,
                 started_at: r.started_at,
                 finished_at: r.finished_at,
@@ -172,11 +318,11 @@ pub async fn get(
 ) -> AppResult<Scan> {
     who.require_full()?;
     let project_id = repo::project_of(&state.pool, ProjectOf::Scan, p.id).await?;
-    rbac::require_project(state, who, project_id, Need::Read).await?;
+    let access = rbac::require_project(state, who, project_id, Need::Read).await?;
     let row = scan_repo::get(&state.pool, p.id)
         .await?
         .ok_or_else(AppError::not_found)?;
-    scan_view(state, &row, who.is_admin()).await
+    scan_view_as(state, &row, caller_of(access)).await
 }
 
 /// ADR 0039 (§ 6.1): a project can be scanned when it has a GitHub credential or its repository
@@ -223,26 +369,20 @@ pub(crate) async fn check_daily_cap(
 }
 
 /// User-started scans counted toward `kind`'s cap today (UTC) and the seconds until the next
-/// UTC midnight.
+/// UTC midnight (`app_core::availability::cap_usage`, shared with the continuation answer).
 async fn cap_usage(
     conn: &mut PgConnection,
     project_id: Uuid,
     kind: ScanKind,
 ) -> AppResult<(i64, u64)> {
-    let now = OffsetDateTime::now_utc();
-    let midnight = now.replace_time(time::Time::MIDNIGHT);
-    let started = scan_repo::count_user_started_since(conn, project_id, kind, midnight).await?;
-    let next = midnight + time::Duration::days(1);
-    Ok((started, (next - now).whole_seconds().max(1) as u64))
+    availability::cap_usage(conn, project_id, kind).await
 }
 
-/// The daily cap of user-started scans of `kind` (D10): full and quick scans share
-/// `manual_scans_per_day`; tools-only scans have `tools_only_scans_per_day` (ADR 0043).
+/// The daily cap of user-started scans of `kind` (D10): full and quick scans (and their
+/// continuations) share `manual_scans_per_day`; tools-only scans have
+/// `tools_only_scans_per_day` (ADR 0043).
 pub(crate) fn daily_cap(kind: ScanKind, s: &EffectiveSettings) -> i16 {
-    match kind {
-        ScanKind::ToolsOnly => s.tools_only_scans_per_day,
-        _ => s.manual_scans_per_day,
-    }
+    availability::daily_cap(kind, s)
 }
 
 /// The scan types `scans.start` and schedules accept, in the order `scans.availability` lists
@@ -294,13 +434,12 @@ pub(crate) async fn create_scan(
     let job = phase_job(row.id, api_types::scans::ScanPhase::Source)
         .ok_or_else(|| AppError::Internal("no job for the source phase".into()))?;
     app_core::jobs::enqueue(&mut *conn, &job).await?;
+    let mut data = json!({ "scan_id": row.id });
+    if let Some(earlier) = row.continues_scan_id {
+        data["continues_scan_id"] = json!(earlier);
+    }
     let pending = state
-        .notify(
-            conn,
-            ev::SCAN_CREATED,
-            Some(row.project_id),
-            json!({ "scan_id": row.id }),
-        )
+        .notify(conn, ev::SCAN_CREATED, Some(row.project_id), data)
         .await?;
     Ok((row, pending))
 }
@@ -409,6 +548,7 @@ pub async fn availability(
             Some(match b {
                 ModelBlock::NoConnector => ScanUnavailableReason::NoConnector,
                 ModelBlock::NoUsableModels(_) => ScanUnavailableReason::NoUsableModels,
+                ModelBlock::ModelsOutOfRotation(_) => ScanUnavailableReason::ModelsOutOfRotation,
             })
         } else if active {
             Some(ScanUnavailableReason::ScanActive)
@@ -418,11 +558,11 @@ pub async fn availability(
         kinds.push(ScanKindAvailability {
             kind,
             available: reason.is_none(),
-            group: match (reason, block) {
-                (
-                    Some(ScanUnavailableReason::NoUsableModels),
-                    Some(ModelBlock::NoUsableModels(g)),
-                ) => Some(g),
+            group: match reason {
+                Some(
+                    ScanUnavailableReason::NoUsableModels
+                    | ScanUnavailableReason::ModelsOutOfRotation,
+                ) => block.and_then(|b| b.group()),
                 _ => None,
             },
             retry_after_seconds: (reason == Some(ScanUnavailableReason::CapReached))
@@ -433,7 +573,101 @@ pub async fn availability(
             needs_model: availability::needs_model(kind),
         });
     }
-    Ok(ScanAvailability { project_id, kinds })
+    drop(conn);
+    let caller = Caller {
+        admin: who.is_admin(),
+        may_resolve: access != api_types::ProjectAccess::Reader,
+    };
+    let continuable = match continuation::continuable_candidate(&state.pool, project_id).await? {
+        Some(scan) => continuation::eligibility(&state.pool, caller, &scan).await?,
+        None => None,
+    };
+    Ok(ScanAvailability {
+        project_id,
+        kinds,
+        continuable,
+    })
+}
+
+/// Methods of this module that still answer `not_implemented` (see `ws::methods::is_pending`;
+/// `docs/design/stage2.md` § 32.13). Empty since `scans.continue` was built.
+pub const PENDING: &[&str] = &[];
+
+/// The refusal of reasons 2-8 of § 32.4: `validation_failed`, field `scan_id`, the reason as the
+/// field reason. The start reasons are refused by the same checks as `scans.start`.
+fn continue_refusal(reason: ScanContinueReason) -> AppError {
+    AppError::invalid_field("scan_id", reason.as_str())
+}
+
+/// `scans.continue` — resolver (§ 32, ADR 0046). Continues an unfinished full or quick scan as a
+/// new linked scan on the same commit, with the guards and limits of `scans.start` for its kind
+/// (no step-up, like `scans.start`). Guard order: session -> project of the scan (`not_found`
+/// for non-members) -> `Need::Resolve` -> reasons 2-8 of § 32.4 (`validation_failed`,
+/// `scan_id`) -> repository access -> daily cap of the kind -> models -> in one transaction
+/// under the per-project start lock: the reasons and the cap again, the insert, `scan.source`,
+/// `scan.created` and the `scan.continue` audit entry.
+pub async fn continue_scan(
+    state: &AppState,
+    who: &Authenticated,
+    ctx: &RequestContext,
+    p: ContinueScanParams,
+) -> AppResult<Scan> {
+    who.require_full()?;
+    let project_id = repo::project_of(&state.pool, ProjectOf::Scan, p.scan_id).await?;
+    rbac::require_project(state, who, project_id, Need::Resolve).await?;
+    let earlier = scan_repo::get(&state.pool, p.scan_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    {
+        let mut conn = state.pool.acquire().await?;
+        if let Some(r) =
+            continuation::static_reason(&mut conn, &earlier, OffsetDateTime::now_utc()).await?
+        {
+            return Err(continue_refusal(r));
+        }
+    }
+    require_repository_access(state, project_id).await?;
+    let s = effective(state, project_id).await?;
+    let cap = daily_cap(earlier.kind, &s);
+    check_daily_cap(
+        &mut *state.pool.acquire().await?,
+        who,
+        project_id,
+        earlier.kind,
+        cap,
+    )
+    .await?;
+    require_usable_models(state, project_id, &s, earlier.kind).await?;
+    let new = NewScan::continuation(&earlier, Some(who.user.id), &s);
+    let mut tx = state.pool.begin().await?;
+    scan_repo::lock_scan_starts(&mut tx, project_id).await?;
+    // Re-checked under the lock: a concurrent continuation or a scan that finished meanwhile
+    // (reasons 5 and 6) and the cap. `scans_continues_uq` is the last line (§ 32.3).
+    if let Some(r) =
+        continuation::static_reason(&mut tx, &earlier, OffsetDateTime::now_utc()).await?
+    {
+        return Err(continue_refusal(r));
+    }
+    check_daily_cap(&mut tx, who, project_id, earlier.kind, cap).await?;
+    let (row, pending) = create_scan(state, &mut tx, &new).await?;
+    audit::record(
+        &mut *tx,
+        ctx,
+        &AuditEvent::new(who.actor(), actions::SCAN_CONTINUE)
+            .target("scan", row.id)
+            .summary(json!({
+                "project_id": project_id,
+                "kind": row.kind,
+                "continues_scan_id": earlier.id,
+                "chain_root_id": row.chain_root_id,
+                "commit_sha": row.commit_sha,
+                "cost_ceiling_micros": row.cost_ceiling_micros,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    state.emit([pending]);
+    scan_view(state, &row, who.is_admin()).await
 }
 
 /// `scans.cancel` — resolver. Sets the cancel request; the worker stops the scan at the next
@@ -630,13 +864,25 @@ pub async fn usage(
         .await?
         .ok_or_else(AppError::not_found)?;
     let rows = scan_repo::usage(&state.pool, p.id).await?;
+    // § 33.7: members see classes, statuses and counts; the provider's (sanitised) words go to
+    // global administrators only.
+    let admin = who.is_admin();
+    let failures = scan_repo::call_failures(&state.pool, p.id).await?;
     Ok(ScanUsage {
         scan_id: p.id,
         rows: rows
             .into_iter()
             .map(|u| UsageRow {
                 agent_group: u.agent_group,
+                // § 34.17: the model's place in the group and the tasks it answered.
+                role: usage_role(
+                    &scan.config_snapshot,
+                    u.agent_group,
+                    u.model_id,
+                    u.chain_position,
+                ),
                 model_name: u.model_name,
+                tasks: u.tasks,
                 calls: u.calls,
                 input_tokens: u.input_tokens,
                 output_tokens: u.output_tokens,
@@ -645,6 +891,18 @@ pub async fn usage(
             })
             .collect(),
         budget: budget(&scan),
+        failures: failures
+            .into_iter()
+            .map(|f| CallFailureRow {
+                agent_group: f.agent_group,
+                model_name: f.model_name,
+                error_class: f.error_class,
+                http_status: f.http_status,
+                calls: f.calls,
+                last_at: f.last_at,
+                message: if admin { f.message } else { None },
+            })
+            .collect(),
     })
 }
 
@@ -676,6 +934,11 @@ pub async fn llm_calls(
                 prompt_version: r.call.prompt_version,
                 attempt: r.call.attempt,
                 outcome: r.call.outcome,
+                chain_position: r.call.chain_position,
+                trial: r.call.trial,
+                error_class: r.call.error_class,
+                http_status: r.call.http_status,
+                error_message: r.call.error_message,
                 input_tokens: r.call.input_tokens,
                 output_tokens: r.call.output_tokens,
                 cost_micros: r.call.cost_micros,

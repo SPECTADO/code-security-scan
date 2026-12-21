@@ -121,6 +121,8 @@ export function createScanMock(ctx) {
       id: randomUUID(),
       project_id: p.id,
       kind: "full",
+      continues_scan_id: null,
+      chain_root_id: null,
       target_finding_id: null,
       trigger: "manual",
       requested_by: null,
@@ -130,6 +132,9 @@ export function createScanMock(ctx) {
       status: "completed",
       phase: "done",
       partial_reasons: [],
+      llm_refusals: [],
+      model_switches: [],
+      failures: [],
       error: null,
       error_code: null,
       cancel_requested_at: null,
@@ -154,7 +159,111 @@ export function createScanMock(ctx) {
     return s;
   }
 
-  const listItem = (s) => ({
+  // --- continuation (§ 32): one function decides, as on the server -----------------------------
+
+  const DAY = 86400000;
+  const continuedBy = (s) => scans.find((x) => x.continues_scan_id === s.id) ?? null;
+  const rootOf = (s) => {
+    let r = s;
+    while (r.continues_scan_id) r = scans.find((x) => x.id === r.continues_scan_id) ?? r;
+    return r;
+  };
+  const chainLinks = (s) => {
+    const links = [];
+    for (let c = rootOf(s); c; c = continuedBy(c)) links.push(c);
+    return links;
+  };
+  function chainOf(s) {
+    if (!s.continues_scan_id && !continuedBy(s)) return null;
+    const links = chainLinks(s);
+    const sum = (f) => links.reduce((n, x) => n + f(x), 0);
+    return {
+      root_scan_id: links[0].id,
+      links: links.map((x) => ({
+        id: x.id,
+        status: x.status,
+        partial_reasons: x.partial_reasons,
+        created_at: x.created_at,
+        finished_at: x.finished_at,
+      })),
+      totals: {
+        cost_spent_micros: sum((x) => x.budget.cost_spent_micros),
+        cost_incomplete: links.some((x) => x.budget.cost_incomplete),
+        tokens_in: sum((x) => x.budget.tokens_in),
+        tokens_out: sum((x) => x.budget.tokens_out),
+        llm_calls: sum((x) => Math.round(x.budget.cost_spent_micros / 25_000)),
+        duration_seconds: sum((x) =>
+          x.finished_at
+            ? Math.round((Date.parse(x.finished_at) - Date.parse(x.started_at)) / 1000)
+            : 0,
+        ),
+        findings_new: sum((x) => x.delta?.new ?? 0),
+      },
+    };
+  }
+  /** § 32.4 in the server's order; `null` for kinds that are never continued. */
+  function continuationOf(u, s) {
+    if (!["full", "quick"].includes(s.kind)) return null;
+    const project = projects.find((p) => p.id === s.project_id);
+    const base = availabilityOf(u, project, s.kind);
+    const out = {
+      scan_id: s.id,
+      kind: s.kind,
+      available: false,
+      reason: null,
+      group: null,
+      retry_after_seconds: null,
+      used_today: base.used_today,
+      daily_cap: base.daily_cap,
+      continuable_until: s.finished_at
+        ? new Date(Date.parse(s.finished_at) + 14 * DAY).toISOString()
+        : null,
+    };
+    const no = (reason, extra = {}) => ({ ...out, reason, ...extra });
+    if (access(u, project) === "reader") return no("not_allowed");
+    if (!["partial", "failed"].includes(s.status)) return no("not_unfinished");
+    if (s.status === "failed" && s.phases.find((x) => x.phase === "plan")?.status !== "done")
+      return no("no_usable_work");
+    if (continuedBy(s)) return no("already_continued");
+    const chain = new Set(chainLinks(s).map((x) => x.id));
+    // "Later" counts from the chain's first scan: every link scans that scan's commit.
+    const since = Date.parse(rootOf(s).created_at);
+    if (
+      scans.some(
+        (x) =>
+          x.project_id === s.project_id &&
+          x.branch === s.branch &&
+          !chain.has(x.id) &&
+          Date.parse(x.created_at) > since &&
+          ["completed", "partial"].includes(x.status),
+      )
+    )
+      return no("superseded");
+    if (s.finished_at && Date.now() > Date.parse(s.finished_at) + 14 * DAY) return no("too_old");
+    if (s.pruned) return no("data_pruned");
+    if (!base.available) {
+      return no(base.reason, { group: base.group, retry_after_seconds: base.retry_after_seconds });
+    }
+    return { ...out, available: true };
+  }
+  /** The newest scan of the project that could be continued apart from momentary reasons. */
+  function continuableOf(u, project) {
+    const momentary = [
+      "not_allowed",
+      "project_not_ready",
+      "cap_reached",
+      "no_connector",
+      "no_usable_models",
+      "scan_active",
+    ];
+    for (const s of scans.filter((x) => x.project_id === project.id)) {
+      const c = continuationOf(u, s);
+      if (c && (c.available || momentary.includes(c.reason))) return c;
+    }
+    return null;
+  }
+
+  const listItem = (s, u) => ({
     id: s.id,
     project_id: s.project_id,
     kind: s.kind,
@@ -168,13 +277,21 @@ export function createScanMock(ctx) {
     budget: s.budget,
     findings_delta: s.delta ?? null,
     threat_model_unapproved: s.threat_model_unapproved,
+    continues_scan_id: s.continues_scan_id,
+    continued_by_scan_id: continuedBy(s)?.id ?? null,
+    continuation: u ? continuationOf(u, s) : null,
     created_at: s.created_at,
     started_at: s.started_at,
     finished_at: s.finished_at,
   });
-  const scanView = (s) => {
-    const { gaps: _g, delta: _d, timer: _t, ...rest } = s;
-    return rest;
+  const scanView = (s, u) => {
+    const { gaps: _g, delta: _d, timer: _t, pruned: _p, failures: _f, usage_rows: _u, ...rest } = s;
+    return {
+      ...rest,
+      continued_by_scan_id: continuedBy(s)?.id ?? null,
+      chain: chainOf(s),
+      continuation: u ? continuationOf(u, s) : null,
+    };
   };
 
   // --- findings ---------------------------------------------------------------------------
@@ -552,6 +669,173 @@ test("quote in customer breaks out of the string", async () => {
       delta: { new: 0, fixed: 0, regressions: 0, open: 7 },
       finished_at: ago(2.98),
     });
+    // project 1: a finished scan during which a model was taken out of rotation and a backup took
+    // over (ADR 0049, § 34.17): the switches as the server sends them, and the usage by role.
+    const sw = (at, agent_group, kind, f) => ({
+      at,
+      agent_group,
+      kind,
+      from_model_id: null,
+      from_model_name: null,
+      from_role: null,
+      to_model_id: null,
+      to_model_name: null,
+      to_role: null,
+      error_class: null,
+      http_status: null,
+      cause: null,
+      out_until: null,
+      ...f,
+    });
+    mkScan(p0, {
+      branch: "release/3.1-failover",
+      created_at: ago(0.4),
+      started_at: ago(0.4),
+      finished_at: ago(0.3),
+      status: "completed",
+      budget: budget(4.8),
+      phases: phaseList("cleanup", "all", 140),
+      requested_by: ref(alice?.id),
+      model_switches: [
+        sw(ago(0.37), "hunters", "switched", {
+          from_model_id: randomUUID(),
+          from_model_name: "claude-sonnet-4",
+          from_role: "primary",
+          to_model_id: randomUUID(),
+          to_model_name: "gpt-4.1",
+          to_role: "backup_1",
+          error_class: "insufficient_credit",
+          http_status: 402,
+          cause: "connector",
+        }),
+        sw(ago(0.33), "critic", "switched", {
+          from_model_id: randomUUID(),
+          from_model_name: "claude-sonnet-4",
+          from_role: "primary",
+          to_model_id: randomUUID(),
+          to_model_name: "gpt-4.1",
+          to_role: "backup_1",
+          error_class: "timeout",
+          cause: "model",
+          out_until: ago(0.32),
+        }),
+        sw(ago(0.31), "hunters", "restored", {
+          from_model_name: "gpt-4.1",
+          from_role: "backup_1",
+          to_model_name: "claude-sonnet-4",
+          to_role: "primary",
+        }),
+        sw(ago(0.305), "decision", "decision_fixed_rule", {}),
+      ],
+      usage_rows: [
+        ["hunters", "claude-sonnet-4", "primary", 164, 61, 6, 0.4],
+        ["hunters", "gpt-4.1", "backup_1", 97, 38, 0, 0.2],
+        ["critic", "claude-sonnet-4", "primary", 41, 22, 1, 0.12],
+        ["critic", "gpt-4.1", "backup_1", 18, 9, 0, 0.06],
+        ["mapping", "claude-sonnet-4", "primary", 6, 3, 0, 0.08],
+        ["planner", "gpt-4.1-mini", "primary", 14, 7, 0, 0.04],
+        ["reporter", "claude-haiku-4.5", "primary", 9, 4, 0, 0.03],
+      ],
+    });
+    // project 1: the model provider ran out of credit during the night (ADR 0047): the scan ended
+    // partial with `llm_refused`, nothing was verified after that, and it can be continued
+    const spareConnectorId = randomUUID();
+    const refusedScan = mkScan(p0, {
+      branch: "release/3.0",
+      created_at: ago(0.9),
+      started_at: ago(0.9),
+      finished_at: ago(0.62),
+      status: "partial",
+      partial_reasons: ["llm_refused"],
+      budget: budget(2.1, 0.2),
+      phases: phaseList("report", "partial", 1300),
+      requested_by: ref(alice?.id),
+      gaps: true,
+      model_switches: [
+        sw(ago(0.64), "hunters", "group_exhausted", {
+          from_model_id: randomUUID(),
+          from_model_name: "openai/gpt-5",
+          from_role: "primary",
+          error_class: "insufficient_credit",
+          http_status: 402,
+          cause: "connector",
+        }),
+      ],
+      llm_refusals: [
+        {
+          connector_id: spareConnectorId,
+          model_id: null,
+          model_name: null,
+          error_class: "insufficient_credit",
+        },
+        {
+          connector_id: spareConnectorId,
+          model_id: randomUUID(),
+          model_name: "anthropic/claude-haiku-4",
+          error_class: "model_not_found",
+        },
+      ],
+      failures: [
+        {
+          agent_group: "hunters",
+          model_name: "openai/gpt-5",
+          error_class: "insufficient_credit",
+          http_status: 402,
+          calls: 5214,
+          last_at: ago(0.62),
+          message:
+            "Insufficient credits. This account never purchased credits. Make sure your key is on the correct account or org, and if so, purchase more at https://openrouter.ai/settings/credits",
+        },
+        {
+          agent_group: "critic",
+          model_name: "openai/gpt-5",
+          error_class: "insufficient_credit",
+          http_status: 402,
+          calls: 38,
+          last_at: ago(0.63),
+          message:
+            "Insufficient credits. This account never purchased credits. Make sure your key is on the correct account or org, and if so, purchase more at https://openrouter.ai/settings/credits",
+        },
+        {
+          agent_group: "planner",
+          model_name: "anthropic/claude-haiku-4",
+          error_class: "model_not_found",
+          http_status: 404,
+          calls: 3,
+          last_at: ago(0.85),
+          message: "No endpoints found for anthropic/claude-haiku-4.",
+        },
+        {
+          agent_group: "first_pass",
+          model_name: "openai/gpt-5",
+          error_class: "rate_limited",
+          http_status: 429,
+          calls: 12,
+          last_at: ago(0.8),
+          message: "Rate limit exceeded: too many requests per minute.",
+        },
+        {
+          agent_group: "hunters",
+          model_name: "openai/gpt-5",
+          error_class: null,
+          http_status: null,
+          calls: 6,
+          last_at: ago(0.88),
+          message: null,
+        },
+      ],
+      summary: {
+        new: 1,
+        fixed: 0,
+        regressions: 0,
+        protected: 0,
+        needs_review: 14,
+        open: 3,
+        by_severity: { medium: 1 },
+      },
+      delta: { new: 1, fixed: 0, regressions: 0, open: 3 },
+    });
+    void refusedScan;
     // project 1: a tools-only scan (ADR 0042): no model was called, nothing was verified
     mkScan(p0, {
       kind: "tools_only",
@@ -564,6 +848,20 @@ test("quote in customer breaks out of the string", async () => {
       summary: toolsOnlySummary(),
       delta: { new: 5, fixed: 0, regressions: 0, open: 11 },
       finished_at: ago(0.49),
+    });
+    // ADR 0045: the system starts a tools-only scan as soon as a project is ready
+    mkScan(p0, {
+      kind: "tools_only",
+      trigger: "auto",
+      created_at: ago(30),
+      status: "completed",
+      budget: budget(0, 0, 0),
+      requested_by: null,
+      phases: toolsOnlyPhases(),
+      estimate: null,
+      summary: toolsOnlySummary(),
+      delta: { new: 4, fixed: 0, regressions: 0, open: 4 },
+      finished_at: ago(29.99),
     });
     p0.firstScan = sDone.id;
     p0.lastScan = sPartial.id;
@@ -1495,6 +1793,7 @@ test("quote in customer breaks out of the string", async () => {
       const state = modelState(project.id, groups);
       if (!state.hasConnector) return no("no_connector");
       if (state.missing) return no("no_usable_models", { group: state.missing });
+      if (state.outOfRotation) return no("models_out_of_rotation", { group: state.outOfRotation });
     }
     if (scans.some((x) => x.project_id === project.id && ["queued", "running"].includes(x.status)))
       return no("scan_active");
@@ -1592,16 +1891,17 @@ test("quote in customer breaks out of the string", async () => {
       if (p.before) items = items.filter((s) => Date.parse(s.created_at) < Date.parse(p.before));
       const slice = items.slice(0, limit);
       return {
-        items: slice.map(listItem),
+        items: slice.map((x) => listItem(x, u)),
         next_before: items.length > limit ? (slice.at(-1)?.created_at ?? null) : null,
       };
     },
-    "scans.get": ({ u, p }) => scanView(scanFor(u, p.id)),
+    "scans.get": ({ u, p }) => scanView(scanFor(u, p.id), u),
     "scans.availability": ({ u, p }) => {
       const project = projectFor(u, p.project_id);
       return {
         project_id: project.id,
         kinds: ["full", "quick", "tools_only"].map((k) => availabilityOf(u, project, k)),
+        continuable: continuableOf(u, project),
       };
     },
     "scans.start": ({ u, p }) => {
@@ -1638,7 +1938,50 @@ test("quote in customer breaks out of the string", async () => {
       });
       publishProject("scan.created", project, { project_id: project.id, scan_id: s.id });
       simulate(s, project);
-      return scanView(s);
+      return scanView(s, u);
+    },
+    "scans.continue": ({ u, p }) => {
+      const earlier = scanFor(u, p.scan_id);
+      const project = projectFor(u, earlier.project_id);
+      requireResolver(u, project);
+      const c = continuationOf(u, earlier);
+      if (!c?.available) {
+        const r = c?.reason ?? "kind_not_continuable";
+        if (r === "cap_reached")
+          throw err(429, "too_many_requests", { retry_after_seconds: c.retry_after_seconds });
+        if (r === "no_connector" || r === "no_usable_models")
+          throw err(400, "validation_failed", { fields: [{ field: "models", reason: r }] });
+        if (r === "scan_active") throw err(409, "conflict");
+        if (r === "project_not_ready")
+          throw err(400, "validation_failed", {
+            fields: [{ field: "repository", reason: "credential_required" }],
+          });
+        throw err(400, "validation_failed", { fields: [{ field: "scan_id", reason: r }] });
+      }
+      const s = mkScan(project, {
+        kind: earlier.kind,
+        branch: earlier.branch,
+        commit_sha: earlier.commit_sha,
+        continues_scan_id: earlier.id,
+        chain_root_id: rootOf(earlier).id,
+        created_at: now(),
+        started_at: now(),
+        status: "queued",
+        phase: "queued",
+        phases: [],
+        finished_at: null,
+        budget: budget(0, 0),
+        requested_by: ref(u.id),
+        summary: null,
+        delta: null,
+      });
+      publishProject("scan.created", project, {
+        project_id: project.id,
+        scan_id: s.id,
+        continues_scan_id: earlier.id,
+      });
+      simulate(s, project);
+      return scanView(s, u);
     },
     "scans.cancel": ({ u, p }) => {
       const s = scanFor(u, p.id);
@@ -1656,7 +1999,7 @@ test("quote in customer breaks out of the string", async () => {
         status: s.status,
         phase: s.phase,
       });
-      return scanView(s);
+      return scanView(s, u);
     },
     "scans.coverage": ({ u, p }) => {
       const s = scanFor(u, p.scan_id);
@@ -1694,9 +2037,11 @@ test("quote in customer breaks out of the string", async () => {
     "scans.usage": ({ u, p }) => {
       const s = scanFor(u, p.id);
       const spent = s.budget.cost_spent_micros;
-      const row = (agent_group, model_name, calls, share, failed = 0) => ({
+      const row = (agent_group, model_name, calls, share, failed = 0, role = "primary") => ({
         agent_group,
         model_name,
+        role,
+        tasks: Math.max(1, Math.round(calls / 3)),
         calls,
         input_tokens: Math.round(s.budget.tokens_in * share),
         output_tokens: Math.round(s.budget.tokens_out * share),
@@ -1708,14 +2053,21 @@ test("quote in customer breaks out of the string", async () => {
         rows:
           spent === 0
             ? []
-            : [
-                row("mapping", "claude-sonnet-4", 6, 0.08),
-                row("planner", "gpt-4.1-mini", 14, 0.04),
-                row("hunters", "gpt-4.1-mini", 212, 0.55, 3),
-                row("critic", "claude-sonnet-4", 41, 0.3, 1),
-                row("reporter", "claude-sonnet-4", 9, 0.03),
-              ],
+            : s.usage_rows
+              ? s.usage_rows.map(([g, m, role, calls, tasks, failed, share]) => ({
+                  ...row(g, m, calls, share, failed, role),
+                  tasks,
+                }))
+              : [
+                  row("mapping", "claude-sonnet-4", 6, 0.08),
+                  row("planner", "gpt-4.1-mini", 14, 0.04),
+                  row("hunters", "gpt-4.1-mini", 212, 0.55, 3),
+                  row("critic", "claude-sonnet-4", 41, 0.3, 1),
+                  row("reporter", "claude-sonnet-4", 9, 0.03),
+                ],
         budget: s.budget,
+        // Failed calls by reason; the provider's message only for administrators (§ 33.7).
+        failures: s.failures.map((f) => ({ ...f, message: u.role === "admin" ? f.message : null })),
       };
     },
     "scans.llm_calls": ({ u, p }) => {
@@ -1738,10 +2090,34 @@ test("quote in customer breaks out of the string", async () => {
         seed_applied: false,
         latency_ms: 2300,
         has_payload: false,
+        error_class: null,
+        http_status: null,
+        error_message: null,
         created_at: ago(1.95 - id / 10000),
+      });
+      const failed = (id, cls, status, message) => ({
+        ...mk(id, "hunters", "openai/gpt-5", "error"),
+        input_tokens: null,
+        output_tokens: null,
+        cost_micros: 0,
+        latency_ms: 96,
+        error_class: cls,
+        http_status: status,
+        error_message: message,
       });
       return {
         items: [
+          ...(s.failures.length > 0
+            ? [
+                failed(
+                  6,
+                  "insufficient_credit",
+                  402,
+                  "Insufficient credits. Purchase more at https://openrouter.ai/settings/credits",
+                ),
+                failed(5, "insufficient_credit", 402, null),
+              ]
+            : []),
           mk(3, "critic", "claude-sonnet-4", "ok"),
           mk(2, "hunters", "gpt-4.1-mini", "schema_invalid"),
           mk(1, "hunters", "gpt-4.1-mini", "ok"),
@@ -1960,7 +2336,7 @@ test("quote in customer breaks out of the string", async () => {
       publishProject("scan.created", project, { project_id: project.id, scan_id: s.id });
       simulate(s, project);
       touch(f, project);
-      return scanView(s);
+      return scanView(s, u);
     },
     "findings.severity.propose": ({ u, p }) => {
       const [f, project] = findFinding(u, p);
@@ -2119,6 +2495,208 @@ test("quote in customer breaks out of the string", async () => {
     },
   };
 
+  /**
+   * Seed of § 32 on the project "Infrastructure" (one branch per state, because a newer finished
+   * scan of the same branch supersedes an older one): the demo of every answer of `continuation`.
+   */
+  function seedContinuation() {
+    const p = projects[5];
+    if (!p) return;
+    const alice = byName("alice");
+    p.firstScan = null;
+    const quickPhases = () =>
+      phaseList("cleanup", "all", 30).map((x) =>
+        ["prepare", "mapping", "isotest"].includes(x.phase)
+          ? { ...x, status: "skipped", detail: { reason: "quick" } }
+          : x,
+      );
+    const partial = (branch, days, o = {}) =>
+      mkScan(p, {
+        branch,
+        created_at: ago(days),
+        started_at: ago(days),
+        finished_at: ago(days - 0.1),
+        status: "partial",
+        partial_reasons: ["budget_exhausted"],
+        budget: budget(9.6, 0.4, 10 * USD),
+        phases: phaseList("report", "partial", days * 1440),
+        requested_by: ref(alice?.id),
+        gaps: true,
+        summary: {
+          new: 2,
+          fixed: 0,
+          regressions: 0,
+          protected: 0,
+          needs_review: 0,
+          open: 2,
+          by_severity: { high: 1, medium: 1 },
+        },
+        delta: { new: 2, fixed: 0, regressions: 0, open: 2 },
+        ...o,
+      });
+    // eligible: partial full scan with candidates waiting for the Critic
+    const full = partial(p.default_branch, 0.2);
+    for (const [title, status] of [
+      ["Open redirect in login callback", "unverified_budget"],
+      ["Path traversal in file download", "unverified_budget"],
+      ["Weak token generation", "unverified_time"],
+    ])
+      candidates.push({
+        id: randomUUID(),
+        scan_id: full.id,
+        agent_class: "injection",
+        cwe: "CWE-22",
+        title,
+        file_path: "src/files/download.ts",
+        symbol: null,
+        start_line: 14,
+        end_line: 18,
+        claim: "Not reached by the Critic before the ceiling.",
+        status,
+        finding_id: null,
+        created_at: ago(0.15),
+      });
+    // eligible: partial quick scan
+    partial("release/2.1", 0.4, {
+      kind: "quick",
+      partial_reasons: ["llm_unreachable"],
+      budget: budget(0.3, 0, 10 * USD),
+      phases: quickPhases(),
+      estimate: null,
+      gaps: false,
+      summary: {
+        new: 1,
+        fixed: 0,
+        regressions: 0,
+        protected: 0,
+        needs_review: 3,
+        open: 4,
+        by_severity: { medium: 1 },
+      },
+      delta: { new: 1, fixed: 0, regressions: 0, open: 4 },
+    });
+    // already continued: a partial scan and its finished continuation (the chain of two)
+    const root = partial("release/2.0", 3);
+    const cont = partial("release/2.0", 2.5, {
+      status: "completed",
+      partial_reasons: [],
+      budget: budget(5.2, 0, 10 * USD),
+      phases: phaseList("cleanup", "all", 2.5 * 1440),
+      commit_sha: root.commit_sha,
+      continues_scan_id: root.id,
+      chain_root_id: root.id,
+      delta: { new: 3, fixed: 0, regressions: 0, open: 5 },
+      finished_at: ago(2.45),
+    });
+    cont.gaps = false;
+    // superseded: a newer completed scan of the same branch
+    partial("release/1.8", 6);
+    mkScan(p, {
+      branch: "release/1.8",
+      created_at: ago(4),
+      finished_at: ago(3.9),
+      status: "completed",
+      budget: budget(6.1, 0, 10 * USD),
+      requested_by: ref(alice?.id),
+      summary: {
+        new: 1,
+        fixed: 0,
+        regressions: 0,
+        protected: 0,
+        needs_review: 0,
+        open: 1,
+        by_severity: { low: 1 },
+      },
+      delta: { new: 1, fixed: 0, regressions: 0, open: 1 },
+    });
+    // too old: ended 20 days ago
+    partial("release/1.7", 20);
+    // failed before it made a plan: nothing to continue
+    mkScan(p, {
+      branch: "hotfix/auth",
+      created_at: ago(1.2),
+      finished_at: ago(1.19),
+      status: "failed",
+      phase: "index",
+      phases: phaseList("index", "stop", 1.2 * 1440),
+      error_code: "index_failed",
+      error: "indexer exited with status 2",
+      budget: budget(0, 0, 10 * USD),
+      requested_by: ref(alice?.id),
+      delta: null,
+    });
+    // failed after the plan: continuable, with the commit that is no longer reachable shown on a run
+    mkScan(p, {
+      branch: "feature/export",
+      created_at: ago(1.4),
+      finished_at: ago(1.3),
+      status: "failed",
+      phase: "hunt",
+      phases: phaseList("hunt", "stop", 1.4 * 1440).map((x) =>
+        x.phase === "plan" ? { ...x, status: "done" } : x,
+      ),
+      error_code: "internal",
+      error: "worker restarted three times",
+      budget: budget(3.1, 0, 10 * USD),
+      requested_by: ref(alice?.id),
+      delta: null,
+    });
+    // tools-only: never continued
+    mkScan(p, {
+      kind: "tools_only",
+      branch: "tools/only",
+      created_at: ago(0.95),
+      finished_at: ago(0.94),
+      status: "completed",
+      budget: budget(0, 0, 0),
+      phases: phaseList("cleanup", "all", 60).map((x) =>
+        SKIPPED_IN_TOOLS_ONLY.includes(x.phase) ? { ...x, status: "skipped" } : x,
+      ),
+      estimate: null,
+      requested_by: ref(alice?.id),
+      summary: {
+        new: 1,
+        fixed: 0,
+        regressions: 0,
+        protected: 0,
+        needs_review: 0,
+        open: 1,
+        by_severity: { low: 1 },
+      },
+      delta: { new: 1, fixed: 0, regressions: 0, open: 1 },
+    });
+    // cap reached for everyone but administrators: the project has used the daily cap of 4 manual
+    // full/quick scans (the two above are two of them), so alice and carol see "cap reached"
+    for (const [branch, days] of [
+      ["ci/nightly-a", 0.9],
+      ["ci/nightly-b", 0.85],
+    ])
+      mkScan(p, {
+        kind: "quick",
+        branch,
+        created_at: ago(days),
+        finished_at: ago(days - 0.01),
+        status: "completed",
+        budget: budget(0.4, 0, 10 * USD),
+        phases: quickPhases(),
+        estimate: null,
+        requested_by: ref(alice?.id),
+        summary: {
+          new: 0,
+          fixed: 0,
+          regressions: 0,
+          protected: 0,
+          needs_review: 0,
+          open: 0,
+          by_severity: {},
+        },
+        delta: { new: 0, fixed: 0, regressions: 0, open: 0 },
+      });
+    p.firstScan = full.id;
+    p.lastScan = full.id;
+  }
+
   seed();
+  seedContinuation();
   return { methods, fallbackMethods };
 }

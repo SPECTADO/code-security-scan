@@ -521,4 +521,5 @@ export interface UpdateGithubCredentialParams {
 }
 
 // Stage-2 wire types live in their own file; re-exported so features import from one place.
+export * from "./types.onboarding";
 export * from "./types.stage2";

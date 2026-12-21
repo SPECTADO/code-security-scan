@@ -1,7 +1,8 @@
 //! Authorisation of every stage-2 method (`docs/design/stage2.md` § 21.1, § 29 WP8): for each
 //! method an admin, a resolver, a reader and a non-member of the project call it with the wire
 //! contract fixture's params (ids pointing at real rows); denied roles get exactly `forbidden`
-//! (or `not_found` for a non-member), allowed roles get past every guard (no 401/403/404/500/501).
+//! (or `not_found` for a non-member), allowed roles get past every guard (no 401/403/404/500/501;
+//! a skeleton (`api::ws::methods::is_pending`) answers exactly `501 not_implemented`).
 //! A stale step-up refuses the methods that need one; an unauthenticated client never gets a
 //! socket. Further guards owed from the WP1 gate: ids of another project are `not_found`, and
 //! conditional step-up fires whenever a guarded field is sent. Needs PostgreSQL
@@ -46,6 +47,8 @@ struct Ids {
     model: Uuid,
     model_del: Uuid,
     call: i64,
+    probe_run: Uuid,
+    proposal: Uuid,
 }
 
 async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
@@ -170,8 +173,8 @@ async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
         );
     }
     sqlx::query(
-        "INSERT INTO agent_group_configs (project_id, agent_group, fallback_models) \
-         VALUES ($1, 'mapping', ARRAY[$2]::uuid[])",
+        "INSERT INTO agent_group_configs (project_id, agent_group, primary_model_id) \
+         VALUES ($1, 'mapping', $2)",
     )
     .bind(project)
     .bind(models[0])
@@ -197,6 +200,31 @@ async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
     .execute(pool)
     .await
     .unwrap();
+    // A finished probe run and a ready proposal with content (§ 30.7, § 30.10), so the admin
+    // calls that address them get past the lookup.
+    let probe_run: Uuid = one(
+        "INSERT INTO llm_probe_runs (status, model_ids, groups, probe_version, cost_ceiling_micros, \
+           finished_at) VALUES ('completed', ARRAY[$1]::uuid[], ARRAY['critic'], 1, 0, now()) RETURNING id",
+    )
+    .bind(models[0])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let proposal_content = json!({
+        "schema": "llm_setup_proposal.v1",
+        "groups": [{"agent_group": "critic", "fallback_models": [models[0]], "candidates": [],
+                    "warnings": []}]
+    });
+    let proposal: Uuid = one(
+        "INSERT INTO llm_setup_proposals (status, method, probe_run_id, groups, rank_rule_version, \
+           catalogue_version, content, finished_at) \
+         VALUES ('ready', 'rule', $1, ARRAY['critic'], 1, '2026-12-20', $2, now()) RETURNING id",
+    )
+    .bind(probe_run)
+    .bind(&proposal_content)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     Ids {
         project,
         scan,
@@ -214,6 +242,8 @@ async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
         model: models[0],
         model_del: models[1],
         call,
+        probe_run,
+        proposal,
     }
 }
 
@@ -233,6 +263,7 @@ fn id_for(method: &str, ids: &Ids) -> Uuid {
         m if m.starts_with("llm_connectors.") => ids.connector,
         "llm_models.delete" => ids.model_del,
         m if m.starts_with("llm_models.") => ids.model,
+        "llm_probe.get" => ids.probe_run,
         _ => Uuid::new_v4(),
     }
 }
@@ -255,6 +286,10 @@ fn params_for(method: &str, fixture: &Value, ids: &Ids) -> Value {
             "version_id" | "from" => *v = json!(ids.version),
             "to" | "base_version_id" => *v = json!(ids.approved),
             "call_id" => *v = json!(ids.call),
+            "proposal_id" => *v = json!(ids.proposal),
+            "probe_run_id" => *v = json!(ids.probe_run),
+            "model_id" => *v = json!(ids.model),
+            "model_ids" => *v = json!([ids.model]),
             "id" => *v = json!(id_for(method, ids)),
             _ => {}
         }
@@ -350,7 +385,7 @@ async fn every_stage2_method_enforces_its_access_rule() {
     let stage2: Vec<_> = api::ws::methods::all().filter(|m| m.stage == 2).collect();
     assert_eq!(
         stage2.len(),
-        59,
+        79,
         "stage-2 method count changed: update this test and the design"
     );
 
@@ -360,7 +395,12 @@ async fn every_stage2_method_enforces_its_access_rule() {
         let want = expected(m.access, m.name);
         for (i, client) in clients.iter_mut().enumerate() {
             let r = client.call(m.name, params.clone()).await;
+            let pending = api::ws::methods::is_pending(m.name);
             let ok = match want[i] {
+                // A skeleton (§ 29.2): past every guard, then exactly `not_implemented`.
+                Pass if pending => {
+                    r.status == 501 && r.code().as_deref() == Some("not_implemented")
+                }
                 Pass => passed(&r),
                 Deny(status, code) => r.status == status && r.code().as_deref() == Some(code),
             };
@@ -373,6 +413,27 @@ async fn every_stage2_method_enforces_its_access_rule() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+
+    // The wizard's methods are gone (§ 34.15, § 34.16): renamed or replaced, never answered.
+    for gone in [
+        "llm_setup.get",
+        "llm_setup.update",
+        "llm_setup.propose",
+        "llm_setup.proposal",
+        "llm_setup.apply",
+        "llm_probe.start",
+        "llm_probe.cancel",
+        "llm_probe.latest",
+    ] {
+        assert!(!api::ws::methods::is_known(gone), "{gone}");
+        let r = clients[3].call(gone, json!({})).await;
+        assert_eq!(
+            r.code().as_deref(),
+            Some("unknown_method"),
+            "{gone}: {}",
+            r.text()
+        );
+    }
 
     // A stale step-up: unconditional and triggered conditional re-auth fail first, everything
     // else still passes the guards.

@@ -33,6 +33,8 @@ use crate::state::AppState;
 use crate::validate::{self, Validator};
 
 /// Most egress hosts per list (global 200, project 100: the CHECKs of § 3.3).
+/// Highest profile model-layer ceiling (USD 100; § 31.8, the migration's CHECK).
+const PROFILE_CEILING_MAX: i64 = 100_000_000;
 const MAX_GLOBAL_EGRESS: usize = 200;
 const MAX_PROJECT_EGRESS: usize = 100;
 /// Most deprioritised path globs.
@@ -93,6 +95,8 @@ fn dto(
         manual_scans_per_day: row.manual_scans_per_day,
         reverify_per_day: row.reverify_per_day,
         tools_only_scans_per_day: row.tools_only_scans_per_day,
+        profile_ceiling_micros: row.profile_ceiling_micros,
+        auto_first_scan: row.auto_first_scan,
         updated_by: user_ref(users, row.updated_by),
         updated_at: row.updated_at,
     }
@@ -120,6 +124,8 @@ fn settings_fields(r: &ScanSettingsRow) -> Map<String, Value> {
         "manual_scans_per_day": r.manual_scans_per_day,
         "reverify_per_day": r.reverify_per_day,
         "tools_only_scans_per_day": r.tools_only_scans_per_day,
+        "profile_ceiling_micros": r.profile_ceiling_micros,
+        "auto_first_scan": r.auto_first_scan,
     });
     match v {
         Value::Object(m) => m,
@@ -187,6 +193,12 @@ fn validate_settings(p: &UpdateScanSettingsRequest) -> AppResult<()> {
             .is_none_or(|d| (0..=1000).contains(&d)),
         "tools_only_scans_per_day",
         "out_of_range",
+    )
+    .check(
+        p.profile_ceiling_micros
+            .is_none_or(|c| (0..=PROFILE_CEILING_MAX).contains(&c)),
+        "profile_ceiling_micros",
+        "out_of_range",
     );
     if let Some(h) = &p.egress_hosts {
         check_hosts(&mut v, "egress_hosts", h, MAX_GLOBAL_EGRESS);
@@ -226,6 +238,8 @@ pub async fn put(
         manual_scans_per_day: p.manual_scans_per_day,
         reverify_per_day: p.reverify_per_day,
         tools_only_scans_per_day: p.tools_only_scans_per_day,
+        profile_ceiling_micros: p.profile_ceiling_micros,
+        auto_first_scan: p.auto_first_scan,
     };
     let mut tx = state.pool.begin().await?;
     let change = settings::update(&mut tx, &patch, who.user.id).await?;
@@ -278,10 +292,7 @@ pub(crate) async fn decision_gate_passed(
     else {
         return Ok(false);
     };
-    let Some(model_id) = cfg.fallback_models.first() else {
-        return Ok(false);
-    };
-    let Some(model) = llm_models::get(pool, *model_id).await? else {
+    let Some(model) = llm_models::get(pool, cfg.primary_model_id).await? else {
         return Ok(false);
     };
     let Some(digest) = model.weights_digest.as_deref() else {
@@ -337,6 +348,7 @@ async fn project_dto(
         manual_scans_per_day: eff.manual_scans_per_day,
         reverify_per_day: eff.reverify_per_day,
         tools_only_scans_per_day: eff.tools_only_scans_per_day,
+        profile_ceiling_micros: eff.profile_ceiling_micros,
     };
     let admin_part = |r: Option<&ProjectScanConfigRow>| {
         admin.then(|| ProjectScanConfigAdmin {
@@ -361,6 +373,7 @@ async fn project_dto(
             manual_scans_per_day: r.manual_scans_per_day,
             reverify_per_day: r.reverify_per_day,
             tools_only_scans_per_day: r.tools_only_scans_per_day,
+            profile_ceiling_micros: r.profile_ceiling_micros,
             submodules: r.submodules,
             admin: admin_part(Some(r)),
             effective,
@@ -383,6 +396,7 @@ async fn project_dto(
             manual_scans_per_day: None,
             reverify_per_day: None,
             tools_only_scans_per_day: None,
+            profile_ceiling_micros: None,
             submodules: api_types::settings::SubmoduleMode::List,
             admin: admin_part(None),
             effective,
@@ -475,6 +489,13 @@ fn validate_project(p: &UpdateProjectScanConfigRequest) -> AppResult<()> {
             .is_none_or(|d| (0..=1000).contains(&d)),
         "tools_only_scans_per_day",
         "out_of_range",
+    )
+    .check(
+        p.profile_ceiling_micros
+            .flatten()
+            .is_none_or(|c| (0..=PROFILE_CEILING_MAX).contains(&c)),
+        "profile_ceiling_micros",
+        "out_of_range",
     );
     if let Some(h) = &p.extra_egress_hosts {
         check_hosts(&mut v, "extra_egress_hosts", h, MAX_PROJECT_EGRESS);
@@ -521,6 +542,7 @@ fn project_fields(r: Option<&ProjectScanConfigRow>) -> Map<String, Value> {
         "manual_scans_per_day": r.manual_scans_per_day,
         "reverify_per_day": r.reverify_per_day,
         "tools_only_scans_per_day": r.tools_only_scans_per_day,
+        "profile_ceiling_micros": r.profile_ceiling_micros,
         "submodules": r.submodules,
     });
     match v {
@@ -570,6 +592,7 @@ pub async fn project_put(
         manual_scans_per_day: req.manual_scans_per_day,
         reverify_per_day: req.reverify_per_day,
         tools_only_scans_per_day: req.tools_only_scans_per_day,
+        profile_ceiling_micros: req.profile_ceiling_micros,
         submodules: req.submodules,
     };
     let mut tx = state.pool.begin().await?;

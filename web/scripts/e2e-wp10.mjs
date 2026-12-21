@@ -87,7 +87,7 @@ export async function runScansAndFindings(h, projectPath) {
       "Regressions",
       "Needs review",
       "Open findings by severity",
-      "Skipped",
+      "Not run in this scan",
     ]) {
       if (!text.includes(want)) throw new Error(`missing "${want}"`);
     }
@@ -259,7 +259,7 @@ export async function runScansAndFindings(h, projectPath) {
   // --- tools-only scan and unverified findings (ADR 0042, ADR 0043) --------------------------------
 
   const setConnectorsEnabled = async (on) => {
-    await navigate(`${BASE}/admin/llm`, "LLM connectors");
+    await navigate(`${BASE}/admin/llm`, "LLM settings");
     const names = await evaluate(
       "[...document.querySelectorAll(\"button[aria-label^='Actions for connector ']\")].map((b) => b.getAttribute('aria-label').slice('Actions for connector '.length))",
     );

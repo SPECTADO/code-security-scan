@@ -14,25 +14,11 @@ use crate::http::{Reply, TransportError};
 use crate::secret::ApiKey;
 use crate::{CallContext, LlmError};
 
-/// Longest provider message kept in an error (provider text is untrusted and may be long).
-const MAX_MESSAGE: usize = 300;
-
-/// Makes a provider-supplied message safe to keep: the key scrubbed, control characters
-/// removed, length bounded.
+/// Makes a provider-supplied message safe to keep (§ 33.2): the key scrubbed, key-like strings
+/// redacted, URLs cut to scheme and host, control characters removed, length bounded
+/// ([`crate::provider_error::sanitize`]).
 pub(crate) fn clean_message(raw: &str, key: Option<&ApiKey>) -> String {
-    let scrubbed = match key {
-        Some(k) => k.scrub(raw),
-        None => raw.to_owned(),
-    };
-    let mut out: String = scrubbed
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MAX_MESSAGE)
-        .collect();
-    if scrubbed.chars().count() > MAX_MESSAGE {
-        out.push('…');
-    }
-    out
+    crate::provider_error::sanitize(raw, key)
 }
 
 pub(crate) fn transport_error(e: TransportError) -> LlmError {
@@ -66,10 +52,21 @@ pub(crate) fn error_message(body: Option<&Value>) -> String {
     "no error details".into()
 }
 
-/// Classifies a non-success status (§ 4.4): 429 rate limited (with `Retry-After`), 408 and 5xx
-/// transient, 413 and recognised context overflows `ContextOverflow`, everything else
-/// rejected (not retried on the same model).
+/// Classifies a non-success status (§ 4.4, § 33.2): a provider body that names missing credit,
+/// moderation or an unknown model gives [`LlmError::Provider`] with that class (not retried);
+/// otherwise 429 rate limited (with `Retry-After`), 408 and 5xx transient, 413 and recognised
+/// context overflows `ContextOverflow`, everything else rejected (not retried on the same model).
 pub(crate) fn status_error(reply: &Reply, message: String, context_overflow: bool) -> LlmError {
+    if (400..=499).contains(&reply.status)
+        && let Some(class) =
+            crate::provider_error::provider_signal(reply.status, reply.json().as_ref(), &message)
+    {
+        return LlmError::Provider {
+            status: reply.status,
+            class,
+            message,
+        };
+    }
     match reply.status {
         429 => LlmError::RateLimited {
             retry_after_ms: reply.retry_after.map(|d| d.as_millis() as u64),
@@ -137,7 +134,10 @@ mod tests {
         assert!(!m.contains("sk-abcdef123456"));
         assert!(!m.contains('\n'));
         let long = "x".repeat(1000);
-        assert!(clean_message(&long, None).chars().count() <= MAX_MESSAGE + 1);
+        assert!(
+            clean_message(&long, None).chars().count()
+                <= crate::provider_error::MAX_MESSAGE_CHARS + 1
+        );
     }
 
     #[test]

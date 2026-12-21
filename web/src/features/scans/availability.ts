@@ -55,7 +55,18 @@ export function reasonView(
           isAdmin ? "scans.unavail.no_usable_models" : "scans.unavail.no_usable_models_member",
           { group: groupLabel(t, a.group) },
         ),
-        fix: isAdmin ? { to: "/admin/llm/groups", label: t("scans.unavail.fix_groups") } : null,
+        fix: isAdmin ? { to: "/admin/llm", label: t("scans.unavail.fix_groups") } : null,
+      };
+    // § 34.8: every model of a group is out; an administrator puts one back on the LLM settings.
+    case "models_out_of_rotation":
+      return {
+        text: t(
+          isAdmin
+            ? "scans.unavail.models_out_of_rotation"
+            : "scans.unavail.models_out_of_rotation_member",
+          { group: groupLabel(t, a.group) },
+        ),
+        fix: isAdmin ? { to: "/admin/llm", label: t("scans.unavail.fix_rotation") } : null,
       };
   }
 }

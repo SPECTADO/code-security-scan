@@ -13,6 +13,7 @@
 pub mod analysers;
 pub mod budget;
 pub mod cleanup;
+pub mod continuation;
 pub mod dispatch;
 pub mod evidence;
 pub mod finalise;
@@ -66,6 +67,8 @@ pub struct Timing {
     pub clone_timeout: Duration,
     /// Replaces the LLM layer's retry policy (tests shorten the budget wait).
     pub retry_policy: Option<llm::RetryPolicy>,
+    /// How often the model health view is read at most (§ 34.5, 5 s; tests use 0).
+    pub health_refresh: Duration,
 }
 
 impl Default for Timing {
@@ -79,6 +82,7 @@ impl Default for Timing {
             step_timeout: Duration::from_secs(35 * 60),
             clone_timeout: Duration::from_secs(10 * 60),
             retry_policy: None,
+            health_refresh: crate::llm_health::DEFAULT_REFRESH,
         }
     }
 }

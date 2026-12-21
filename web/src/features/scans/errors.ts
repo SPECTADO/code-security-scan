@@ -35,3 +35,29 @@ export function startErrorText(
   }
   return errorText(t, e);
 }
+
+const CONTINUE_REFUSALS: readonly string[] = [
+  "kind_not_continuable",
+  "not_unfinished",
+  "no_usable_work",
+  "already_continued",
+  "superseded",
+  "too_old",
+  "data_pruned",
+];
+
+/**
+ * Refusals of `scans.continue` (§ 32.4): the eligibility reasons 2-8 come as `validation_failed`
+ * on the field `scan_id` with the reason as text; the rest is refused as for `scans.start`.
+ */
+export function continueErrorText(t: T, e: unknown, scanKind: ScanKind = "full"): string {
+  if (isApiError(e) && e.code === "validation_failed") {
+    const reason = e.fieldReason("scan_id");
+    if (reason) {
+      return CONTINUE_REFUSALS.includes(reason)
+        ? t(`scans.continue.reason.${reason}` as MessageKey)
+        : t("scans.continue.reason.unknown");
+    }
+  }
+  return startErrorText(t, e, "scan", scanKind);
+}

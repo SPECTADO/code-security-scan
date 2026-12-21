@@ -124,6 +124,32 @@ schedules,scans,findings,threat_models}.rs`.
   count). The same rules as `scans.start`
   (`app_core::availability`); the UI disables a type and shows the reason (en/cs message keys are
   the UI's).
+- **Continuing an unfinished scan** (design § 32, ADR 0046). `scans.get` and `scans.list`
+  items carry `continues_scan_id`, `continued_by_scan_id` and `continuation` (`null` for
+  `reverify` and `tools_only` scans; otherwise `{scan_id, kind, available, reason, group,
+  retry_after_seconds, used_today, daily_cap, continuable_until}`); `scans.get` also carries
+  `chain` (`null` for a scan that neither continues nor was continued; otherwise the links
+  oldest first and the totals: cost, tokens, LLM calls, duration, findings first seen in the
+  chain). `scans.availability` carries `continuable`: the project's newest scan that is
+  continuable apart from the momentary start reasons, with the caller's full answer, or `null`.
+  `reason` is the first of: `not_allowed` (reader), `kind_not_continuable`, `not_unfinished`
+  (only `partial` and `failed`), `no_usable_work` (failed before its plan), `already_continued`,
+  `superseded` (a scan of the project and branch outside the chain, created after the chain's
+  first scan, ended `completed` or `partial`), `too_old` (14 days after it ended), `data_pruned`, then the start reasons
+  `project_not_ready`, `cap_reached`, `no_connector`, `no_usable_models`, `scan_active`.
+- `scans.continue {scan_id}` (resolver; no step-up, like `scans.start`; non-members
+  `not_found`): creates a new scan of the same kind, branch and pinned commit, linked to the
+  earlier one, with the current models, settings and a fresh cost ceiling; it counts toward the
+  daily cap of its kind. Refusals: the continuation reasons as `validation_failed` field
+  `scan_id` with the reason (also `already_continued` when a concurrent call won the race), the
+  start reasons exactly as `scans.start` refuses them. Audit `scan.continue`, event
+  `scan.created {scan_id, continues_scan_id}`. A scan whose pinned commit can no longer be
+  fetched, or fetches a different tree than the earlier link scanned, fails with
+  `error_code = commit_unavailable`. A reader gets `403 forbidden` from `scans.continue` (its
+  `continuation.reason` is `not_allowed`); an administrator is never capped (`daily_cap` `null`).
+  `scans.availability.continuable` is computed for the newest of the project's last 20 partial or
+  failed full and quick scans that ended within 14 days, are not continued and have no scan or
+  chain reason.
 - `scans.cancel` (resolver) records the cancel request (the worker stops at its next check);
   `conflict` once the scan ended. Audit `scan.cancel`, event `scan.updated`.
 - `scans.llm_payload.get` (admin, step-up) is audited as `llm_payload.view` (call id only);
@@ -178,3 +204,204 @@ schedules,scans,findings,threat_models}.rs`.
   approved) can only be rejected, the admin edits the model directly instead.
 - The diff is per section and item id, white space ignored.
 - `verdict_cache.invalidate` (project admin, step-up) deletes the project's cached verdicts.
+
+## Provider model lists, import and evaluation runs (admin; `docs/design/stage2.md` § 30, § 34)
+
+Built (package B1, § 30.16); the wizard methods (`llm_setup.get|update`,
+`llm_probe.start|cancel|latest`, `llm_setup.propose|proposal|apply`) were removed with § 34.15.
+
+- `llm_connectors.list_models` enqueues the provider listing (`systemone`: `validation_failed`,
+  `kind`, `not_supported`); `llm_connectors.provider_models` returns the stored list with the
+  catalogue match, the imported model id and the groups a model is suggested for.
+- `llm_models.import` imports at most 100 models of the stored list; each value records its source
+  (`provider`, `catalogue` with `price_as_of`, `estimate`, `default`); a model without any known
+  price stays unusable; `self_hosted_zero_price` only for Ollama connectors, and absent means
+  `true` there (ADR 0049). The result has `evaluation_queued`: imported models queued for
+  evaluation (automation on, enabled and priced; an enabled unpriced one waits for its price).
+- `llm_probe.get` returns an evaluation run with `origin` (`auto` for runs of the evaluation
+  queue, `manual` for the wizard's earlier runs) and `decision_version` (runs that measured a
+  decision model).
+- No method accepts a key or base URL, so none needs step-up.
+
+## Provider refusals (`docs/design/stage2.md` § 33, ADR 0047)
+
+Built 2026-12-21 (builder L, § 33.15). No new method.
+
+- **Error classes.** Every failed LLM call is stored with `error_class` (`insufficient_credit`,
+  `auth`, `model_not_found`, `content_policy`, `rate_limited`, `server_error`, `timeout`,
+  `connection`, `malformed_response`, `context_overflow`, `bad_request`,
+  `blocked_by_network_policy`, `other`), the provider's HTTP status when there was one, and the
+  provider's message after sanitising: the connector's key and anything key-like replaced by
+  `[redacted]`, URLs cut to scheme and host, control characters removed, at most 300 characters.
+  Provider text is untrusted: clients show it as plain text, and only to global administrators.
+  Task errors and phase details that members read name a provider failure by class and status
+  only (`provider call failed: content_policy (HTTP 403)`), never with the provider's words.
+- `scans.usage` (member) has `failures`: failed calls (outcomes `error`, `retryable_error`,
+  `context_overflow`) by agent group, model, `error_class` and `http_status` with `calls` and
+  `last_at`, most calls first, at most 50 rows. `message` (the newest sanitised provider text of
+  the row) is filled for global administrators only and `null` for everyone else. Non-members
+  get `not_found` as before.
+- `scans.llm_calls` (admin) carries `error_class`, `http_status` and `error_message` per call
+  (calls recorded before carry `null`).
+- `scans.get` has `llm_refusals`: the connectors (`model_id = null`) or single models
+  (`model_not_found`, with `model_name`) the scan stopped calling, each with its class. After 3
+  consecutive `insufficient_credit`/`auth` answers of a connector (3 `model_not_found` of a model)
+  the scan sends no further request to it, fails the queued Hunter tasks of a group with no model
+  left (task error `llm refused`; Critic, re-examination and control re-check tasks still run
+  their fail-safe path, so waiting candidates become `needs_review` findings), ends `partial` with
+  the reason `llm_refused` and stays continuable;
+  the continuation calls the provider again. `rate_limited` never stops a scan this way. A
+  missing credit answer falls back to the next model instead of stopping the task.
+- `llm_connectors.list`/`get` have `last_failure`: the connector's most recent classified failed
+  call from any purpose (class, status, model name, sanitised message, time), or `null`. A later
+  successful call does not clear it.
+- `llm_probe.get`: result outcome `not_run` with `error_class` (score 0, left
+  out of the aptitude; a model and group with no task that ran has no aptitude). After a model's
+  first `insufficient_credit`, `auth` or `model_not_found` answer its remaining tasks are recorded
+  `not_run` without a call, and after a credit or key refusal so are those of the connector's
+  other models. `models` has one summary per model of the run in `model_ids` order: `state`
+  (`waiting`, `in_progress`, `measured`, `refused`, `not_run`, `skipped_budget`, `cancelled`; only
+  `measured` has an aptitude), `planned_tasks`, `ran_tasks`, `not_run_tasks`, `skipped_tasks`,
+  and the class, status and sanitised message of the first hard refusal, else the latest failed
+  call. Such a run ends `partial` with `llm_refused`. Proposals name a model whose latest probe
+  ran nothing `probe_not_run` (instead of `not_probed`).
+- `llm_connectors.provider_models` has `effective_prices`, `price_source` (`openrouter` or
+  `catalogue`) and `price_as_of` (catalogue date): what `llm_models.import` sets without the
+  self-hosted zero-price confirmation, `null` when neither source has prices.
+
+## Model failover and LLM settings (`docs/design/stage2.md` § 34, ADR 0049)
+
+Designed and built 2026-12-21 (records: § 34.24 health and failover, § 34.25 settings,
+evaluation, assignment and the decision model). All methods
+are admin-only except the scan methods; no new method needs step-up; no REST endpoint is added.
+
+- **Health.** `llm_connectors.list|get` gain `health` (`healthy`, `out_hard`, `trial`; class,
+  status, sanitised message, since, until, out count); `llm_models.list` gains the model's
+  effective `health` (`healthy`, `out_soft`, `out_hard`, `trial`, with `cause` `model` or
+  `connector`). `insufficient_credit` and `auth` take the connector out at once,
+  `model_not_found` the model; three `server_error`, `timeout`, `connection` or
+  `malformed_response` failures in a row take the model out. Out for 10, 20, 40, then 60 minutes;
+  then one trial call decides. `rate_limited` never counts.
+- `llm_models.put_back {id}` and `llm_connectors.put_back {id}` return a model or connector to
+  rotation and return the new health (`conflict` when it is already in rotation; `conflict` with
+  field error `{field: "id", reason: "connector_out"}` when a model is out only because of its
+  connector). Admin only, no step-up; one audit entry (`llm_model.put_back` /
+  `llm_connector.put_back`) and one `llm_health.changed` event. A connector back in rotation (put
+  back or a successful trial) restarts the evaluation queue when one of its models is `queued`.
+- **Assignment.** `agent_configs.get|put` use `primary` / `primary_model_id` and `backups` /
+  `backup_model_ids` (0-2, distinct) instead of `fallback_models`; `agent_configs.put` refuses
+  `decision` (`agent_group`, `decision_model_section`).
+  - `llm_assignment.propose {use_referee, groups?}` stores a `queued` proposal and ranks it in the
+    worker by `rank.v2`: per group a primary and up to two backups; for each backup another
+    provider's model wins when it scores at most 20 below the best remaining one
+    (`other_provider`); `out_hard` models (or of an `out_hard` connector) are excluded
+    (`out_of_rotation`), `out_soft` ones stay eligible (`out_soft_now`). Warnings
+    `no_candidate`, `one_backup`, `no_backup`, `backups_same_provider`, `same_family_as_hunters`,
+    `unpriced_ignored`, `nothing_probed`, `referee_failed_rule_used`. `groups` empty = every group
+    but `decision`; `decision` in `groups` is refused (`groups`, `decision_model_section`).
+    `use_referee` asks the configured decision model (ledger USD 0.20, opaque labels and facts
+    only, fails closed per group); without a decision model, or when it is disabled, unpriced or
+    out of rotation: `validation_failed` (`use_referee`, `no_decision_model`). One proposal at a
+    time (`conflict`).
+  - `llm_assignment.get {proposal_id?}` returns `{proposal}`: the named one (`not_found` for an
+    unknown id) or the newest, `null` when there is none. A wizard proposal reads `legacy: true`,
+    `superseded`, without groups. Each group has `primary`, `backups` (each with `role`,
+    `headline` `best_score` / `other_provider` / `next_best`, reasons and score), `candidates`,
+    `warnings` and `better`.
+  - `llm_assignment.apply {proposal_id, groups: [{agent_group, primary_model_id,
+    backup_model_ids}]}` writes the global rows of exactly the listed groups in one transaction
+    after the `agent_configs.put` checks (ensembles, iteration and output limits of an existing
+    row are kept); the proposal must be `ready` and of the current format (`conflict`); project
+    overrides are never touched; a place that differs from the proposal is recorded
+    `hand_picked` in the audit row. Returns `agent_configs.get` (global).
+  - When the evaluation queue drains after at least one model was `evaluated`, the worker stores a
+    rule-only proposal (`origin: auto`, `ready`, no cost) unless an admin's proposal is queued or
+    running; `better_groups` lists the groups that differ from the global assignment and where
+    the proposed primary scores at least 5 above the current one, an empty place is filled, or
+    a current model is `out_hard`, disabled, unpriced or gone. Nothing is applied by itself.
+- **Decision model.** A model is a decision model by its `systemone` connector, its catalogue
+  tier `decision` or `marked_decision` (`llm_models.update`; a model of another kind needs JSON
+  schema support: `marked_decision`, `needs_json_schema`; unmarking the configured decision
+  model while it has no other source: `conflict` with field error `{field: "marked_decision",
+reason: "in_use_as_decision_model"}`).
+  `llm_models.list` has `marked_decision` and `decision_source` (`connector`, `catalogue`,
+  `manual`, or `null`). `llm_decision_model.set {model_id|null}` writes the global `decision` row
+  (primary only, engine from the connector kind; `model_id`, `unknown_model` /
+  `not_a_decision_model`) or deletes it with `null`, and returns the decision section. Decision
+  models are evaluated with their own task set (`decision.classify`, `decision.reach`,
+  `decision.suspicion`, `decision_probe_version` 1) and, when they meet a chat group's needs,
+  that group's tasks too.
+- **Evaluation.** `llm_settings.get` returns `auto_evaluate` (default on),
+  `evaluation_ceiling_micros` (default 500000) with its bounds (50000-5000000), the roles,
+  `catalogue_version`, `probe_version`, `decision_probe_version`, `rank_rule_version`, `counts`
+  per evaluation status plus `missing` (enabled, priced, `none`), `evaluation_spent_30d_micros`,
+  `better_proposal_id` (newest `ready` proposal with `better_groups`, newer than the last apply),
+  the decision section (model, source, health, evaluation; `warning` `not_a_decision_model` for a
+  row whose model is no decision model), `configured_groups`, `updated_by`, `updated_at`.
+  `llm_settings.update {auto_evaluate?, evaluation_ceiling_micros?}` (`out_of_range`); turning the
+  automation on queues nothing, turning it off cancels nothing.
+  - Adding a model (`llm_models.create`, `llm_models.import`) with the automation on queues an
+    enabled, priced model with the settings' ceiling; an enabled unpriced one is
+    `waiting_for_price` and is queued by the `llm_models.update` that gives it its first input
+    and output price (back to `none` when the automation is off by then). `llm_models.create`
+    without prices takes them from the provider's stored list, then the catalogue, then zero for
+    an Ollama connector (`self_hosted`).
+  - `llm_models.evaluate {model_ids (1-50, distinct), ceiling_micros?}` queues models in `none`,
+    `not_evaluated`, `evaluated` or `outdated`; refusals per model: `disabled` (model or
+    connector), `unpriced`, `already_queued`, `running`; `model_ids`, `unknown_model`.
+    `llm_models.evaluate_missing {}` returns `{queued, ceiling_total_micros}`. More than 200
+    queued at once: `validation_failed` (`model_ids`, `too_many`).
+  - `llm_models.evaluation_cancel {model_id}`: a `queued` model goes back to `evaluated` (when it
+    was evaluated before) or `none`; a `running` one asks its run to stop and ends
+    `not_evaluated` / `cancelled` unless a group was already measured; otherwise `conflict`.
+    Returns the model's `evaluation`.
+  - `llm_models.list` has `evaluation`: `status` (`none`, `waiting_for_price`, `queued`,
+    `running`, `evaluated`, `not_evaluated`, `outdated`), `reason` and `error_class` with
+    `not_evaluated` (`provider_refused` / `provider_failed` with a class, `budget_exhausted`,
+    `cancelled`, `no_applicable_group`, `internal_error`), `waiting_for_provider` (queued while
+    its connector is out), `score` (rounded mean of the measured groups' aptitudes, never for
+    `not_evaluated`) and `groups`, `run_id`, versions, `evaluated_at`, `requested_at`,
+    `ceiling_micros`.
+  - The worker's `llm.evaluate` job evaluates one model at a time instance-wide (oldest request
+    first, models of a connector that is out wait); a model no group can use ends
+    `no_applicable_group` without a run.
+  - `llm_connectors.create` (all kinds but `systemone`) and an update of the key, `base_url` or
+    `kind` enqueue the provider listing.
+- **Scans.** `scans.get` gains `model_switches` (at most 200: `switched`, `restored`,
+  `group_exhausted`, `decision_fixed_rule`, with model names, roles, class, HTTP status and times;
+  never provider text); `scans.usage` rows gain `role` and `tasks`; `scans.llm_calls` gains
+  `chain_position` and `trial`. `scans.start`, `scans.continue` and `scans.availability` refuse
+  with `models_out_of_rotation` (field `models`) when every model of a needed group is `out_hard`.
+  A scan whose group has no model left ends `partial` (`llm_refused` and/or `llm_unreachable`)
+  and stays continuable.
+- **Events:** new `llm_health.changed {connector_id, model_id?}` and `llm_settings.updated`;
+  `llm_setup.updated` becomes `llm_assignment.updated`.
+
+## Project profile (`docs/design/stage2.md` § 31)
+
+Built (package B2, § 31.15):
+
+- `projects.profile.get` and `projects.profile.versions` (member; a non-member gets `not_found`):
+  the latest or a given version (a `version_id` that is not a version of this project:
+  `validation_failed` on `version_id`), or `waiting_for` (`project_not_ready`, `first_scan`, `no_scan`). Members see the model layer's
+  cost.
+- `projects.profile.refresh` (project admin) enqueues a build; the model layer still runs at most
+  once a day per project and within the ceiling. `projects.profile.cancel` (project admin) cancels
+  the active model-layer run (`conflict` when none).
+- The automatic tools-only scan is a first scan: it starts once when a project becomes ready and
+  has never been scanned; a later readiness (repository turned private and public again, a
+  credential removed and re-assigned) records `skipped_scanned` and starts nothing.
+- `scan_settings.put` gains `profile_ceiling_micros` (0..100 000 000 micro-USD, 0 = no model
+  layer) and `auto_first_scan`; `projects.scan_config.put` gains the override
+  `profile_ceiling_micros` (`null` inherits). Both are validated and audited like the other
+  fields (built).
+- Step 2 (§ 33.16, no new method or field): a full scan's hunt tasks carry hints from the profile
+  version the scan recorded (technologies and focus areas, at most 4 KiB, fenced as untrusted in
+  the Hunter prompt; they never suppress or downgrade a candidate). `projects.profile.versions`
+  lists at most the newest 20 versions plus the ones still in use: `maintenance.prune` deletes
+  older versions daily, except one with a queued or running model-layer run, the one holding the
+  project's latest run, one whose model layer a remaining version carries, and the one a queued
+  or running scan recorded. A scan's `config_snapshot.profile_id` may name a pruned version.
+- Catalogue prices: the model catalogue (`2026-12-21`) carries dated list prices for Claude, GPT
+  and Gemini models from the vendors' own price pages; `llm_models.import` uses them only when the
+  provider's list has no price (`price_source = catalogue`, `price_as_of`).
