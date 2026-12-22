@@ -1344,13 +1344,12 @@ async fn a_rate_limit_burst_never_takes_a_model_out() {
     let fixture = Fixture::new();
     let models = Arc::new(FakeModels::new());
     register_models(&db, &models).await;
-    // Ten 429s in a row (more than the soft threshold), then normal answers; three attempts
+    // Five 429s in a row (more than the soft threshold), then normal answers; three attempts
     // per model, so the inline phases absorb most of the burst and the hunt tasks retry
-    // through the rest.
-    models
-        .behaviour
-        .rate_limit_burst
-        .store(10, Ordering::SeqCst);
+    // through the rest. Five cannot fill the three attempts of two calls, so at most one call
+    // gives up on the model (ADR 0055: one soft failure, below the threshold of three; a
+    // burst of nine would take the model out, see crates/llm/tests/rate_limits.rs).
+    models.behaviour.rate_limit_burst.store(5, Ordering::SeqCst);
     let h = harness_with_attempts(&db, &fixture, models.clone(), Arc::default(), 3);
     let project = seed_project(&db, "app", "public").await;
     let scan = start_scan(&db, project, None).await;
@@ -1358,17 +1357,17 @@ async fn a_rate_limit_burst_never_takes_a_model_out() {
     assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
 
     let (_, partial, _, summary) = scan_end(&db, scan).await;
-    assert_eq!(models.behaviour.rate_limited.load(Ordering::SeqCst), 10);
+    assert_eq!(models.behaviour.rate_limited.load(Ordering::SeqCst), 5);
     assert!(!partial.contains(&"llm_refused".to_owned()), "{partial:?}");
     assert!(
         !partial.contains(&"llm_unreachable".to_owned()),
         "{partial:?}"
     );
     assert!(summary.get("llm_refused").is_none(), "{summary}");
-    // § 34.4: rate limits are neutral: no health row changed, no model event.
+    // § 34.4: a burst that lifts takes nothing out: no health row out, no model event (a
+    // call that gave up may have left a soft count, which the next answer reset).
     let rows: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM llm_model_health WHERE state <> 'healthy' \
-                   OR soft_failures > 0) \
+        "SELECT (SELECT count(*) FROM llm_model_health WHERE state <> 'healthy') \
               + (SELECT count(*) FROM llm_connector_health WHERE state <> 'healthy')",
     )
     .fetch_one(&db.pool)
@@ -1383,9 +1382,76 @@ async fn a_rate_limit_burst_never_takes_a_model_out() {
             .unwrap();
     assert_eq!(events, 0);
     // The provider kept being called after the burst.
-    assert!(models.calls.load(Ordering::SeqCst) > 10);
+    assert!(models.calls.load(Ordering::SeqCst) > 5);
     let failed = failed_calls(&db, scan).await;
-    assert_eq!(failed, vec![(Some("rate_limited".into()), Some(429), 10)]);
+    assert_eq!(failed, vec![(Some("rate_limited".into()), Some(429), 5)]);
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// ADR 0055: a rate limit that never lifts (every answer 429) ends the scan instead of letting
+/// it make thousands of useless calls: three calls in a row that give up on the model take it
+/// out (soft, reason `rate_limited`), the group is exhausted and the scan ends `partial` with
+/// `llm_unreachable`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rate_limit_that_never_lifts_takes_the_model_out_and_ends_the_scan_partial() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new());
+    register_models(&db, &models).await;
+    let model = models.model.id;
+    models
+        .behaviour
+        .rate_limit_burst
+        .store(usize::MAX, Ordering::SeqCst);
+    let h = harness_with_attempts(&db, &fixture, models.clone(), Arc::default(), 3);
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+
+    let (status, partial, _, _) = scan_end(&db, scan).await;
+    assert_eq!(status, "partial", "{:?}", phases(&db, scan).await);
+    assert!(
+        partial.contains(&"llm_unreachable".to_owned()),
+        "{partial:?}"
+    );
+    assert!(!partial.contains(&"llm_refused".to_owned()), "{partial:?}");
+    let row = app_core::repo::llm_health::get(&db.pool, app_core::llm_health::Kind::Model, model)
+        .await
+        .unwrap();
+    assert_eq!(row.state, api_types::llm::HealthState::OutSoft);
+    assert_eq!(
+        row.reason.as_ref().map(|r| r.class),
+        Some(api_types::llm::LlmErrorClass::RateLimited)
+    );
+    // Bounded: three give-ups of three attempts, plus at most the calls in flight on the
+    // parallel tasks (four) with their attempts; many more tasks than calls.
+    let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_tasks WHERE scan_id = $1")
+        .bind(scan)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let n = models.behaviour.rate_limited.load(Ordering::SeqCst);
+    assert!(
+        (9..=(3 + 4) * 3).contains(&n),
+        "{n} calls for {tasks} tasks"
+    );
+    let kinds: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT DISTINCT kind, error_class FROM scan_model_events WHERE scan_id = $1",
+    )
+    .bind(scan)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        kinds.contains(&(
+            "group_exhausted".to_owned(),
+            Some("rate_limited".to_owned())
+        )),
+        "{kinds:?}"
+    );
     drop(h);
     drop(fixture);
     db.drop_db().await;

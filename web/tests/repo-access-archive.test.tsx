@@ -531,4 +531,51 @@ describe("assignment drag and drop", () => {
       }),
     );
   });
+  it("discarding a proposal asks the server and hides it", () => {
+    const seatOf = (id: string) => ({
+      model: ref(id, id),
+      headline: "best_score",
+      reasons: [],
+      score: 80,
+      price_input: 1,
+      price_output: 1,
+    });
+    rpc.data["agent_configs.get"] = { global: [cfg("hunters", ["m1", "m2", "m3"])] };
+    rpc.data["llm_assignment.get"] = {
+      proposal: {
+        id: "pr7",
+        status: "ready",
+        origin: "auto",
+        method: "rule",
+        method_applied: "rule",
+        referee_model: null,
+        legacy: false,
+        error: null,
+        cost_spent_micros: 0,
+        groups: [
+          {
+            agent_group: "hunters",
+            primary: seatOf("m3"),
+            backups: [seatOf("m2"), seatOf("m1")],
+            candidates: [],
+            warnings: [],
+            better: true,
+          },
+        ],
+        better_groups: ["hunters"],
+      },
+    };
+    render(
+      <AssignmentSection
+        models={models}
+        connectorNames={new Map([["k1", "prov"]])}
+        settings={undefined}
+      />,
+      { wrapper: Providers },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Review proposal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard proposal" }));
+    expect(rpc.mutate).toHaveBeenCalledWith("llm_assignment.discard", { proposal_id: "pr7" });
+    expect(screen.queryByRole("button", { name: "Confirm assignment" })).toBeNull();
+  });
 });

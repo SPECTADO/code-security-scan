@@ -276,6 +276,9 @@ fn ex_apply_assignment_params() -> ApplyAssignmentParams {
         groups: vec![ex_apply_assignment_group()],
     }
 }
+fn ex_discard_assignment_params() -> DiscardAssignmentParams {
+    DiscardAssignmentParams { proposal_id: id(9) }
+}
 fn ex_evaluation_counts() -> EvaluationCounts {
     EvaluationCounts {
         none: 1,
@@ -807,6 +810,11 @@ pub(super) fn add_types(c: &mut Contract) {
     c.add("AssignmentGetResult", Rs, ex_assignment_get_result());
     c.add("ApplyAssignmentGroup", Rq, ex_apply_assignment_group());
     c.add("ApplyAssignmentParams", Rq, ex_apply_assignment_params());
+    c.add(
+        "DiscardAssignmentParams",
+        Rq,
+        ex_discard_assignment_params(),
+    );
     c.add("EvaluationCounts", Rs, ex_evaluation_counts());
     c.add("DecisionModelSummary", Rs, ex_decision_model_summary());
     c.add("LlmSettings", Rs, ex_llm_settings());

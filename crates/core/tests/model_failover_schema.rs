@@ -185,7 +185,9 @@ async fn stored_enums_match_their_checks() {
             "server_error",
             "timeout",
             "connection",
-            "malformed_response"
+            "malformed_response",
+            // Migration 20261222000020 (ADR 0055).
+            "rate_limited"
         ])
     );
     assert_eq!(
@@ -210,7 +212,7 @@ async fn stored_enums_match_their_checks() {
 #[tokio::test]
 async fn health_rows_keep_their_state_consistent() {
     let db = db_or_skip!(None);
-    let (c, m) = models(&db, 1).await;
+    let (c, m) = models(&db, 2).await;
     let model = |sql: &str| format!("INSERT INTO llm_model_health (model_id, {sql}");
     let conn = |sql: &str| format!("INSERT INTO llm_connector_health (connector_id, {sql}");
     let refused = [
@@ -242,7 +244,7 @@ async fn health_rows_keep_their_state_consistent() {
         ),
         (
             model(
-                "state, reason_class, out_since, out_until) VALUES ($1, 'out_soft', 'rate_limited', now(), now())",
+                "state, reason_class, out_since, out_until) VALUES ($1, 'out_soft', 'bad_request', now(), now())",
             ),
             "llm_model_health_reason_class_check",
         ),
@@ -306,6 +308,23 @@ async fn health_rows_keep_their_state_consistent() {
     )
     .await
     .unwrap();
+    // A rate limit that never lifts takes a model out soft (migration `20261222000020`, ADR
+    // 0055), never hard.
+    db.try_exec(
+        &model("state, soft_failures, out_count, reason_class, reason_http_status, reason_message, \
+                out_since, out_until) VALUES ($1, 'out_soft', 3, 1, 'rate_limited', 429, 'slow down', now(), now() + interval '10 minutes')"),
+        &[m[1]],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.try_exec(
+            "UPDATE llm_model_health SET state = 'out_hard' WHERE model_id = $1",
+            &[m[1]],
+        )
+        .await,
+        Err("llm_model_health_hard".to_owned())
+    );
     db.drop_db().await;
 }
 

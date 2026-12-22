@@ -246,6 +246,10 @@ const TXT = {
     markDecision: "Mark as decision model",
     reevaluate: "Re-evaluate",
     unavail: "Open the LLM settings and put a model back",
+    start: "Start scan",
+    blockedProject: "Data Pipeline",
+    blockedWords: ["Hunters", "out of rotation", "cannot run now"],
+    reviewHidden: "Review proposal",
   },
   cs: {
     title: "Nastavení LLM",
@@ -265,6 +269,10 @@ const TXT = {
     markDecision: "Označit jako rozhodovací model",
     reevaluate: "Ohodnotit znovu",
     unavail: "Otevřít nastavení LLM a vrátit model",
+    start: "Spustit sken",
+    blockedProject: "Data Pipeline",
+    blockedWords: ["Hunteři", "vyřazené z rotace", "teď nelze spustit"],
+    reviewHidden: "Zkontrolovat návrh",
   },
 };
 
@@ -381,10 +389,41 @@ async function walk({ dark } = {}) {
     await shotView("add-model", n());
     await closeDialog();
   });
+  // A proposal equal to the current assignment is shown as "nothing would change" and offers no
+  // review. This walk may run more than once on one mock (the first run applies its proposal), so
+  // it first swaps two models of the Critic row by hand: the assignment then differs from any
+  // proposal, whatever the earlier runs did.
+  await step("assignment: a hand edit (move a model one place right)", async () => {
+    const seat = "[data-testid=seat-critic-0]";
+    const before = await evaluate(`document.querySelector('${seat}').innerText`);
+    await clickSelector(
+      `${seat} button[aria-label$='one place right'], ${seat} button[aria-label$='o jedno doprava']`,
+    );
+    await waitFor(
+      "the first place changed",
+      async () => (await evaluate(`document.querySelector('${seat}').innerText`)) !== before,
+    );
+  });
   await step("propose: the assignment is being prepared, then ready for review", async () => {
     await clickText(T.propose);
     await waitFor("review", hasText(T.review), 8000);
     await shotEl("proposal-ready", n(), "[data-testid=llmx-assignment]");
+  });
+  await step("discard: a discarded proposal does not come back after a reload", async () => {
+    await clickText(T.review);
+    await clickText(T.discard);
+    await waitFor("proposal gone", async () => !(await bodyText()).includes(T.review), 8000);
+    await navigate(`${BASE}/admin/llm`, T.title);
+    await waitFor("models loaded", async () =>
+      (await inner("llmx-models")).includes("claude-sonnet-4"),
+    );
+    await sleep(1200); // the assignment card has asked the server again by now
+    if ((await bodyText()).includes(T.review))
+      throw new Error("the discarded proposal came back after a reload");
+    await shotEl("proposal-discarded", n(), "[data-testid=llmx-assignment]");
+    // A new request is a new proposal.
+    await clickText(T.propose);
+    await waitFor("review again", hasText(T.review), 8000);
   });
   await step("review: the changes are marked, hand edit, confirm", async () => {
     await clickText(T.review);
@@ -469,6 +508,43 @@ async function scanDetail() {
   });
 }
 
+/** § 34.8: a scan cannot start because every model of a group is out of rotation. */
+async function blockedStart() {
+  const T = TXT[ctx.lang];
+  counter = 30;
+  const n = () => ++counter;
+  await step(`blocked start: models out of rotation (${ctx.vp} ${ctx.lang})`, async () => {
+    await navigate(`${BASE}/projects`, T.blockedProject);
+    const href = await evaluate(
+      `[...document.querySelectorAll('a')].find(a => a.innerText.includes(${JSON.stringify(T.blockedProject)}) && a.getAttribute('href')?.startsWith('/projects/'))?.getAttribute('href') ?? null`,
+    );
+    if (!href) throw new Error(`no project "${T.blockedProject}"`);
+    await navigate(`${BASE}${href}/scans`, T.start);
+    await clickText(T.start);
+    await waitFor("dialog", () => evaluate("!!document.querySelector('[role=dialog]')"));
+    await waitFor("reason", async () => (await bodyText()).includes(T.blockedWords[1]), 8000);
+    mustHave(await bodyText(), [...T.blockedWords, T.unavail], "blocked start");
+    // The full scan cannot be picked; the link leads to the LLM settings.
+    const off = await evaluate(
+      "document.querySelector('[role=dialog] input[name=scan-kind][value=full]')?.disabled",
+    );
+    if (off !== true) throw new Error("the full scan must be disabled");
+    const link = await evaluate(
+      "[...document.querySelectorAll('[role=dialog] a')].map((a) => a.getAttribute('href')).find((h) => h === '/admin/llm') ?? null",
+    );
+    if (!link) throw new Error("no link to /admin/llm");
+    const over = await evaluate(
+      "(() => { const d = document.querySelector('[role=dialog]'); return d.scrollWidth - d.clientWidth; })()",
+    );
+    if (over > 1) throw new Error(`dialog: ${over}px of horizontal overflow`);
+    await setViewport(ctx.vp, ctx.vp === "phone" ? 3400 : 2000);
+    await sleep(300);
+    await save("blocked-start", n());
+    await setViewport(ctx.vp);
+    await closeDialog();
+  });
+}
+
 // --- run ----------------------------------------------------------------------------------------
 
 try {
@@ -529,6 +605,7 @@ try {
     await setViewport(r.vp);
     await walk();
     await scanDetail();
+    await blockedStart();
   }
   if (!ONLY || ONLY === "dark") {
     ctx = { vp: "desktop", theme: "dark", lang: "en" };

@@ -489,6 +489,25 @@ async function targetedWalk() {
     if (ctx.vp === "phone") await overflow("scan settings");
     await shotPage("settings", n());
   });
+  await step("project settings: the targeted ceiling of one project", async () => {
+    await navigate(`${BASE}${ordersHref}/settings/scanning`, T.settings);
+    // Empty means the global value; the field shows it as its placeholder.
+    const before = await evaluate("document.querySelector('#sc-targeted_cost_ceiling')?.value");
+    if (before !== "") throw new Error(`expected an empty field, got ${JSON.stringify(before)}`);
+    await typeInto("#sc-targeted_cost_ceiling", "3.5");
+    await waitFor("save enabled", () =>
+      evaluate("!document.querySelector('form button[type=submit]').disabled"),
+    );
+    if (ctx.vp === "phone") await overflow("project scan settings");
+    await shotPage("project-ceiling", n());
+    await clickSelector("form button[type=submit]");
+    // Saved: the screen reloads the project's configuration and keeps the value.
+    await waitFor(
+      "saved value",
+      async () =>
+        (await evaluate("document.querySelector('#sc-targeted_cost_ceiling')?.value")) === "3.5",
+    );
+  });
 }
 
 // --- run ----------------------------------------------------------------------------------------

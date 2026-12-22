@@ -552,6 +552,32 @@ async fn the_queue_is_evaluated_one_model_at_a_time_and_proposes() {
     let out = evaluate(&db, 1).await;
     assert_eq!(out["evaluated"], 0);
     assert!(out["auto_proposal_id"].is_null());
+    // The admin discards it: the same inputs give the same proposal, which is not written again.
+    let mut conn = db.pool.acquire().await.unwrap();
+    assert!(repo::mark_discarded(&mut conn, auto).await.unwrap());
+    drop(conn);
+    assert_eq!(repo::better_proposal_id(&db.pool).await.unwrap(), None);
+    assert_eq!(
+        worker::llm_setup::evaluate::auto_propose(&db.pool)
+            .await
+            .unwrap(),
+        None,
+        "a discarded proposal does not come back while nothing changed"
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM llm_setup_proposals").await,
+        1
+    );
+    // A changed input (a model is switched off) gives another proposal, which is written.
+    sqlx::query("UPDATE llm_models SET enabled = false WHERE id = $1")
+        .bind(a)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let again = worker::llm_setup::evaluate::auto_propose(&db.pool)
+        .await
+        .unwrap();
+    assert!(again.is_some(), "changed inputs give a new proposal");
     db.drop_db().await;
 }
 

@@ -145,7 +145,8 @@ pub enum TransportError {
 #[derive(Debug, Clone)]
 pub struct Reply {
     pub status: u16,
-    /// `Retry-After` in seconds (delta form only; the HTTP-date form is ignored).
+    /// How long the provider asked to wait ([`retry_after`]): `retry-after-ms`, else
+    /// `Retry-After` in seconds or as an HTTP date.
     pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
 }
@@ -268,12 +269,17 @@ impl HttpTransport {
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Reply, TransportError> {
         let mut resp = req.send().await.map_err(classify)?;
         let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let retry_after = retry_after(
+            header("retry-after-ms").as_deref(),
+            header("retry-after").as_deref(),
+            time::OffsetDateTime::now_utc(),
+        );
         if resp
             .content_length()
             .is_some_and(|n| n > self.max_body as u64)
@@ -293,6 +299,33 @@ impl HttpTransport {
             body,
         })
     }
+}
+
+/// The wait a provider asked for (ADR 0055): `retry-after-ms` (milliseconds, sent by OpenAI and
+/// gateways built on its SDK) first, else `Retry-After` as delay-seconds or as an HTTP date
+/// (RFC 9110 § 10.2.3; a date in the past is no wait). An unreadable value is ignored.
+pub fn retry_after(
+    ms: Option<&str>,
+    header: Option<&str>,
+    now: time::OffsetDateTime,
+) -> Option<Duration> {
+    if let Some(ms) = ms.and_then(|v| v.trim().parse::<f64>().ok())
+        && ms.is_finite()
+        && ms >= 0.0
+    {
+        return Some(Duration::from_millis(ms.min(u64::MAX as f64) as u64));
+    }
+    let v = header?.trim();
+    if let Ok(secs) = v.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let at = time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc2822).ok()?;
+    let wait = at - now;
+    Some(if wait.is_negative() {
+        Duration::ZERO
+    } else {
+        wait.unsigned_abs()
+    })
 }
 
 /// A header carrying a secret: marked sensitive so no debug output of the request prints it.
@@ -326,6 +359,30 @@ fn classify(e: reqwest::Error) -> TransportError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_reads_every_form() {
+        let now = time::OffsetDateTime::from_unix_timestamp(1_445_412_480).unwrap(); // 2015-10-21 07:28:00 UTC
+        assert_eq!(
+            retry_after(None, Some("7"), now),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            retry_after(Some("1500"), Some("7"), now),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            retry_after(None, Some("Wed, 21 Oct 2015 07:29:00 GMT"), now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            retry_after(None, Some("Wed, 21 Oct 2015 07:27:00 GMT"), now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(retry_after(None, Some("soon"), now), None);
+        assert_eq!(retry_after(Some("x"), None, now), None);
+        assert_eq!(retry_after(None, None, now), None);
+    }
 
     #[test]
     fn any_refused_address_refuses_the_name() {

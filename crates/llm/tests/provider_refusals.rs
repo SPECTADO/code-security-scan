@@ -287,11 +287,20 @@ async fn one_402_takes_the_connector_out_and_later_calls_send_nothing() {
 }
 
 #[tokio::test]
-async fn a_429_burst_is_retried_and_never_takes_a_model_out() {
-    let s = FakeServer::start(vec![Answer::json(
+async fn a_429_burst_that_lifts_is_retried_and_never_takes_a_model_out() {
+    // Every call meets two rate limits, then an answer (ADR 0055: only a call that gives up on
+    // the model because of a rate limit counts).
+    let limited = Answer::json(
         429,
         json!({"error": {"message": "Rate limit reached", "code": "rate_limit_exceeded"}}),
-    )])
+    );
+    let s = FakeServer::start_fn(move |i, _| {
+        if i % 3 == 2 {
+            Answer::json(200, openai_ok())
+        } else {
+            limited.clone()
+        }
+    })
     .await;
     let h = handle(LlmConnectorKind::OpenaiCompat, &s);
     let recorder = Arc::new(Recorder::default());
@@ -300,20 +309,21 @@ async fn a_429_burst_is_retried_and_never_takes_a_model_out() {
     let model_id = m.id;
     let c = client(vec![m], recorder.clone()).with_health(gate.clone());
     for _ in 0..4 {
-        let e = c.run(AgentGroup::Hunters, request(None)).await.unwrap_err();
-        assert!(matches!(e, LlmError::Exhausted(_)), "{e:?}");
+        c.run(AgentGroup::Hunters, request(None)).await.unwrap();
     }
-    // Three attempts per run (the retry policy), every one sent.
+    // Three attempts per run, every one sent.
     assert_eq!(s.requests().len(), 12);
     assert!(gate.model(model_id).is_healthy());
     assert_eq!(gate.model(model_id).soft_failures, 0);
     assert!(gate.connector(h.config().id).is_healthy());
     let calls = recorder.calls();
-    assert!(
+    assert_eq!(
         calls
             .iter()
-            .all(|c| c.outcome == LlmCallOutcome::RetryableError
+            .filter(|c| c.outcome == LlmCallOutcome::RetryableError
                 && c.error_class == Some(LlmErrorClass::RateLimited)
                 && c.http_status == Some(429))
+            .count(),
+        8
     );
 }

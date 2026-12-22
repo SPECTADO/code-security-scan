@@ -101,6 +101,7 @@
     "llm_model.evaluation_cancel",
     "llm_assignment.propose",
     "llm_assignment.apply",
+    "llm_assignment.discard",
     "llm_assignment.auto_propose",
     "llm_decision_model.set",
     "project.profile_refresh",
@@ -1131,6 +1132,10 @@
     "llm_assignment.apply": {
       "params": "ApplyAssignmentParams",
       "result": "AgentConfigsResponse"
+    },
+    "llm_assignment.discard": {
+      "params": "DiscardAssignmentParams",
+      "result": "AssignmentProposal"
     },
     "llm_assignment.get": {
       "params": "AssignmentGetParams",
@@ -3749,6 +3754,17 @@
       "minimal": {
         "confirm_name": "Web shop",
         "id": "03030303-0303-0303-0303-030303030303"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "DiscardAssignmentParams": {
+      "direction": "request",
+      "full": {
+        "proposal_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "proposal_id": "09090909-0909-0909-0909-090909090909"
       },
       "nullable": [],
       "omittable": []

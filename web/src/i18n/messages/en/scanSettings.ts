@@ -18,6 +18,8 @@ export const scanSettings = {
   "scan_settings.targeted_cost_ceiling": "Cost ceiling of a targeted scan (USD)",
   "scan_settings.targeted_cost_ceiling_help":
     "Leave empty for half of the ceiling above. A targeted scan stops and keeps its partial result when this is reached.",
+  "scan_settings.targeted_cost_ceiling_project_help":
+    "Empty uses the value from the global scan settings. A targeted scan stops and keeps its partial result when this is reached. Only an administrator can change it.",
   "scan_settings.token_ceiling": "Token ceiling per scan",
   "scan_settings.token_ceiling_help": "Optional. Input and output tokens together.",
   "scan_settings.wall_clock": "Time limit (minutes)",

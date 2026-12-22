@@ -17,13 +17,14 @@ use api_types::llm::{
 };
 use api_types::llm_setup::{
     ApplyAssignmentParams, AssignmentGetParams, AssignmentGetResult, AssignmentProposal,
-    DecisionModelSummary, DecisionModelWarning, EvaluateMissingResult, EvaluateModelsParams,
-    EvaluateModelsResult, EvaluateRefusal, EvaluateRefusalReason, EvaluationCancelParams,
-    EvaluationCounts, GroupProposal, ImportModelsParams, ImportModelsResult, ImportSkipReason,
-    ImportSkipped, LlmSettings, ModelAptitude, ModelListStatus, ModelPrices, ProbeCheck,
-    ProbeModelSummary, ProbeResult, ProbeRun, ProposalCandidate, ProposalOrigin, ProposalStatus,
-    ProposeAssignmentParams, ProviderModel, ProviderModelList, ProviderModelsQuery, RankMethod,
-    SeatReason, SetDecisionModelParams, UpdateLlmSettingsParams,
+    DecisionModelSummary, DecisionModelWarning, DiscardAssignmentParams, EvaluateMissingResult,
+    EvaluateModelsParams, EvaluateModelsResult, EvaluateRefusal, EvaluateRefusalReason,
+    EvaluationCancelParams, EvaluationCounts, GroupProposal, ImportModelsParams,
+    ImportModelsResult, ImportSkipReason, ImportSkipped, LlmSettings, ModelAptitude,
+    ModelListStatus, ModelPrices, ProbeCheck, ProbeModelSummary, ProbeResult, ProbeRun,
+    ProposalCandidate, ProposalOrigin, ProposalStatus, ProposeAssignmentParams, ProviderModel,
+    ProviderModelList, ProviderModelsQuery, RankMethod, SeatReason, SetDecisionModelParams,
+    UpdateLlmSettingsParams,
 };
 use api_types::ws::stage2_events as ev;
 use api_types::{IdParams, NoParams};
@@ -1160,6 +1161,49 @@ pub async fn assignment_get(
             None => None,
         },
     })
+}
+
+/// `llm_assignment.discard` — admin (§ 34.13). A `ready` proposal becomes `cancelled`: the page
+/// no longer offers it and the worker does not write the same automatic proposal again until
+/// its inputs (models, scores, the current assignment) change. Discarding again returns the
+/// cancelled proposal; any other status is `conflict`. Writes no configuration.
+pub async fn assignment_discard(
+    state: &AppState,
+    who: &Authenticated,
+    ctx: &RequestContext,
+    p: DiscardAssignmentParams,
+) -> AppResult<AssignmentProposal> {
+    who.require_admin()?;
+    let mut tx = state.pool.begin().await?;
+    if repo::mark_discarded(&mut tx, p.proposal_id).await? {
+        audit::record(
+            &mut *tx,
+            ctx,
+            &AuditEvent::new(who.actor(), actions::LLM_ASSIGNMENT_DISCARD)
+                .target("llm_setup_proposal", p.proposal_id)
+                .summary(json!({})),
+        )
+        .await?;
+        let pending = state
+            .notify(
+                &mut tx,
+                ev::LLM_ASSIGNMENT_UPDATED,
+                None,
+                json!({ "proposal_id": p.proposal_id }),
+            )
+            .await?;
+        tx.commit().await?;
+        state.emit(vec![pending]);
+    } else {
+        drop(tx);
+    }
+    let row = repo::get_proposal(&state.pool, p.proposal_id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    if row.status != ProposalStatus::Cancelled {
+        return Err(AppError::conflict("the proposal is not ready"));
+    }
+    proposal_dto(&state.pool, row).await
 }
 
 /// `llm_assignment.apply` — admin (§ 34.13; was `llm_setup.apply`). Writes the global rows of

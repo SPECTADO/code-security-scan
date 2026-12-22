@@ -40,52 +40,64 @@ impl Budget for SqlBudget {
                 final_denial: false,
             }
         })?;
-        match scans::reserve(&mut conn, self.scan_id, self.task_id, micros, tokens).await {
-            Ok(Some(_)) => Ok(Reservation {
-                scan_id: self.scan_id,
-                task_id: self.task_id,
-                micros,
-                tokens,
-            }),
-            Ok(None) => {
-                // Final unless other reservations of the scan are open (beyond this task's own).
-                let row: Option<(i64, String, Option<OffsetDateTime>)> = sqlx::query_as(
-                    "SELECT cost_reserved_micros, status, cancel_requested_at FROM scans WHERE id = $1",
-                )
-                .bind(self.scan_id)
-                .fetch_optional(&mut *conn)
-                .await
-                .unwrap_or(None);
-                let own: i64 = match self.task_id {
-                    Some(t) => {
-                        sqlx::query_scalar("SELECT reserved_micros FROM scan_tasks WHERE id = $1")
-                            .bind(t)
-                            .fetch_optional(&mut *conn)
-                            .await
-                            .ok()
-                            .flatten()
-                            .unwrap_or(0)
+        // The refusal and the look at the open reservations are two statements. Between them the
+        // other calls may settle (an actual cost below the worst case frees room), which would
+        // make a refusal that is not final look final and end the task `skipped_budget` while a
+        // lower-priority task, started a moment later, fits. So a refusal that finds no other
+        // reservation open asks once more before it is final.
+        for round in 0..2 {
+            match scans::reserve(&mut conn, self.scan_id, self.task_id, micros, tokens).await {
+                Ok(Some(_)) => {
+                    return Ok(Reservation {
+                        scan_id: self.scan_id,
+                        task_id: self.task_id,
+                        micros,
+                        tokens,
+                    });
+                }
+                Ok(None) => {
+                    // Final unless other reservations of the scan are open (beyond this task's own).
+                    let row: Option<(i64, String, Option<OffsetDateTime>)> = sqlx::query_as(
+                        "SELECT cost_reserved_micros, status, cancel_requested_at FROM scans WHERE id = $1",
+                    )
+                    .bind(self.scan_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .unwrap_or(None);
+                    let own: i64 = match self.task_id {
+                        Some(t) => sqlx::query_scalar(
+                            "SELECT reserved_micros FROM scan_tasks WHERE id = $1",
+                        )
+                        .bind(t)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0),
+                        None => 0,
+                    };
+                    match row {
+                        Some((reserved, status, cancel))
+                            if status == "running" && cancel.is_none() && reserved - own > 0 =>
+                        {
+                            return Err(BudgetDenied {
+                                final_denial: false,
+                            });
+                        }
+                        Some((_, status, cancel))
+                            if round == 0 && status == "running" && cancel.is_none() => {}
+                        _ => return Err(denied_final),
                     }
-                    None => 0,
-                };
-                match row {
-                    Some((reserved, status, cancel))
-                        if status == "running" && cancel.is_none() && reserved - own > 0 =>
-                    {
-                        Err(BudgetDenied {
-                            final_denial: false,
-                        })
-                    }
-                    _ => Err(denied_final),
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "budget reservation failed");
+                    return Err(BudgetDenied {
+                        final_denial: false,
+                    });
                 }
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "budget reservation failed");
-                Err(BudgetDenied {
-                    final_denial: false,
-                })
-            }
         }
+        Err(denied_final)
     }
 
     async fn settle(

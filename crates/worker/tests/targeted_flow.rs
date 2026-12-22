@@ -406,22 +406,35 @@ async fn a_short_budget_orders_the_questions_and_the_continuation_finishes_them(
     .await
     .unwrap();
     assert_eq!(critic_open, 0);
-    // Questions ran in priority order: every task that ran outranks every task skipped.
+    // Questions are dispatched in priority order, and the dispatcher stops at the first one that
+    // does not fit: every task that was started outranks every task skipped without a start.
+    // (A started task can still end `skipped_budget` inside its own LLM call when the room it
+    // needed is taken by calls running at the same time; whether that happens depends on timing,
+    // so it is not part of the order guarantee. Such a task is `started`, with a short error.)
     let tasks = pack_task_statuses(&db, first).await;
+    let started: Vec<(String, String, i32, bool)> = sqlx::query_as(
+        "SELECT task_key, status, priority, started_at IS NOT NULL FROM scan_tasks \
+          WHERE scan_id = $1 AND task_key LIKE 'pack:%'",
+    )
+    .bind(first)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
     let done: Vec<i32> = tasks
         .iter()
         .filter(|t| t.1 == "done")
         .map(|t| t.2)
         .collect();
-    let skipped: Vec<i32> = tasks
+    let not_started: Vec<i32> = started
         .iter()
-        .filter(|t| t.1 == "skipped_budget")
+        .filter(|t| t.1 == "skipped_budget" && !t.3)
         .map(|t| t.2)
         .collect();
-    assert!(!done.is_empty() && !skipped.is_empty(), "{tasks:?}");
+    let ran: Vec<i32> = started.iter().filter(|t| t.3).map(|t| t.2).collect();
+    assert!(!done.is_empty() && !not_started.is_empty(), "{started:?}");
     assert!(
-        done.iter().min().unwrap() > skipped.iter().max().unwrap(),
-        "{tasks:?}"
+        ran.iter().min().unwrap() > not_started.iter().max().unwrap(),
+        "{started:?}"
     );
     let c1 = checks(&db, first).await;
     let skipped_checks: BTreeSet<String> = tasks

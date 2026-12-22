@@ -987,4 +987,82 @@ evidence.not_finding = ["root option set."]
             "Copyright (c) 2024-2025 Someone <someone@example.test>"
         ));
     }
+
+    /// What the indexer can record in a sink's callee text or a control marker (the texts a
+    /// `callees` selection is matched against, `select.rs`), read from its rule files: a token no
+    /// text can contain selects nothing, ever.
+    fn recordable_callee_texts() -> (BTreeSet<String>, BTreeSet<String>) {
+        let rules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../indexer/rules");
+        let strs = |t: &toml::Value, k: &str| -> Vec<String> {
+            t.get(k)
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_lowercase))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut sinks = BTreeSet::new();
+        for lang in ["go", "typescript"] {
+            let text = std::fs::read_to_string(rules.join(lang).join("sinks.toml")).unwrap();
+            let doc: toml::Value = toml::from_str(&text).unwrap();
+            for t in doc["sink"].as_array().unwrap() {
+                sinks.insert(t["id"].as_str().unwrap().to_lowercase());
+                let names: Vec<String> = ["names", "methods", "globals", "new"]
+                    .iter()
+                    .flat_map(|k| strs(t, k))
+                    .collect();
+                sinks.extend(names.iter().cloned());
+                // `<module>.<name>` (the last two segments of the call), and the module itself.
+                for m in strs(t, "packages").into_iter().chain(strs(t, "modules")) {
+                    let base = m
+                        .trim_start_matches("node:")
+                        .rsplit('/')
+                        .find(|seg| {
+                            !(seg.starts_with('v') && seg[1..].chars().all(|c| c.is_ascii_digit()))
+                        })
+                        .unwrap_or(&m)
+                        .to_owned();
+                    sinks.insert(base.clone());
+                    sinks.extend(names.iter().map(|n| format!("{base}.{n}")));
+                }
+            }
+        }
+        let text = std::fs::read_to_string(rules.join("common/controls.toml")).unwrap();
+        let doc: toml::Value = toml::from_str(&text).unwrap();
+        let controls = doc["category"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| strs(c, "patterns"))
+            .collect();
+        (sinks, controls)
+    }
+
+    #[test]
+    fn every_callee_token_of_the_packs_can_match_what_the_indexer_records() {
+        // A control marker's text is the registered expression, so any text that contains one of
+        // the category patterns is recorded; a token matches a sink when some recorded callee or
+        // rule id contains it.
+        let (sinks, controls) = recordable_callee_texts();
+        let mut dead = Vec::new();
+        for pack in &PackSet::embedded().packs {
+            for c in &pack.checks {
+                let Some(q) = &c.question else { continue };
+                for t in &q.select.callees {
+                    let t = t.to_lowercase();
+                    let via_sink = sinks.iter().any(|s| s.contains(&t));
+                    let via_control = controls.iter().any(|p| t.contains(p.as_str()));
+                    if !via_sink && !via_control {
+                        dead.push(format!("{}: {t}", c.id));
+                    }
+                }
+            }
+        }
+        assert!(
+            dead.is_empty(),
+            "callee tokens no indexed sink or control can contain (the selection never matches them): {dead:?}"
+        );
+    }
 }

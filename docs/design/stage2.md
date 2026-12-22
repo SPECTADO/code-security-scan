@@ -2791,7 +2791,8 @@ Interfaces, implementers and consumers are indexed in `docs/design/stage2-interf
     - **Fallback details (§ 4.4):** a plain 400 neither retries nor falls back; 401/403/404, a
       refusal, a network-policy refusal and a local misconfiguration fall back; context overflow
       falls back only to a model with a larger `context_tokens`; 413 counts as context overflow.
-      `Retry-After` is honoured in its delta-seconds form only.
+      `Retry-After` is honoured as delta-seconds or an HTTP date, and `retry-after-ms` first
+      (§ 34.28).
     - **Settlement (§ 4.6, § 4.7):** a response with usage settles at its cost; a response without
       usage, a timeout and a call cancelled in flight settle at the reservation (the provider may
       have billed; the scan becomes `cost_incomplete`); an HTTP error answer settles at zero. A
@@ -5181,7 +5182,7 @@ response; `llm_calls` stays append-only.
 | class | decided from (first match wins) | hard refusal |
 |---|---|---|
 | `blocked_by_network_policy` | `LlmError::Blocked` (our SSRF policy, § 4.8; no request left) | |
-| `insufficient_credit` | HTTP 402; OpenAI-style 429 with `error.code` or `error.type` = `insufficient_quota`; Anthropic 400 `invalid_request_error` whose message says the credit balance is too low; OpenRouter's embedded error with code 402 | per connector |
+| `insufficient_credit` | HTTP 402; OpenAI-style 429 with `error.code` or `error.type` = `insufficient_quota`; Anthropic 400 `invalid_request_error` whose message says the credit balance is too low; OpenRouter's embedded error with code 402; a used-up spending budget of a gateway key whatever the status (400, 401, 403 or 429), e.g. the LiteLLM proxy's `type` `budget_exceeded` or its message "Budget has been exceeded! ... Max budget: ..." / "ExceededBudget: ... over budget" (§ 34.28, ADR 0055) | per connector |
 | `auth` | 401; 403 that is not `content_policy` | per connector |
 | `content_policy` | 403 (or 400) whose error code or type names moderation or content policy (OpenRouter `moderation`, OpenAI `content_policy_violation`) | |
 | `model_not_found` | 404; 400 with `error.code` = `model_not_found` or a message "model ... does not exist / not found" | per model |
@@ -5209,7 +5210,10 @@ of § 30.3 and § 21.1) but derive them from `classify` so the mapping cannot dr
 **Sanitising** (before storing or logging): the connector's own key scrubbed (as today,
 `ApiKey::scrub`), then anything key-like redacted to `[redacted]`: runs of 20 or more characters
 from `[A-Za-z0-9_\-]` that contain both a letter and a digit, and tokens starting `sk-`, `sk_`,
-`pk-`, `AIza`, `Bearer `, `ghp_`, `gho_`, `xox`; URLs keep scheme and host only (path and query
+`pk-`, `AIza`, `Bearer `, `ghp_`, `gho_`, `xox` (also masked ones such as `sk-...ab12` or
+`sk-proj-****ab12`, redacted whole), and the value after a label that names a key, its owner or a
+team (`Key=`, `api_key=`/`:`, `key_alias`, `token`, `User=`, `user_id=`, `team=`, `team_id=`, ...;
+ADR 0055); URLs keep scheme and host only (path and query
 dropped, they can carry keys or account ids); control characters become spaces; at most 300
 characters plus an ellipsis (column limit 400, migration `20261221000015`). An empty result is
 stored as `NULL`.
@@ -5231,7 +5235,7 @@ per connector and scan, not thousands.
 
 | class | retried on the same model | falls back to the next model |
 |---|---|---|
-| `rate_limited`, `server_error`, `timeout`, `connection`, `malformed_response` | yes, as today (3 attempts, backoff, `Retry-After`) | after the attempts |
+| `rate_limited`, `server_error`, `timeout`, `connection`, `malformed_response` | yes, as today (3 attempts, backoff, `Retry-After`); a `Retry-After` longer than the client waits (60 s) ends the attempts at once (§ 34.28) | after the attempts |
 | `insufficient_credit` | **no** (also when the provider sent it as 429) | **yes** (was: stop) |
 | `auth`, `model_not_found` | no | yes (unchanged) |
 | `context_overflow` | no | to a larger context only (unchanged) |
@@ -5766,13 +5770,14 @@ Every LLM attempt of any purpose (scan, profile, probe, judge) reports one signa
 |---|---|---|---|
 | **hard, connector** | `insufficient_credit`, `auth` | connector row -> `out_hard` at once | connector trial failed |
 | **hard, model** | `model_not_found` | model row -> `out_hard` at once | model trial failed |
-| **soft** | `server_error` (5xx incl. 503/529 overload, 408), `timeout`, `connection`, `malformed_response` | `soft_failures + 1`; at 3 -> `out_soft` | trial failed |
+| **soft** | `server_error` (5xx incl. 503/529 overload, 408), `timeout`, `connection`, `malformed_response`; `rate_limited` on the attempt after which the call gives up on the model (§ 34.28) | `soft_failures + 1`; at 3 -> `out_soft` | trial failed |
 | **answered** | outcome `ok`, `schema_invalid`, `refused` (the model answered with a refusal), and the classes `content_policy`, `context_overflow`, `bad_request` | `soft_failures` reset to 0 | trial succeeded |
-| **neutral** | `rate_limited`, `blocked_by_network_policy`, `other`, `cancelled`, budget denial, a local refusal (`Rejected {status: 0}`) | nothing | trial released (neither result) |
+| **neutral** | `rate_limited` while the call still retries, `blocked_by_network_policy`, `other`, `cancelled`, budget denial, a local refusal (`Rejected {status: 0}`) | nothing | trial released (neither result) |
 
 Reasons: an answered 400 or policy refusal proves the provider and model are up (a prompt problem
-must surface, § 33.3, not take a model out); `rate_limited` keeps its backoff and never takes a
-model out (§ 33.4 kept this rule); `blocked_by_network_policy` is our own configuration and
+must surface, § 33.3, not take a model out); `rate_limited` keeps its backoff, and a single 429
+never takes a model out, but a rate limit that outlasts a call's retries counts once (§ 34.28, ADR
+0055, which changes the rule § 33.4 kept); `blocked_by_network_policy` is our own configuration and
 `other` is unknown, so neither may take a model out. "In a row" is instance-wide: an answered call
 from any worker in between resets the count.
 
@@ -6209,6 +6214,7 @@ covers every row.
 | `llm_setup.propose` -> `llm_assignment.propose` | renamed, changed | admin | `{use_referee, groups?}`; `decision` not allowed in `groups` |
 | `llm_setup.proposal` -> `llm_assignment.get` | renamed, changed | admin | `{proposal_id?}` (default newest); content v2: per group `primary`, `backups`, candidates, reasons, warnings, `better` flag |
 | `llm_setup.apply` -> `llm_assignment.apply` | renamed, changed | admin | § 34.13 |
+| `llm_assignment.discard` | **new** (§ 34.27) | admin | `{proposal_id}`; `ready` -> `cancelled`, returns the proposal |
 | `llm_decision_model.set` | **new** | admin | `{model_id \| null}` |
 | `agent_configs.get` | changed | admin | `primary`, `backups` |
 | `agent_configs.put` | changed | admin | `primary_model_id`, `backup_model_ids`; `decision` refused |
@@ -6741,6 +6747,94 @@ Settled requests between builders: the evaluation hang of `evaluation_flow` was 
 evaluate refusal, `connector_out`). Not changed: no `llm_assignment.discard` method (a dismissed
 proposal is client-side and returns after a reload; a later contract change if the owner wants it);
 `health_flags` and the health snapshot both read the health tables (harmless duplication).
+
+### 34.27 Discarding a proposal for good (ADR 0054)
+
+The "discard" and "dismiss" buttons of the assignment card only hid the proposal in the browser; a
+reload showed it again (§ 34.26 left this open). `llm_assignment.discard {proposal_id}` (admin)
+moves a `ready` proposal to the existing status `cancelled` (no migration), writes the audit row
+`llm_assignment.discard` and sends `llm_assignment.updated`. A second call returns the proposal
+unchanged; another status is `conflict`; an unknown id is `not_found`. The page does not offer a
+`cancelled` proposal and `better_proposal_id` ignores it. The worker's automatic proposal
+(§ 34.13) is not written when a `cancelled` automatic proposal has exactly the same content and
+nothing was applied since. The content holds every score, candidate and the `better` flags against
+the current assignment, so a new model, a new score or a changed assignment gives other content
+and a new proposal can come. A proposal that is not `ready` cannot be discarded.
+
+### 34.28 Budget answers, a rate limit that never lifts, masked key names (ADR 0055)
+
+**Facts from a real instance (2026-12-22).** A LiteLLM gateway (connector kind `openai_compat`)
+answered HTTP 429 with "Budget has been exceeded! Key=<key alias> (sk-...<last four>) Current
+cost: 100.13, Max budget: 100.0". The classifier saw no known credit phrase and made it
+`rate_limited` (retried, neutral for health). For four hours a full scan made about 2,200 failing
+Hunter calls per hour for each of two models of that connector: about 260 tasks per hour, each
+tried 3 times per model by the client and 3 times by the task job (`max_attempts`). Nothing left
+rotation and the scan stayed `running` without doing work. The stored message also kept the key
+alias and the last characters of the key.
+
+**Budget and quota answers are `insufficient_credit` whatever the status.**
+`provider_error::provider_signal` treats these `code` / `type` values as credit:
+`insufficient_quota`, `billing_error`, `insufficient_credits`, `budget_exceeded`,
+`exceeded_budget`, `ExceededBudget`, `BudgetExceededError`, `ExceededTokenBudget` (case
+ignored). It also checks the message phrases ("budget has been exceeded", "budget exceeded",
+"exceeded budget", "over budget", "max budget", and the earlier credit phrases) on 400, 401, 403
+and 429. So a used-up budget takes the connector out of rotation at once (§ 34.6). The scan then
+ends `partial` with `llm_refused` as § 34.8 describes. A true rate limit ("Rate limit reached",
+"Too many requests") matches none of them.
+
+**A rate limit that outlasts a call counts once.** A single 429 stays neutral while the call
+retries. When the call gives up on the model because of a 429, that attempt reports a **soft**
+failure with the reason `rate_limited` (`health::signal_of_attempt`). A call gives up when its
+attempts are used up, when the attempt was the trial's one attempt, or when the provider's
+`Retry-After` is longer than the client waits. Three such calls in a row, with no answer between
+them, take the model out (`out_soft`) with the usual 10, 20, 40, 60 minute backoff. A trial that
+meets the rate limit fails: the model is out again for the next, longer time, so a trial is not
+released for the next call to try at once. Connectors still have no soft state. Rate limits
+belong to a key, but a model out of rotation already stops the calls.
+
+- *Bound.* A model gets at most (3 give-ups + calls in flight) x 3 attempts before it leaves
+  rotation, then one trial attempt per out time. When every chain model is out, the group is
+  exhausted. Hunter tasks fail without a call, and the scan ends `partial` with
+  `llm_unreachable`, because `rate_limited` is a soft class.
+- *A burst that lifts* (a 429, then an answer within the same call) counts nothing, and any answer
+  resets the count, as before.
+- *Storage.* Migration `20261222000020` allows `reason_class = 'rate_limited'` with `out_soft` on
+  `llm_model_health`. There is no wire change: `LlmErrorClass` already has `rate_limited`, and the
+  settings page shows "Out of rotation until … (3 failures in a row: rate limited)".
+
+**`Retry-After`.** `http::retry_after` reads `retry-after-ms` first (OpenAI and gateways built on
+its SDK), then `Retry-After` as delay-seconds or as an HTTP date (a past date is no wait). The
+wait stays capped at `RetryPolicy::retry_after_cap` (60 s). A longer wait ends the call's
+attempts on that model at once and counts as a give-up, because retrying early only hits the
+same limit again.
+
+**Not changed here.** The task job still retries a failed Hunter task up to 3 times
+(`worker::scan`). Once the model is out of rotation, those retries end at once with
+`OutOfRotation` and make no request.
+
+**Masked key names.** `sanitize` also redacts the value after a label that names a key, its owner
+or a team: `Key=`, `api_key=` or `api_key:`, `key_alias`, `key_name`, `token`, `User=`,
+`user_id=`, `team=`, `team_id=`, `org=`, also as a JSON pair. It redacts a masked key fragment
+(`sk-...ab12`, `sk-proj-****ab12`, `sk-…ab12`) whole, so not even the last characters stay.
+"Key=example (sk-...ab12)" is stored as "Key=[redacted] ([redacted])". The provider message is
+still shown to instance administrators only.
+
+**Tests.** `crates/llm/src/provider_error.rs` (one test per budget and quota shape, the true
+rate limits that stay `rate_limited`, the masking cases); `crates/llm/src/http.rs` (every
+`Retry-After` form); `crates/llm/tests/rate_limits.rs` (the LiteLLM budget 429 takes the
+connector out after one request; 260 tasks, 8 at a time, against a rate limit that never lifts make
+a bounded number of requests and end `OutOfRotation`; a long `Retry-After` gives up at once; a
+rate-limited trial is out again for longer); `crates/worker/tests/scan_flow.rs`
+`a_rate_limit_that_never_lifts_takes_the_model_out_and_ends_the_scan_partial` (on the old code the
+scan did not finish within the harness deadline); `crates/core/tests/rate_limit_health_upgrade.rs`
+(the upgrade from `20261222000019`: old health rows read as before, and a rate-limit give-up can
+then take a model out).
+
+**Gate notes (2026-12-22), for the owner.** Without a `Retry-After` the 3 attempts of a call wait
+only the short backoff (up to 2 s, then up to 4 s), so a per-minute limit can make three calls in a
+row give up within seconds and take a single-model group out for 10 minutes. The masking also
+hides the word after `key:` or `token:` when it is not a secret ("Missing required key:
+messages"). Both are recorded in ADR 0055 for the owner to confirm.
 
 ## 35. Repository access check, archived projects, readable map, model swap, large-schema fallback
 
@@ -7453,6 +7547,45 @@ and names are rendered as text.
 Known and not fixed (older than this batch): the `--flows` run of `web/scripts/e2e-llm-settings.mjs`
 fails its two proposal steps (en and cs) on the code of the last commit as well.
 
+### 35.14 Plain-mode answers: the JSON taken out of the wrapping (ADR 0053, 2026-12-22)
+
+**Facts.** After the large-schema fallback, the Critic's model answered schema-invalid in about
+12 % of its calls on a real instance (58 of 496), and each one failed a re-examination task.
+
+**What plain mode sends (from the code).** `strict_schema::plain_request` puts the whole output
+schema as compact JSON at the end of the system prompt: "Output format: reply with only one JSON
+value and no other text. It must match this JSON Schema exactly ...". An `openai_compat` request
+asks for `response_format: {"type": "json_object"}`, and tools are sent without `strict`. Every
+answer is validated locally. An invalid answer gets **one** repair turn (`client::repair_request`)
+that sends the validation errors, never the invalid content. That turn is recorded and costed as
+its own attempt. A second invalid answer is `schema_invalid`.
+
+**Root cause found.** `validate::output_json` accepted only a bare JSON value, or a fence that
+starts the answer and ends it. A model that is not forced by the provider often writes a sentence
+before the fence, a note after it, or a bare object inside a sentence. Each of those was "not a
+single valid JSON value", even when the object inside was a valid verdict. The repair turn then
+asked again, and the same habit often came back.
+
+**Change.** `validate::extract_json` takes, in this order, the first one that parses: the whole
+text; the first Markdown fence tagged `json` (any case) or untagged, wherever it stands; the
+first balanced `{...}` (string-aware), then `[...]`. The value found is validated against the
+schema as before, so extraction never makes an invalid answer pass. A wrong pick fails validation
+and gets the repair turn. The agents' runner reads the final answer through the same function.
+Not changed: the repair turn (one per call, already returning the validation errors) and the
+prompt wording.
+
+**Not proven from the code.** Answers cut off at the output limit, and schema errors in the value
+itself, are still `schema_invalid` after the repair turn. The call records of the instance would
+show how many of the 58 were each kind. This builder did not read them.
+
+**Tests.** `validate::tests::wrapped_answers_are_extracted` (fenced, upper-case tag, a sentence
+before and a note after, a bare object in text, braces inside strings, a non-JSON fence before a
+JSON one); `crates/llm/tests/strict_schema_fallback.rs`
+`a_wrapped_verdict_in_plain_mode_is_extracted_and_a_broken_one_repaired_once` (the real
+`critic_verdict.v1`: a wrapped verdict passes with no repair turn; a broken one gets one repair
+turn with the path of the error and without the invalid value; three recorded attempts, each
+costed). Both failed on the old code.
+
 ## 36. Targeted scan with check packs and a preliminary threat model (ADR 0048, ADR 0050)
 
 Design step of 2026-12-22 (Claude). Binding: D22-D25 (ADR 0048) and D30 (ADR 0050) in `BRIEF.md`.
@@ -7655,6 +7788,16 @@ run after the Critic's quick-scan candidates, ordered by: a match with a threat 
 | `finding` | at least one finding linked (any outcome except refuted); `incomplete` is true when some batches did not run |
 | `not_applicable` | reason `condition_not_met`, `superseded`, `nothing_selected` or `no_matching_files` |
 | `not_run` | reason `budget`, `time`, `models_out_of_rotation`, `task_failed`, `analyser_failed` or `cancelled`; `units_checked` shows partial work |
+
+**A check that replaces another must do something.** `supersedes` only holds while the replacing
+check runs at least one part: its rules (a rule check needs a file of the rule language) or a
+question with a non-empty selection. When it ends `no_matching_files` or `nothing_selected`, the
+check it replaced runs as if no `supersedes` existed: its state comes from its own run, and it is
+never shown as `superseded`. This is decided after the selections are known
+(`PackPlan::restore_superseded`, called by the worker's plan phase, which then selects for the
+restored checks too). The preview of § 36.4 cannot see selections, so it may still count such a
+check as superseded; the scan's `scans.checks` is exact. A chain (a replacing check that is itself
+replaced) is not followed; no pack has one.
 
 What a targeted scan may close is exactly what a quick scan may close (§ 6.8 coverage rule); it
 never concludes anything from a check that passed. Re-examining pack findings in later targeted
@@ -8159,7 +8302,8 @@ Also:
   directory recursively, so `packs/<pack>/` is shipped.
 - Selections were checked against the index rules: every `tech`, `category` and entry kind exists,
   and every `callees` token matches a sink id, a sink name or a control category. `jwks` and
-  `formfile` can only match rarely; the other tokens of those checks match.
+  `formfile` can only match rarely; the other tokens of those checks match. (Step 3 below found
+  that these two never match.)
 
 Reviewed without a finding: both new methods check membership first (404 for non-members) and
 the role after (preview: resolver; checks: member); `scans.start` refuses the targeted kind in the
@@ -8171,8 +8315,45 @@ the preliminary model never reaches a prompt and never marks a scan; a check tha
 never `passed`.
 
 Known and not fixed:
-- When a superseding check later selects nothing (`nothing_selected`), the check it replaced stays
-  `superseded`, so neither runs.
-- `a_short_budget_orders_the_questions_and_the_continuation_finishes_them` failed once (its order
-  assertion, under parallel load) and passed in the 13 runs after it.
 - No question has been asked of a real model, and no selection has run on a real repository.
+
+### 36.12 Hardening record of the targeted scan (2026-12-22)
+
+Items left open by § 36.11. The unit tests of the second and third item were seen failing before
+the fix; the first item's cause is the one found in the code (below); the screen and its tests were
+written with the change.
+
+- **A higher question lost its place to a lower one under load.** Questions are dispatched in
+  priority order, and the dispatcher stops at the first one that does not fit (`dispatch.rs`).
+  What is not in that order is the end of a started task: its LLM call asks for its worst case on
+  the scan row, and the refusal and the look at the other open reservations were two separate
+  statements (`SqlBudget::reserve`, `budget.rs`). When the other calls settled between them, a
+  refusal that was only waiting for room looked final, the task ended `skipped_budget` inside its
+  own call, and a lower-priority task started a moment later found room. The reserve now asks
+  once more before a refusal with no other reservation open is final. The test asserted the
+  outcome (every task that ran outranks every skipped one); it now asserts what the dispatcher
+  guarantees: every task that was started outranks every task skipped without a start. A started
+  task that is denied inside its own call is shown as before (`not_run`, `budget`). The failure
+  could not be reproduced again (one failure in the earlier runs; none in 24 runs of the test alone, with and
+  without CPU load), so this is the cause found in the code, not a reproduced one.
+- **Neither check ran** when a framework-pack check replaced a `web-api` check and then selected
+  nothing. See § 36.3 ("A check that replaces another must do something"). Tests:
+  `a_check_whose_replacement_selected_nothing_runs_after_all` and
+  `a_rule_check_without_files_of_its_language_replaces_nothing` (`crates/core/src/packs/plan.rs`).
+- **Two tokens never matched.** `jwks` (`signin-sessions.jwt-header-trust`) and `formfile`
+  (`go-http.upload-handling`): the index records a sink only for a listed library call, and neither
+  `jwks-rsa` nor `r.FormFile` is one. `jwt-header-trust` now selects by `tech` (units in files where
+  `jsonwebtoken`, `jose` or `golang-jwt` has code evidence, sink-bearing units first); `formfile`
+  is dropped from `upload-handling`, whose other tokens (`saveuploadedfile`, `go.fs.os`) match.
+  Both packs are version 2. Test: `every_callee_token_of_the_packs_can_match_what_the_indexer_records`
+  (`crates/core/src/packs/mod.rs`) reads the indexer's rule files and fails for any `callees` token
+  no sink or control can contain. Left open: a `net/http` upload handler that does not write the
+  file with `os` is not selected (the indexer would need a sink for `FormFile`).
+- **The mock used ids that are not in the packs.** `web/mock/targeted.mjs` now reads ids, kinds,
+  first CWE, hints, titles and `supersedes` of `web-api`, `express` and `node-sql` from the real
+  `pack.toml` files and stops when a row names a check that does not exist.
+- **The per-project targeted ceiling had no screen.** Project > Scanning has the field next to the
+  other limits (administrators edit; others see the value in use), § 22 and `docs/frontend.md`.
+  The backend already refused everyone but a global administrator (`projects.scan_config.put`) and
+  took the ceiling from the settings snapshot; the new test
+  `the_project_targeted_ceiling_is_set_by_an_admin_and_enforced_on_the_scan` pins both.

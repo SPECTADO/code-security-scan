@@ -480,6 +480,10 @@ export interface ApplyAssignmentParams {
   groups: ApplyAssignmentGroup[];
 }
 
+export interface DiscardAssignmentParams {
+  proposal_id: Uuid;
+}
+
 /** Models per evaluation state (§ 34.12); `missing` = enabled, priced and never evaluated. */
 export interface EvaluationCounts {
   none: number;

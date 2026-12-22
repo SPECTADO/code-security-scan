@@ -600,6 +600,13 @@ pub struct AssignmentGetResult {
     pub proposal: Option<AssignmentProposal>,
 }
 
+/// `llm_assignment.discard` params: the proposal to discard for good (it must be `ready`).
+/// Returns the proposal, now `cancelled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardAssignmentParams {
+    pub proposal_id: uuid::Uuid,
+}
+
 /// One group as the admin confirmed it (may differ from the proposal: `hand_picked`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyAssignmentGroup {

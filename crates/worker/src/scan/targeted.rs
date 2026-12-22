@@ -364,6 +364,38 @@ pub async fn batch_done(
 
 // --- the plan phase -----------------------------------------------------------------------------
 
+/// Selects the units of every question check that runs (only the ids in `only` when given); a
+/// check that selects nothing stops asking and, with no rule part, is `nothing_selected`.
+fn select_questions(
+    set: &PackSet,
+    ix: &SelectionIndex<'_>,
+    pack_plan: &mut PackPlan,
+    selections: &mut BTreeMap<String, packs::UnitSelection>,
+    only: Option<&BTreeSet<String>>,
+) {
+    for p in &mut pack_plan.packs {
+        for c in &mut p.checks {
+            if !c.run_question || only.is_some_and(|o| !o.contains(&c.check_id)) {
+                continue;
+            }
+            let Some(q) = set
+                .check(&c.check_id)
+                .and_then(|(_, k)| k.question.as_ref())
+            else {
+                continue;
+            };
+            let sel = packs::select_units(&q.select, ix);
+            if sel.is_empty() {
+                c.run_question = false;
+                if !c.run_rules {
+                    c.not_applicable = Some(CheckReason::NothingSelected);
+                }
+            }
+            selections.insert(c.check_id.clone(), sel);
+        }
+    }
+}
+
 /// The plan phase of a targeted scan (module docs, § 36.9.2).
 pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> {
     let snapshot = scan.index_snapshot_id.context("no snapshot")?;
@@ -375,26 +407,12 @@ pub async fn plan(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome>
     // Selection (§ 36.9.2 step 2).
     let ix = SelectionIndex::new(&graph, &layer.file_tech, layer.map.as_ref());
     let mut selections: BTreeMap<String, packs::UnitSelection> = BTreeMap::new();
-    for p in &mut pack_plan.packs {
-        for c in &mut p.checks {
-            if !c.run_question {
-                continue;
-            }
-            let Some(q) = set
-                .check(&c.check_id)
-                .and_then(|(_, k)| k.question.as_ref())
-            else {
-                continue;
-            };
-            let sel = packs::select_units(&q.select, &ix);
-            if sel.is_empty() {
-                c.run_question = false;
-                if !c.run_rules {
-                    c.not_applicable = Some(CheckReason::NothingSelected);
-                }
-            }
-            selections.insert(c.check_id.clone(), sel);
-        }
+    select_questions(set, &ix, &mut pack_plan, &mut selections, None);
+    // A check replaced by one that selected nothing runs after all (§ 36.3).
+    let restored = pack_plan.restore_superseded(set, &layer.signals);
+    if !restored.is_empty() {
+        let only: BTreeSet<String> = restored.into_iter().collect();
+        select_questions(set, &ix, &mut pack_plan, &mut selections, Some(&only));
     }
 
     // Order (step 3).

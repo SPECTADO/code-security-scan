@@ -883,6 +883,34 @@ pub async fn mark_applied(conn: &mut PgConnection, id: Uuid, by: Uuid) -> AppRes
     Ok(n == 1)
 }
 
+/// API: `ready` -> `cancelled` (the admin discarded the proposal for good, § 34.13); `false`
+/// when the proposal is not `ready` (any more).
+pub async fn mark_discarded(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE llm_setup_proposals SET status = 'cancelled'
+          WHERE id = $1 AND status = 'ready'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Whether an automatic proposal with exactly this content was discarded and nothing was applied
+/// since: the worker does not write the same proposal again until its inputs change.
+pub async fn auto_proposal_discarded(conn: &mut PgConnection, content: &Value) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM llm_setup_proposals
+          WHERE status = 'cancelled' AND origin = 'auto' AND content = $1
+            AND created_at > coalesce((SELECT max(applied_at) FROM llm_setup_proposals),
+                                      '-infinity'::timestamptz))",
+    )
+    .bind(content)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// The newest proposal (`llm_assignment.get` without an id).
 pub async fn newest_proposal(pool: &PgPool) -> AppResult<Option<ProposalRow>> {
     let sql = format!(

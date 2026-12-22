@@ -478,6 +478,9 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     proposal_id: req(str),
     groups: req(arrayOf(ApplyAssignmentGroup)),
   });
+  const DiscardAssignmentParams = obj("DiscardAssignmentParams", {
+    proposal_id: req(str),
+  });
   const EvaluationCounts = obj("EvaluationCounts", {
     none: req(num),
     waiting_for_price: req(num),
@@ -748,6 +751,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     AssignmentGetResult,
     ApplyAssignmentGroup,
     ApplyAssignmentParams,
+    DiscardAssignmentParams,
     EvaluationCounts,
     DecisionModelSummary,
     LlmSettings,
@@ -795,6 +799,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "llm_assignment.propose": m(ProposeAssignmentParams, AssignmentProposal),
     "llm_assignment.get": m(AssignmentGetParams, AssignmentGetResult),
     "llm_assignment.apply": m(ApplyAssignmentParams, c.AgentConfigsResponse),
+    "llm_assignment.discard": m(DiscardAssignmentParams, AssignmentProposal),
     "llm_decision_model.set": m(SetDecisionModelParams, DecisionModelSummary),
     "projects.profile.get": m(ProfileGetParams, ProfileResponse),
     "projects.profile.versions": m(c.ProjectIdParams, arrayOf(ProfileVersionSummary)),
@@ -835,6 +840,7 @@ export type OnboardingMirror = {
   AssignmentGetResult: O.AssignmentGetResult;
   ApplyAssignmentGroup: O.ApplyAssignmentGroup;
   ApplyAssignmentParams: O.ApplyAssignmentParams;
+  DiscardAssignmentParams: O.DiscardAssignmentParams;
   EvaluationCounts: O.EvaluationCounts;
   DecisionModelSummary: O.DecisionModelSummary;
   LlmSettings: O.LlmSettings;

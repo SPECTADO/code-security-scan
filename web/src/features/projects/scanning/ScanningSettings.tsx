@@ -60,6 +60,7 @@ function ReadOnlySummary({ config }: { config: ProjectScanConfig }) {
   const rows: [string, string][] = [
     [t("scan_settings.branch"), e.branch],
     [t("scan_settings.cost_ceiling"), formatUsd(e.cost_ceiling_micros, locale)],
+    [t("scan_settings.targeted_cost_ceiling"), formatUsd(e.targeted_cost_ceiling_micros, locale)],
     [
       t("scan_settings.token_ceiling"),
       e.token_ceiling === null ? t("scan_settings.no_limit") : formatNumber(e.token_ceiling),
@@ -270,6 +271,12 @@ function ConfigForm({ project, config }: { project: Project; config: ProjectScan
             "cost_ceiling",
             "scan_settings.cost_ceiling",
             formatUsd(e.cost_ceiling_micros, locale),
+          )}
+          {num(
+            "targeted_cost_ceiling",
+            "scan_settings.targeted_cost_ceiling",
+            formatUsd(e.targeted_cost_ceiling_micros, locale),
+            "scan_settings.targeted_cost_ceiling_project_help",
           )}
           {num(
             "token_ceiling",

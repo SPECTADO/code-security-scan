@@ -41,6 +41,20 @@ pub fn signal_of(failed: Option<&LlmError>) -> Signal {
     }
 }
 
+/// The signal of one attempt when the caller knows whether another attempt on the same model
+/// follows (§ 34.4, ADR 0055): a `rate_limited` answer is neutral while the call still retries,
+/// but counts as a **soft** failure when the call gives up on the model because of it (its
+/// retries are used up, it was the trial's one attempt, or the provider's `Retry-After` is
+/// longer than the client waits). Three such give-ups in a row take the model out with the
+/// usual backoff, so a rate limit that never lifts cannot make a scan spin. Every other result
+/// has the signal of [`signal_of`].
+pub fn signal_of_attempt(failed: Option<&LlmError>, gives_up: bool) -> Signal {
+    match failed {
+        Some(LlmError::RateLimited { .. }) if gives_up => Signal::Soft,
+        other => signal_of(other),
+    }
+}
+
 /// Whether a call failed because every model of its group was out of rotation (§ 34.7 step 4).
 pub fn is_out_of_rotation(e: &LlmError) -> bool {
     matches!(e, LlmError::OutOfRotation { .. })
@@ -460,6 +474,28 @@ mod tests {
             signal_of(Some(&LlmError::DecisionModel { status: 0 })),
             Signal::Neutral
         );
+        // ADR 0055: a rate limit counts only when the call gives up on the model because of it.
+        let limited = LlmError::RateLimited {
+            retry_after_ms: None,
+            message: "slow down".into(),
+        };
+        assert_eq!(signal_of_attempt(Some(&limited), false), Signal::Neutral);
+        assert_eq!(signal_of_attempt(Some(&limited), true), Signal::Soft);
+        assert_eq!(
+            signal_of_attempt(Some(&LlmError::Transient("timeout".into())), false),
+            Signal::Soft
+        );
+        assert_eq!(
+            signal_of_attempt(
+                Some(&LlmError::Rejected {
+                    status: 400,
+                    message: "bad".into()
+                }),
+                true
+            ),
+            Signal::Answered
+        );
+        assert_eq!(signal_of_attempt(None, true), Signal::Answered);
         assert!(is_out_of_rotation(&LlmError::OutOfRotation {
             class: LlmErrorClass::Auth
         }));

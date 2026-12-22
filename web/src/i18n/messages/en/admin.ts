@@ -360,6 +360,7 @@ export const admin = {
   "admin.audit.action.llm_model.evaluation_cancel": "Model evaluation cancelled",
   "admin.audit.action.llm_assignment.propose": "Model assignment proposal requested",
   "admin.audit.action.llm_assignment.apply": "Model assignment applied",
+  "admin.audit.action.llm_assignment.discard": "Model assignment proposal discarded",
   "admin.audit.action.llm_assignment.auto_propose": "Better model assignment proposed",
   "admin.audit.action.llm_decision_model.set": "Decision model set",
   "admin.audit.action.project.profile_refresh": "Project profile refresh requested",

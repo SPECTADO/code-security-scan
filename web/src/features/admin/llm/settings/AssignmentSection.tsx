@@ -482,11 +482,25 @@ export function AssignmentSection({
   const failed = proposal?.status === "failed";
   const empty = current.every((g) => g.seats[0] === null);
 
+  const discardM = useRpcMutation("llm_assignment.discard", {
+    // Not discarded on the server: show it again (and the error) instead of hiding it for nothing.
+    onError: (_e, v) =>
+      setDismissed((d) => {
+        const next = new Set(d);
+        next.delete(v.proposal_id);
+        return next;
+      }),
+    onSettled: () => refresh(),
+  });
+  // Gone for good: the server keeps it discarded; the browser hides it at once.
   const discard = () => {
-    if (proposal) setDismissed((d) => new Set(d).add(proposal.id));
+    if (!proposal) return;
+    const id = proposal.id;
+    setDismissed((d) => new Set(d).add(id));
     setReviewing(false);
     setDraft(null);
     setActiveId(null);
+    discardM.mutate({ proposal_id: id });
   };
 
   return (
@@ -521,7 +535,7 @@ export function AssignmentSection({
         </div>
       </CardHeader>
       <div className="flex flex-col gap-3 px-5 pb-4 empty:hidden">
-        <ErrorNote error={propose.error ?? apply.error ?? put.error} />
+        <ErrorNote error={propose.error ?? apply.error ?? put.error ?? discardM.error} />
         {running ? (
           <Alert tone="info">
             <span className="flex items-center gap-2" role="status">

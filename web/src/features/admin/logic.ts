@@ -257,6 +257,7 @@ export const AUDIT_ACTIONS = [
   "llm_model.evaluation_cancel",
   "llm_assignment.propose",
   "llm_assignment.apply",
+  "llm_assignment.discard",
   "llm_assignment.auto_propose",
   "llm_decision_model.set",
   "project.profile_refresh",

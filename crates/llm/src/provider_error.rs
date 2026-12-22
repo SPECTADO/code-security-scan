@@ -153,8 +153,24 @@ fn transient(m: &str) -> CallFailure {
     }
 }
 
+/// `code` / `type` values (lower case) that say the key's credit, quota or spending budget is
+/// used up, whatever the status (§ 33.2): OpenAI `insufficient_quota` (sent as 429), Anthropic
+/// `billing_error`, OpenRouter `insufficient_credits`, and the LiteLLM proxy's budget errors
+/// (`budget_exceeded`, and its exception names `ExceededBudget` / `BudgetExceededError`, which a
+/// LiteLLM gateway sends as 400, 401 or 429).
+const CREDIT_CODES: &[&str] = &[
+    "insufficient_quota",
+    "billing_error",
+    "insufficient_credits",
+    "budget_exceeded",
+    "exceeded_budget",
+    "exceededbudget",
+    "budgetexceedederror",
+    "exceededtokenbudget",
+];
+
 /// The class a provider's error body names beyond what its status says (§ 33.2): missing credit
-/// sent as 429 or 400, moderation, an unknown model sent as 400. `code` and `type` fields first
+/// or a used-up spending budget sent as 429, 401 or 400, moderation, an unknown model sent as 400. `code` and `type` fields first
 /// (OpenAI `insufficient_quota`, Anthropic `billing_error`, OpenRouter/OpenAI moderation
 /// codes, `model_not_found`), then a fixed phrase list. `None` when the status alone decides.
 pub(crate) fn provider_signal(
@@ -173,11 +189,8 @@ pub(crate) fn provider_signal(
         .filter_map(|p| field(p))
         .collect();
     let has = |names: &[&str]| codes.iter().any(|c| names.contains(&c.as_str()));
-    if has(&[
-        "insufficient_quota",
-        "billing_error",
-        "insufficient_credits",
-    ]) || (matches!(status, 400 | 403 | 429) && mentions_insufficient_credit(message))
+    if has(CREDIT_CODES)
+        || (matches!(status, 400 | 401 | 403 | 429) && mentions_insufficient_credit(message))
     {
         return Some(C::InsufficientCredit);
     }
@@ -202,8 +215,10 @@ fn contains_any(message: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|p| m.contains(p))
 }
 
-/// Missing credit or quota (OpenAI "You exceeded your current quota", Anthropic "Your credit
-/// balance is too low", OpenRouter "Insufficient credits").
+/// Missing credit, quota or spending budget (OpenAI "You exceeded your current quota",
+/// Anthropic "Your credit balance is too low", OpenRouter "Insufficient credits", the LiteLLM
+/// proxy's "Budget has been exceeded! ... Max budget: ..." and "ExceededBudget: ... over
+/// budget"). A plain rate limit ("Rate limit reached", "too many requests") matches none.
 pub(crate) fn mentions_insufficient_credit(message: &str) -> bool {
     contains_any(
         message,
@@ -216,6 +231,14 @@ pub(crate) fn mentions_insufficient_credit(message: &str) -> bool {
             "insufficient funds",
             "requires more credits",
             "out of credits",
+            "budget has been exceeded",
+            "budget exceeded",
+            "budget_exceeded",
+            "exceededbudget",
+            "exceeded budget",
+            "exceeded the budget",
+            "over budget",
+            "max budget",
         ],
     )
 }
@@ -276,7 +299,9 @@ pub fn sanitize(raw: &str, key: Option<&ApiKey>) -> String {
         .collect();
     let urls = cut_urls(&no_control);
     let bearer = redact_bearer(&urls);
-    let redacted = redact_key_like(&bearer);
+    let labelled = redact_labelled(&bearer);
+    let masked = redact_masked_keys(&labelled);
+    let redacted = redact_key_like(&masked);
     let trimmed = redacted.trim();
     let mut out: String = trimmed.chars().take(MAX_MESSAGE_CHARS).collect();
     if trimmed.chars().count() > MAX_MESSAGE_CHARS {
@@ -335,6 +360,154 @@ fn redact_bearer(s: &str) -> String {
         }
         rest = &after[end..];
     }
+}
+
+/// Labels whose value names a key, a key's owner or a team (lower case): a gateway such as the
+/// LiteLLM proxy quotes them in its messages ("Budget has been exceeded! Key=<key alias>
+/// (sk-...abcd)", "ExceededBudget: User=<user id> over budget"). `=` follows any of them; `:`
+/// only the key labels, so "Max budget: 100.0" or "Error: ..." stay readable.
+const VALUE_LABELS: &[(&str, bool)] = &[
+    ("key", true),
+    ("api_key", true),
+    ("api-key", true),
+    ("apikey", true),
+    ("key_alias", true),
+    ("key_name", true),
+    ("token", true),
+    ("user_api_key_alias", true),
+    ("user", false),
+    ("user_id", false),
+    ("end_user", false),
+    ("team", false),
+    ("team_id", false),
+    ("team_alias", false),
+    ("org", false),
+    ("organization", false),
+];
+
+/// `Key=<value>`, `api_key: <value>`, `"key_alias": "<value>"`, `User=<value>` and the other
+/// [`VALUE_LABELS`] -> the label kept, the value [`REDACTED`] (case-insensitive; the label must
+/// start a word). The value ends at whitespace, a quote or `,;()[]{}<>` after its first character
+/// (a value written in angle brackets or quotes is redacted whole).
+fn redact_labelled(s: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_word = i == 0 || !word(chars[i - 1]);
+        let mut matched = None;
+        if starts_word && word(chars[i]) {
+            let mut j = i;
+            while j < chars.len() && word(chars[j]) {
+                j += 1;
+            }
+            let label: String = chars[i..j].iter().collect::<String>().to_ascii_lowercase();
+            if let Some((_, colon_too)) = VALUE_LABELS.iter().find(|(l, _)| *l == label) {
+                // Optional closing quote of a JSON key, spaces, the separator, spaces.
+                let mut k = j;
+                if k < chars.len() && chars[k] == '"' {
+                    k += 1;
+                }
+                while k < chars.len() && chars[k] == ' ' {
+                    k += 1;
+                }
+                let sep_ok =
+                    k < chars.len() && (chars[k] == '=' || (*colon_too && chars[k] == ':'));
+                if sep_ok {
+                    k += 1;
+                    while k < chars.len() && chars[k] == ' ' {
+                        k += 1;
+                    }
+                    let open = chars.get(k).copied();
+                    let close = match open {
+                        Some('"') => Some('"'),
+                        Some('\'') => Some('\''),
+                        Some('<') => Some('>'),
+                        _ => None,
+                    };
+                    let value_start = if close.is_some() { k + 1 } else { k };
+                    let mut e = value_start;
+                    match close {
+                        Some(c) => {
+                            while e < chars.len() && chars[e] != c {
+                                e += 1;
+                            }
+                        }
+                        None => {
+                            while e < chars.len()
+                                && !chars[e].is_whitespace()
+                                && !matches!(
+                                    chars[e],
+                                    '"' | '\''
+                                        | ','
+                                        | ';'
+                                        | '('
+                                        | ')'
+                                        | '['
+                                        | ']'
+                                        | '{'
+                                        | '}'
+                                        | '<'
+                                        | '>'
+                                )
+                            {
+                                e += 1;
+                            }
+                        }
+                    }
+                    if e > value_start {
+                        matched = Some((value_start, e));
+                    }
+                }
+            }
+        }
+        match matched {
+            Some((value_start, value_end)) => {
+                out.extend(&chars[i..value_start]);
+                out.push_str(REDACTED);
+                i = value_end;
+            }
+            None => {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A masked key a provider prints back (`sk-...abcd`, `sk-proj-****abcd`, `sk-…abcd`): a token
+/// that starts a word with a [`KEY_PREFIXES`] prefix, followed by key characters and the mask
+/// characters `.`, `*` and `…`, becomes [`REDACTED`] whole, so not even the last characters of
+/// a key are kept.
+fn redact_masked_keys(s: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let part = |c: char| word(c) || matches!(c, '.' | '*' | '…');
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_word = i == 0 || !word(chars[i - 1]);
+        let rest: String = chars[i..chars.len().min(i + 8)].iter().collect();
+        if starts_word && let Some(p) = KEY_PREFIXES.iter().find(|p| rest.starts_with(**p)) {
+            let mut e = i + p.chars().count();
+            while e < chars.len() && part(chars[e]) {
+                e += 1;
+            }
+            // Only a token with a mask in it is handled here; the rest is redact_key_like's.
+            let token: String = chars[i..e].iter().collect();
+            let token = token.trim_end_matches('.');
+            if token.contains(['*', '…']) || token.contains("..") {
+                out.push_str(REDACTED);
+                i += token.chars().count();
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Runs of 20 or more `[A-Za-z0-9_-]` with a letter and a digit, and runs starting with a known
@@ -572,6 +745,155 @@ mod tests {
         // Idempotent on its own output.
         let once = sanitize(&format!("{} sk-abc", "y".repeat(400)), None);
         assert_eq!(sanitize(&once, None).chars().count(), once.chars().count());
+    }
+
+    /// The answers of a used-up spending budget or quota, by shape: each is a hard connector
+    /// refusal (`insufficient_credit`) whatever the status, a plain rate limit is not (ADR 0055).
+    #[test]
+    fn budget_and_quota_answers_are_insufficient_credit_whatever_the_status() {
+        // A LiteLLM gateway (connector kind openai_compat), as seen on a real instance: 429 with
+        // the budget message (invented key alias and fragment).
+        let litellm_429 = json!({"error": {"message": "Budget has been exceeded! Key=example-team-key \
+            (sk-...ab12) Current cost: 100.13, Max budget: 100.0", "type": "budget_exceeded",
+            "param": null, "code": "429"}});
+        let message = "Budget has been exceeded! Key=example-team-key (sk-...ab12) Current cost: \
+                       100.13, Max budget: 100.0";
+        assert_eq!(
+            provider_signal(429, Some(&litellm_429), message),
+            Some(C::InsufficientCredit)
+        );
+        // The same message without a `type` field (older proxy versions), and as a 400.
+        let untyped = json!({"error": {"message": message, "code": 429}});
+        assert_eq!(
+            provider_signal(429, Some(&untyped), message),
+            Some(C::InsufficientCredit)
+        );
+        assert_eq!(
+            provider_signal(400, None, message),
+            Some(C::InsufficientCredit)
+        );
+        // LiteLLM exception names in `type` and message ("ExceededBudget: User=... over budget"),
+        // also when the proxy sends them as 401.
+        let exceeded = json!({"error": {"message": "Authentication Error - ExceededBudget: \
+            User=example-user over budget. Spend=12.5, Budget=10.0", "type": "auth_error"}});
+        assert_eq!(
+            provider_signal(
+                401,
+                Some(&exceeded),
+                "ExceededBudget: User=example-user over budget"
+            ),
+            Some(C::InsufficientCredit)
+        );
+        let by_type = json!({"error": {"message": "x", "type": "BudgetExceededError"}});
+        assert_eq!(
+            provider_signal(429, Some(&by_type), "x"),
+            Some(C::InsufficientCredit)
+        );
+        // OpenAI `insufficient_quota` as `code` only and as `type` only, sent as 429.
+        for body in [
+            json!({"error": {"message": "q", "code": "insufficient_quota"}}),
+            json!({"error": {"message": "q", "type": "insufficient_quota"}}),
+        ] {
+            assert_eq!(
+                provider_signal(429, Some(&body), "q"),
+                Some(C::InsufficientCredit)
+            );
+        }
+        // Real rate limits stay rate limits.
+        for (body, m) in [
+            (
+                json!({"error": {"message": "Rate limit reached for requests", "type": "requests",
+                    "code": "rate_limit_exceeded"}}),
+                "Rate limit reached for requests",
+            ),
+            (
+                json!({"error": {"message": "litellm.RateLimitError: Too many requests, \
+                    tpm limit exceeded", "type": "throttling_error", "code": "429"}}),
+                "litellm.RateLimitError: Too many requests, tpm limit exceeded",
+            ),
+        ] {
+            assert_eq!(provider_signal(429, Some(&body), m), None, "{m}");
+        }
+        // Through the classifier: the provider's own error carries the class.
+        assert_eq!(
+            class(&LlmError::Provider {
+                status: 429,
+                class: C::InsufficientCredit,
+                message: message.into()
+            }),
+            Some(C::InsufficientCredit)
+        );
+        assert_eq!(class(&rejected(400, message)), Some(C::InsufficientCredit));
+    }
+
+    /// Key names, owners and masked key fragments a gateway quotes are masked before storage.
+    #[test]
+    fn key_names_and_masked_key_fragments_are_masked() {
+        let s = sanitize(
+            "Budget has been exceeded! Key=example-team-key (sk-...ab12) Current cost: 100.13, \
+             Max budget: 100.0",
+            None,
+        );
+        assert_eq!(
+            s,
+            "Budget has been exceeded! Key=[redacted] ([redacted]) Current cost: 100.13, Max \
+             budget: 100.0"
+        );
+        assert!(
+            !s.contains("example-team-key") && !s.contains("ab12"),
+            "{s}"
+        );
+        // Other mask characters, other prefixes, and the owner and team labels.
+        for (raw, want) in [
+            ("key sk-proj-****wxyz given", "key [redacted] given"),
+            ("key sk-…wxyz given", "key [redacted] given"),
+            (
+                "ExceededBudget: User=example-user over budget",
+                "ExceededBudget: User=[redacted] over budget",
+            ),
+            (
+                "team_id=t-42, user_id=u-7.",
+                "team_id=[redacted], user_id=[redacted]",
+            ),
+            (
+                r#"{"key_alias": "example-team-key", "spend": 3}"#,
+                r#"{"key_alias": "[redacted]", "spend": 3}"#,
+            ),
+            (
+                "Invalid API key: example-key-name.",
+                "Invalid API key: [redacted]",
+            ),
+            (
+                "api_key=<example-name> rejected",
+                "api_key=<[redacted]> rejected",
+            ),
+        ] {
+            assert_eq!(sanitize(raw, None), want, "{raw}");
+        }
+        // Ordinary text with the same words stays readable.
+        for raw in [
+            "Max budget: 100.0",
+            "Incorrect API key provided.",
+            "task-123 ran for the user and the team",
+            "max_tokens: 4096",
+            "Error: model overloaded...",
+        ] {
+            assert_eq!(sanitize(raw, None), raw, "{raw}");
+        }
+        // Idempotent.
+        let once = sanitize("Key=example-team-key (sk-...ab12)", None);
+        assert_eq!(sanitize(&once, None), once);
+        // The stored message of a classified failure is masked too.
+        let f = classify(&LlmError::Provider {
+            status: 429,
+            class: C::InsufficientCredit,
+            message: "Budget has been exceeded! Key=example-team-key (sk-...ab12)".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            f.message.as_deref(),
+            Some("Budget has been exceeded! Key=[redacted] ([redacted])")
+        );
     }
 
     #[test]

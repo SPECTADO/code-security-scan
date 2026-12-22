@@ -348,3 +348,90 @@ async fn an_unrelated_bad_request_is_not_a_strict_refusal() {
     assert_eq!(server.requests().len(), 1, "no plain resend");
     assert_eq!(c.plain_schema_calls(), 0);
 }
+
+/// Plain mode (ADR 0053, § 35.5): a model without provider-side enforcement wraps its verdict
+/// in a sentence and a Markdown fence. The verdict is taken from the wrapping and validated as
+/// usual, with no repair turn; an answer that really breaks the schema gets one repair turn
+/// that carries the validation errors, and that turn is recorded and costed like any call.
+#[tokio::test]
+async fn a_wrapped_verdict_in_plain_mode_is_extracted_and_a_broken_one_repaired_once() {
+    let wrapped = format!(
+        "Here is my verdict:\n\n```json\n{}\n```\n\nThe sink is not reachable from a request.",
+        verdict()
+    );
+    let server = FakeServer::start_fn(move |_, body| {
+        if openai_strict(body) {
+            gateway_refusal()
+        } else {
+            openai_answer(&wrapped)
+        }
+    })
+    .await;
+    let h = handle(LlmConnectorKind::OpenaiCompat, &server);
+    let model_name = format!("anthropic/claude-wrapped-{}", uuid::Uuid::new_v4().simple());
+    let m = resolved(&h, &model_name, caps(true));
+    let recorder = Arc::new(Recorder::default());
+    let c = critic_client(vec![m], recorder.clone(), Arc::new(MemoryGate::new()));
+    let out = c.run(AgentGroup::Critic, critic_request()).await.unwrap();
+    assert_eq!(
+        llm::validate::output_json(&out.outputs[0]).unwrap(),
+        verdict()
+    );
+    let outcomes: Vec<_> = recorder.calls().iter().map(|c| c.outcome).collect();
+    assert_eq!(
+        outcomes,
+        vec![LlmCallOutcome::Error, LlmCallOutcome::Ok],
+        "the refused strict call, then the plain answer: no repair turn"
+    );
+
+    // A broken verdict first (wrong enum value), the corrected one after the repair turn.
+    let server = FakeServer::start_fn(|i, body| {
+        if openai_strict(body) {
+            gateway_refusal()
+        } else if i == 1 {
+            let mut v = verdict();
+            v["verdict"] = json!("probably");
+            openai_answer(&format!("Verdict:\n{v}"))
+        } else {
+            openai_answer(&verdict().to_string())
+        }
+    })
+    .await;
+    let h = handle(LlmConnectorKind::OpenaiCompat, &server);
+    let model_name = format!("anthropic/claude-repair-{}", uuid::Uuid::new_v4().simple());
+    let m = resolved(&h, &model_name, caps(true));
+    let recorder = Arc::new(Recorder::default());
+    let c = critic_client(vec![m], recorder.clone(), Arc::new(MemoryGate::new()));
+    c.run(AgentGroup::Critic, critic_request()).await.unwrap();
+    let seen = server.requests();
+    assert_eq!(seen.len(), 3);
+    let repair = seen[2].body["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        repair.contains("did not match the required JSON Schema"),
+        "{repair}"
+    );
+    assert!(
+        repair.contains("/verdict"),
+        "the validation error names the path: {repair}"
+    );
+    assert!(
+        !repair.contains("probably"),
+        "never the invalid content: {repair}"
+    );
+    // The repair turn is still plain mode (the schema stays in the prompt).
+    assert!(!openai_strict(&seen[2].body));
+    let calls = recorder.calls();
+    let rows: Vec<_> = calls.iter().map(|c| (c.attempt, c.outcome)).collect();
+    assert_eq!(
+        rows,
+        vec![
+            (1, LlmCallOutcome::Error),
+            (2, LlmCallOutcome::SchemaInvalid),
+            (3, LlmCallOutcome::Ok)
+        ]
+    );
+    assert!(calls[1].cost_micros > 0 && calls[2].cost_micros > 0);
+}

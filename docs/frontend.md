@@ -398,7 +398,7 @@ gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_
 - **Assignment.** Three places per group (primary, backup 1, backup 2). "Propose" (rule) and "Propose,
   decision model as referee" produce a proposal; a banner points at a better one the worker found. The
   review mode marks every changed place, lets a person change places by hand and confirms with
-  `llm_assignment.apply`; hand edit of the confirmed assignment writes `agent_configs.put`.
+  `llm_assignment.apply`; "Discard proposal" and "Dismiss" call `llm_assignment.discard` (the proposal stays gone after a reload); hand edit of the confirmed assignment writes `agent_configs.put`.
   "Discard proposal" only hides it in this browser (there is no discard method).
 - **Decision model.** Shows the current one with health and score; the picker offers only decision models
   (catalogue, decision engine, marked by hand); removing it means the fixed rule decides.
@@ -452,7 +452,13 @@ typed WebSocket method table; there is no REST path.
 - **Texts**: counts use `pluralText` (keys `<base>.one|few|other`; Czech has three forms). A cost
   under one cent is shown as "< $0.01" (`formatCost`).
 - **Admin scan settings**: "Cost ceiling of a targeted scan"; empty means half of the full-scan
-  ceiling and is sent as `null`. (The per-project override is not in the screen yet.)
+  ceiling and is sent as `null`.
+- **Project ceiling** (Project > Scanning, `features/projects/scanning`): the field "Cost ceiling of
+  a targeted scan (USD)" sits next to the other scan limits and is edited by project administrators
+  only; empty inherits the global value and is sent as `null`, the inherited value is the field's
+  placeholder. Members who are not administrators see the value in use in the read-only summary.
+  The backend refuses every other caller (`projects.scan_config.put`); the screen only hides the
+  field. Test: `tests/project-targeted-ceiling.test.tsx`.
 - **Mock and e2e**: `mock/targeted.mjs` serves the same shapes. `node scripts/e2e-targeted.mjs
   --shots <dir>` needs `pnpm build`, starts a fresh mock per run and walks desktop en, desktop cs
-  and phone en.
+  and phone en; the walk includes the project's ceiling field.

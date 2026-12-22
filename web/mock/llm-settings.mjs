@@ -315,8 +315,12 @@ export function createLlmSettingsMock(ctx) {
     });
     decisionModelId = judge.id;
     // A project whose Hunters point only at a model of a dead provider: its full scan cannot start
-    // (`models_out_of_rotation`, § 34.8) until an administrator puts the provider back.
-    const stuck = projects.filter((x) => !x.archived)[2];
+    // (`models_out_of_rotation`, § 34.8) until an administrator puts the provider back. It is a
+    // project whose repository is reachable and that is ready to scan ("Data Pipeline"): the
+    // access check comes first, so a project with an unreachable repository would show that
+    // reason instead. Not "Infrastructure": the continuation walk (e2e-continue.mjs) needs its
+    // Hunters in rotation.
+    const stuck = projects.find((x) => x.slug === "data-pipeline" && !x.archived);
     if (stuck)
       core().groupConfigs.push({
         id: randomUUID(),
@@ -876,6 +880,18 @@ export function createLlmSettingsMock(ctx) {
       if (!found) return { proposal: null };
       const open = found.status === "queued" || found.status === "running";
       return { proposal: open ? { ...found, groups: [] } : found };
+    },
+    "llm_assignment.discard": ({ u, p }) => {
+      requireAdmin(u);
+      ensureSeed();
+      const prop = proposals.find((x) => x.id === p.proposal_id);
+      if (!prop) throw err(404, "not_found");
+      if (prop.status === "ready") {
+        prop.status = "cancelled";
+        audit(u, "llm_assignment.discard", ["llm_assignment", prop.id], "");
+        publishAdmin("llm_assignment.updated", { proposal_id: prop.id });
+      } else if (prop.status !== "cancelled") throw err(409, "conflict");
+      return prop;
     },
     "llm_assignment.apply": ({ u, p }) => {
       requireAdmin(u);

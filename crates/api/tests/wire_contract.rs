@@ -607,6 +607,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "llm_assignment.propose" => ops::llm_setup::assignment_propose: ProposeAssignmentParams => AssignmentProposal;
             "llm_assignment.get" => ops::llm_setup::assignment_get: AssignmentGetParams => AssignmentGetResult;
             "llm_assignment.apply" => ops::llm_setup::assignment_apply: ApplyAssignmentParams => AgentConfigsResponse;
+            "llm_assignment.discard" => ops::llm_setup::assignment_discard: DiscardAssignmentParams => AssignmentProposal;
             "llm_decision_model.set" => ops::llm_setup::decision_model_set: SetDecisionModelParams => DecisionModelSummary;
             "projects.profile.get" => ops::profile::get: ProfileGetParams => ProfileResponse;
             "projects.profile.versions" => ops::profile::versions: ProjectIdParams => Vec<ProfileVersionSummary>;

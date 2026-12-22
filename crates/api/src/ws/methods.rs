@@ -132,6 +132,7 @@ ws_methods! {
         "llm_assignment.propose" => ops::llm_setup::assignment_propose, "admin";
         "llm_assignment.get" => ops::llm_setup::assignment_get, "admin";
         "llm_assignment.apply" => ops::llm_setup::assignment_apply, "admin";
+        "llm_assignment.discard" => ops::llm_setup::assignment_discard, "admin";
         "llm_decision_model.set" => ops::llm_setup::decision_model_set, "admin";
         "agent_configs.get" => ops::agent_configs::get, "admin";
         "agent_configs.put" => ops::agent_configs::put, "admin (project override: project-admin)";

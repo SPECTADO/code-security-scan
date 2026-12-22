@@ -59,3 +59,17 @@ provider-side strictness is an optimisation, not a safety property.
   subset forbids and which providers inline anyway. Dropping optionality would change its
   meaning. A changed schema would also need a new id (`critic_verdict.v2`) because stored
   verdicts and prompt hashes refer to v1.
+
+## Addendum (2026-12-22, Claude (lead), awaiting the owner)
+On a real instance the Critic's model answered schema-invalid in about 12 % of its plain-mode
+calls (58 of 496), and each one failed a re-examination task. The code showed one cause: the
+answer was read only as a bare JSON value or as a fence that filled the whole answer. A verdict
+with a sentence before it, a note after it, or written inside text was rejected even when it was
+valid, and the repair turn often got the same habit back.
+- The answer's JSON is now taken out of that wrapping (`validate::extract_json`). It tries the
+  whole text, then the first `json` or untagged fence wherever it stands, then the first balanced
+  object, then the first balanced array. The value is validated against the schema as before, so
+  an invalid answer still fails and still gets the one repair turn. That turn sends the
+  validation errors, never the content, and is recorded and costed as its own attempt.
+- Answers cut off at the output limit and real schema errors are not changed by this. How many
+  of the 58 were of each kind needs the instance's call records (design § 35.14).

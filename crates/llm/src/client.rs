@@ -298,10 +298,22 @@ impl Inner {
 
     /// Reports one attempt's signal (§ 34.4) to the gate, if any.
     async fn report(&self, m: &ResolvedModel, failed: Option<&LlmError>, trial: TrialClaim) {
+        self.report_attempt(m, failed, trial, false).await;
+    }
+
+    /// Reports one attempt's signal; `gives_up`: no further attempt on this model follows a
+    /// retryable failure, so a rate limit counts as a soft failure (ADR 0055).
+    async fn report_attempt(
+        &self,
+        m: &ResolvedModel,
+        failed: Option<&LlmError>,
+        trial: TrialClaim,
+        gives_up: bool,
+    ) {
         let Some(g) = &self.health else {
             return;
         };
-        let signal = health::signal_of(failed);
+        let signal = health::signal_of_attempt(failed, gives_up);
         let failure = failed.and_then(crate::provider_error::classify);
         g.report(Self::gate_model(m), signal, failure.as_ref(), trial)
             .await;
@@ -724,6 +736,7 @@ impl Inner {
         attempt: u32,
         meta: CallMeta,
         plain: bool,
+        last_try: bool,
     ) -> Result<Attempt, LlmError> {
         let plain_req;
         let req = if plain {
@@ -808,10 +821,24 @@ impl Inner {
                     meta,
                 )
                 .await?;
-                self.report(m, Some(&e), meta.trial).await;
+                let gives_up = last_try || self.waits_too_long(&e);
+                self.report_attempt(m, Some(&e), meta.trial, gives_up).await;
                 Ok(Attempt::Err(e))
             }
         }
+    }
+
+    /// Whether the provider asked for a longer wait (`Retry-After`) than the client waits
+    /// ([`RetryPolicy::retry_after_cap`]): the call then gives up on the model at once instead
+    /// of retrying early into the same rate limit (ADR 0055).
+    fn waits_too_long(&self, e: &LlmError) -> bool {
+        matches!(e, LlmError::RateLimited { retry_after_ms: Some(ms), .. }
+            if Duration::from_millis(*ms) > self.policy.retry_after_cap)
+    }
+
+    /// Whether no further attempt on the model follows a retryable failure of this attempt.
+    fn is_last_try(&self, was_trial: bool, retryable_so_far: u32) -> bool {
+        was_trial || retryable_so_far + 1 >= self.policy.attempts_per_model
     }
 
     fn backoff(&self, retry: u32, e: &LlmError) -> Duration {
@@ -865,8 +892,18 @@ impl Inner {
         loop {
             attempt += 1;
             let was_trial = meta.trial.is_trial();
+            let last_try = self.is_last_try(was_trial, transient);
             let result = self
-                .chat_attempt(group, m, chat.as_ref(), &req, attempt, meta, plain)
+                .chat_attempt(
+                    group,
+                    m,
+                    chat.as_ref(),
+                    &req,
+                    attempt,
+                    meta,
+                    plain,
+                    last_try,
+                )
                 .await?;
             meta.trial = TrialClaim::default();
             match result {
@@ -885,7 +922,10 @@ impl Inner {
                 Attempt::Invalid(inv) => return Err(LlmError::SchemaInvalid(inv.summary())),
                 Attempt::Err(e @ (LlmError::Transient(_) | LlmError::RateLimited { .. })) => {
                     transient += 1;
-                    if was_trial || transient >= self.policy.attempts_per_model {
+                    if was_trial
+                        || transient >= self.policy.attempts_per_model
+                        || self.waits_too_long(&e)
+                    {
                         return Err(e);
                     }
                     if meta.check_retries && !self.still_available(m).await {
@@ -1023,6 +1063,7 @@ impl Inner {
     }
 
     /// One recorded decision-engine call.
+    #[allow(clippy::too_many_arguments)]
     async fn decision_attempt(
         &self,
         m: &ResolvedModel,
@@ -1031,6 +1072,7 @@ impl Inner {
         prompt: &PromptRef,
         attempt: u32,
         meta: CallMeta,
+        last_try: bool,
     ) -> Result<Result<DecisionResponse, LlmError>, LlmError> {
         if self.cancel.is_cancelled() {
             self.release(m, meta.trial).await;
@@ -1092,7 +1134,13 @@ impl Inner {
             meta,
         )
         .await?;
-        self.report(m, result.as_ref().err(), meta.trial).await;
+        let gives_up = last_try
+            || result
+                .as_ref()
+                .err()
+                .is_some_and(|e| self.waits_too_long(e));
+        self.report_attempt(m, result.as_ref().err(), meta.trial, gives_up)
+            .await;
         Ok(result)
     }
 
@@ -1111,15 +1159,19 @@ impl Inner {
                 loop {
                     attempt += 1;
                     let was_trial = meta.trial.is_trial();
+                    let last_try = self.is_last_try(was_trial, transient);
                     let result = self
-                        .decision_attempt(m, engine.as_ref(), req, prompt, attempt, meta)
+                        .decision_attempt(m, engine.as_ref(), req, prompt, attempt, meta, last_try)
                         .await?;
                     meta.trial = TrialClaim::default();
                     match result {
                         Ok(resp) => return Ok(resp),
                         Err(e @ (LlmError::Transient(_) | LlmError::RateLimited { .. })) => {
                             transient += 1;
-                            if was_trial || transient >= self.policy.attempts_per_model {
+                            if was_trial
+                                || transient >= self.policy.attempts_per_model
+                                || self.waits_too_long(&e)
+                            {
                                 return Err(e);
                             }
                             if meta.check_retries && !self.still_available(m).await {

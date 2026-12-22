@@ -11,7 +11,9 @@
 //! Rules (D26):
 //! - a hard refusal takes the model (`model_not_found`) or its connector (`insufficient_credit`,
 //!   `auth`) out at once; three soft failures in a row take a model out (connectors have no soft
-//!   state);
+//!   state). A single `rate_limited` answer is neutral, but a call that gives up on a model
+//!   because of rate limits reports one soft failure with the reason `rate_limited` (ADR 0055;
+//!   `llm::health::signal_of_attempt`), so a rate limit that never lifts takes the model out;
 //! - out episode `n` lasts [`out_duration`]`(n)`: 10, 20, 40, 60, 60, ... minutes; hard and soft
 //!   share the sequence; a successful trial or an admin's put back resets it;
 //! - while a row is not `healthy`, only the trial call's result, an admin, or a new hard
@@ -50,12 +52,14 @@ pub enum Signal {
     HardConnector,
     /// `model_not_found`.
     HardModel,
-    /// `server_error`, `timeout`, `connection`, `malformed_response`.
+    /// `server_error`, `timeout`, `connection`, `malformed_response`; also `rate_limited` when
+    /// the call gives up on the model because of it (ADR 0055).
     Soft,
     /// The provider answered deliberately: a success, a schema-invalid answer, a model refusal,
     /// `content_policy`, `context_overflow`, `bad_request`.
     Answered,
-    /// Says nothing about the provider: `rate_limited`, `blocked_by_network_policy`, `other`,
+    /// Says nothing about the provider: `rate_limited` while the call still retries,
+    /// `blocked_by_network_policy`, `other`,
     /// a cancellation, a budget denial, a local refusal.
     Neutral,
 }

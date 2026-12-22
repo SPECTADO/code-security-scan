@@ -31,6 +31,7 @@ export interface OnboardingMethods {
   };
   "llm_assignment.get": { params: O.AssignmentGetParams; result: O.AssignmentGetResult };
   "llm_assignment.apply": { params: O.ApplyAssignmentParams; result: S.AgentConfigsResponse };
+  "llm_assignment.discard": { params: O.DiscardAssignmentParams; result: O.AssignmentProposal };
   "llm_decision_model.set": {
     params: O.SetDecisionModelParams;
     result: O.DecisionModelSummary;
@@ -56,6 +57,7 @@ export const ONBOARDING_METHOD_NAMES = [
   "llm_assignment.propose",
   "llm_assignment.get",
   "llm_assignment.apply",
+  "llm_assignment.discard",
   "llm_decision_model.set",
   "projects.profile.get",
   "projects.profile.versions",

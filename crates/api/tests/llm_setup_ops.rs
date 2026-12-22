@@ -90,6 +90,7 @@ async fn every_method_is_admin_only() {
             json!({"proposal_id": some, "groups": [{"agent_group": "hunters",
                     "primary_model_id": some}]}),
         ),
+        ("llm_assignment.discard", json!({"proposal_id": some})),
         ("llm_decision_model.set", json!({"model_id": null})),
     ];
     for (method, params) in &calls {
@@ -879,4 +880,106 @@ async fn a_decision_model_on_an_ordinary_connector_is_settable() {
     .await
     .expect_field(400, "marked_decision", "no_decision_endpoint");
     app.finish().await;
+}
+
+#[tokio::test]
+async fn discard_removes_a_ready_proposal_for_good() {
+    let Some(app) = app().await else { return };
+    let mut a = setup_admin(&app).await;
+    let c = connector(&mut a.client, "main", "openai_compat").await;
+    seed_list(&app, c, &[pm("m-one")]).await;
+    let r = a
+        .client
+        .call(
+            "llm_models.import",
+            json!({"connector_id": c, "models": [{"model_name": "m-one"}]}),
+        )
+        .await;
+    r.expect(200);
+    let m1: Uuid = r.json()["imported"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let seat = json!({"role": "primary", "model_id": m1, "headline": "best_score"});
+    let content = json!({"schema": "llm_setup_proposal.v2", "groups": [{
+        "agent_group": "reporter", "seats": [seat],
+        "candidates": [], "warnings": [], "better": true}]});
+    let mut conn = app.pool.acquire().await.unwrap();
+    let ready = repo::insert_auto_proposal(
+        &mut conn,
+        &[api_types::llm::AgentGroup::Reporter],
+        &content,
+        &[api_types::llm::AgentGroup::Reporter],
+        2,
+        "2026-12-20",
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let a = &mut a.client;
+    let r = a.call("llm_settings.get", json!({})).await;
+    assert_eq!(r.json()["better_proposal_id"], ready.id.to_string());
+
+    // Unknown id: not found. Then the real one.
+    a.call(
+        "llm_assignment.discard",
+        json!({"proposal_id": Uuid::new_v4()}),
+    )
+    .await
+    .expect_code(404, "not_found");
+    let r = a
+        .call("llm_assignment.discard", json!({"proposal_id": ready.id}))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["status"], "cancelled");
+    assert_eq!(app.audit_count("llm_assignment.discard").await, 1);
+    // Gone from the page after a reload: no "better" proposal, and the newest one is cancelled.
+    let r = a.call("llm_settings.get", json!({})).await;
+    assert!(r.json()["better_proposal_id"].is_null(), "{}", r.text());
+    let r = a.call("llm_assignment.get", json!({})).await;
+    assert_eq!(r.json()["proposal"]["status"], "cancelled");
+    // Never applied, and nothing was written.
+    a.call(
+        "llm_assignment.apply",
+        json!({"proposal_id": ready.id, "groups": [{"agent_group": "reporter",
+               "primary_model_id": m1}]}),
+    )
+    .await
+    .expect_code(409, "conflict");
+    assert_eq!(
+        app.count("SELECT count(*) FROM agent_group_configs").await,
+        0
+    );
+    // Discarding twice is the same answer and one audit row.
+    a.call("llm_assignment.discard", json!({"proposal_id": ready.id}))
+        .await
+        .expect(200);
+    assert_eq!(app.audit_count("llm_assignment.discard").await, 1);
+    // The worker does not write this very content again; other content is not blocked.
+    let mut conn = app.pool.acquire().await.unwrap();
+    assert!(
+        repo::auto_proposal_discarded(&mut conn, &content)
+            .await
+            .unwrap()
+    );
+    let other = json!({"schema": "llm_setup_proposal.v2", "groups": []});
+    assert!(
+        !repo::auto_proposal_discarded(&mut conn, &other)
+            .await
+            .unwrap()
+    );
+    drop(conn);
+    // A proposal that is not ready (failed) cannot be discarded.
+    let failed: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_setup_proposals (status, method, groups, rank_rule_version, \
+           catalogue_version, error) \
+         VALUES ('failed', 'rule', '{reporter}', 2, '2026-12-20', 'x') RETURNING id",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    a.call("llm_assignment.discard", json!({"proposal_id": failed}))
+        .await
+        .expect_code(409, "conflict");
 }

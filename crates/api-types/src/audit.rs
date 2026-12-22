@@ -206,6 +206,7 @@ pub mod actions {
     pub const LLM_MODEL_EVALUATION_CANCEL: &str = "llm_model.evaluation_cancel";
     pub const LLM_ASSIGNMENT_PROPOSE: &str = "llm_assignment.propose";
     pub const LLM_ASSIGNMENT_APPLY: &str = "llm_assignment.apply";
+    pub const LLM_ASSIGNMENT_DISCARD: &str = "llm_assignment.discard";
     pub const LLM_ASSIGNMENT_AUTO_PROPOSE: &str = "llm_assignment.auto_propose";
     pub const LLM_DECISION_MODEL_SET: &str = "llm_decision_model.set";
     // project profile and automatic first scan (§ 31.11; system: profile_model_run, scan.auto_*)

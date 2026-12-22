@@ -344,6 +344,10 @@ pub async fn auto_propose(pool: &PgPool) -> anyhow::Result<Option<Uuid>> {
     let better = proposal.better_groups();
     let content = serde_json::to_value(&proposal)?;
     let mut conn = pool.acquire().await?;
+    // The admin discarded this very proposal: it comes back only when its inputs change.
+    if repo::auto_proposal_discarded(&mut conn, &content).await? {
+        return Ok(None);
+    }
     let row = repo::insert_auto_proposal(
         &mut conn,
         &groups,

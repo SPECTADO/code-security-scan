@@ -10,92 +10,93 @@
 // (31 checks in three packs, six findings), and the invented project "Docs Site" (a static site, no
 // pack applies; Vue is not covered). `POST /api/v1/mock/targeted {no_models: true}` switches the language models off.
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 const USD = 1_000_000;
 
-// [name, kind, cwe, severity_hint, title en, title cs, state, extras]
-// The Express rows copy the real pack (packs/express/pack.toml: ids, kinds, first CWE, hints,
-// titles). The other two packs are not written yet; their rows are invented for the design.
+// --- the real packs -------------------------------------------------------------------------
+// Ids, titles, kinds, first CWE, hints and "supersedes" come from the real `packs/*/pack.toml`,
+// so the mock cannot show a check that does not exist. A row below names the check (without the
+// pack id) and gives only what is invented for the design: its state and numbers. The reader
+// knows just the shapes of the manifest (one-line `title = { en, cs }`, `[[check]]` blocks).
+const PACKS_DIR = fileURLToPath(new URL("../../packs/", import.meta.url));
+const tomlString = (v) => JSON.parse(v.replace(/\\(?!["\\/bfnrtu])/g, "\\\\"));
+const localText = (line) => {
+  const m = /\{\s*en = ("(?:[^"\\]|\\.)*"),\s*cs = ("(?:[^"\\]|\\.)*")\s*\}/.exec(line ?? "");
+  if (!m) throw new Error(`pack manifest: no { en, cs } in ${line}`);
+  return { en: tomlString(m[1]), cs: tomlString(m[2]) };
+};
+function readPack(id) {
+  const text = readFileSync(`${PACKS_DIR}${id}/pack.toml`, "utf8");
+  const [head, ...blocks] = text.split(/^\[\[check\]\]\s*$/m);
+  const field = (src, k) => new RegExp(`^${k} = (.*)$`, "m").exec(src)?.[1];
+  const checks = new Map();
+  for (const b of blocks) {
+    const cid = tomlString(field(b, "id"));
+    checks.set(cid, {
+      kind: tomlString(field(b, "kind")),
+      cwe: /"([^"]+)"/.exec(field(b, "cwe"))[1],
+      hint: tomlString(field(b, "severity_hint")),
+      title: localText(field(b, "title")),
+      supersedes: [...(field(b, "supersedes") ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]),
+    });
+  }
+  return {
+    version: Number(field(head, "version")),
+    title: localText(field(head, "title")),
+    summary: localText(field(head, "summary")),
+    checks,
+  };
+}
+const REAL = Object.fromEntries(["web-api", "express", "node-sql"].map((id) => [id, readPack(id)]));
+// check id -> the check of another pack that replaces it
+const SUPERSEDED_BY = new Map();
+for (const pk of Object.values(REAL))
+  for (const [cid, c] of pk.checks) for (const t of c.supersedes) SUPERSEDED_BY.set(t, cid);
+
+// Rows: [name, state, extras] -> [name, kind, cwe, hint, title en, title cs, state, extras].
+function realRows(packId, rows) {
+  return rows.map(([name, state, extras]) => {
+    const id = `${packId}.${name}`;
+    const c = REAL[packId].checks.get(id);
+    if (!c) throw new Error(`mock names a check that is not in packs/${packId}/pack.toml: ${id}`);
+    const x = { ...extras };
+    if (x.reason === "superseded") {
+      x.by = SUPERSEDED_BY.get(id);
+      if (!x.by) throw new Error(`mock marks ${id} superseded, but no real check replaces it`);
+    }
+    const hasHits = x.hits !== undefined;
+    const hasUnits = x.units !== undefined;
+    if ((c.kind === "rule" && hasUnits) || (c.kind === "question" && hasHits))
+      throw new Error(`mock row ${id} has numbers that a ${c.kind} check does not have`);
+    if (c.kind === "both" && x.reason === undefined && !(hasHits && hasUnits))
+      throw new Error(`mock row ${id} is a "both" check and needs hits and units`);
+    return {
+      pack: packId,
+      r: [name, c.kind, c.cwe, c.hint, c.title.en, c.title.cs, state, x],
+    };
+  });
+}
+
+// [name, state, extras] per pack; `realRows` fills in the rest from the real manifest.
 const EXPRESS = [
-  [
-    "security-headers",
-    "question",
-    "CWE-693",
-    "low",
-    "Security headers are not set",
-    "Bezpečnostní hlavičky nejsou nastaveny",
-    "passed",
-    { units: 2, done: 2, cost: 31_000 },
-  ],
-  [
-    "helmet-protections-off",
-    "rule",
-    "CWE-693",
-    "low",
-    "A helmet protection is switched off",
-    "Ochrana v helmetu je vypnutá",
-    "passed",
-    { hits: 0 },
-  ],
-  [
-    "trust-proxy-any",
-    "rule",
-    "CWE-348",
-    "medium",
-    "Any client can fake its IP address",
-    "Libovolný klient může podvrhnout svou IP adresu",
-    "passed",
-    { hits: 0 },
-  ],
-  [
-    "trust-proxy-missing",
-    "question",
-    "CWE-348",
-    "low",
-    "Behind a proxy, but every client has the proxy's address",
-    "Za proxy, ale každý klient má adresu proxy",
-    "passed",
-    { units: 1, done: 1, cost: 2_500 },
-  ],
+  ["security-headers", "passed", { units: 2, done: 2, cost: 31_000 }],
+  ["helmet-protections-off", "passed", { hits: 0 }],
+  ["trust-proxy-any", "passed", { hits: 0 }],
+  ["trust-proxy-missing", "passed", { units: 1, done: 1, cost: 2_500 }],
   [
     "cors-credentials-any-origin",
-    "rule",
-    "CWE-942",
-    "high",
-    "CORS allows any origin together with credentials",
-    "CORS povoluje libovolný původ spolu s přihlašovacími údaji",
     "finding",
     {
       hits: 1,
       f: ["CORS reflects any origin and allows cookies", "medium", "src/app.ts", 31, "exploitable"],
     },
   ],
-  [
-    "cors-origin-check",
-    "question",
-    "CWE-346",
-    "medium",
-    "The origin allow list can be bypassed",
-    "Seznam povolených původů jde obejít",
-    "not_run",
-    { reason: "budget", units: 1, done: 0 },
-  ],
-  [
-    "middleware-order",
-    "question",
-    "CWE-696",
-    "high",
-    "Protection is mounted after the routes it should cover",
-    "Ochrana je připojena až za trasy, které má krýt",
-    "passed",
-    { units: 3, done: 3, cost: 41_000 },
-  ],
+  ["cors-origin-check", "not_run", { reason: "budget", units: 1, done: 0 }],
+  ["middleware-order", "passed", { units: 3, done: 3, cost: 41_000 }],
   [
     "rate-limit",
-    "question",
-    "CWE-307",
-    "medium",
-    "Sign-in routes have no usable rate limit",
-    "Přihlašovací trasy nemají použitelný limit počtu pokusů",
     "finding",
     {
       units: 9,
@@ -106,63 +107,13 @@ const EXPRESS = [
       f: ["No limit on sign-in attempts", "medium", "src/routes/auth.ts", 18, "exploitable"],
     },
   ],
-  [
-    "query-type-confusion",
-    "question",
-    "CWE-843",
-    "medium",
-    "A query value may be an array or object, not a string",
-    "Hodnota z dotazu může být pole nebo objekt, ne řetězec",
-    "passed",
-    { units: 14, done: 14, refuted: 1, cost: 96_000 },
-  ],
-  [
-    "nosql-operator-injection",
-    "question",
-    "CWE-943",
-    "high",
-    "A request object goes straight into a MongoDB filter",
-    "Objekt z požadavku jde přímo do filtru MongoDB",
-    "not_applicable",
-    { reason: "condition_not_met" },
-  ],
-  [
-    "hpp-duplicate-params",
-    "question",
-    "CWE-235",
-    "low",
-    "A repeated parameter changes a security decision",
-    "Opakovaný parametr mění bezpečnostní rozhodnutí",
-    "not_run",
-    { reason: "time", units: 14, done: 0 },
-  ],
-  [
-    "body-parser-limits",
-    "rule",
-    "CWE-770",
-    "low",
-    "Request body limit is huge or accepts every type",
-    "Limit těla požadavku je obrovský nebo přijímá každý typ",
-    "passed",
-    { hits: 0 },
-  ],
-  [
-    "multer-without-limits",
-    "rule",
-    "CWE-770",
-    "medium",
-    "File upload middleware has no size limits",
-    "Middleware pro nahrávání souborů nemá limity velikosti",
-    "passed",
-    { hits: 0 },
-  ],
+  ["query-type-confusion", "passed", { units: 14, done: 14, refuted: 1, cost: 96_000 }],
+  ["nosql-operator-injection", "not_applicable", { reason: "condition_not_met" }],
+  ["hpp-duplicate-params", "not_run", { reason: "time", units: 14, done: 0 }],
+  ["body-parser-limits", "passed", { hits: 0 }],
+  ["multer-without-limits", "passed", { hits: 0 }],
   [
     "error-handler-leak",
-    "question",
-    "CWE-209",
-    "medium",
-    "Error responses show internal details",
-    "Chybové odpovědi ukazují interní podrobnosti",
     "finding",
     {
       units: 3,
@@ -179,31 +130,12 @@ const EXPRESS = [
   ],
   [
     "async-error-propagation",
-    "question",
-    "CWE-755",
-    "low",
-    "A failed async handler hangs or crashes the process",
-    "Selhání asynchronního handleru zasekne požadavek nebo shodí proces",
     "not_run",
     { reason: "task_failed", units: 14, done: 8, cost: 9_000 },
   ],
-  [
-    "static-root",
-    "rule",
-    "CWE-538",
-    "high",
-    "express.static serves the project folder or dotfiles",
-    "express.static zveřejňuje složku projektu nebo dotfiles",
-    "passed",
-    { hits: 0 },
-  ],
+  ["static-root", "passed", { hits: 0 }],
   [
     "send-file-path",
-    "both",
-    "CWE-22",
-    "high",
-    "A request value chooses the file to send",
-    "Hodnota z požadavku určuje odesílaný soubor",
     "finding",
     {
       hits: 2,
@@ -220,76 +152,21 @@ const EXPRESS = [
       ],
     },
   ],
-  [
-    "regex-from-request",
-    "rule",
-    "CWE-1333",
-    "medium",
-    "A request value is compiled into a regular expression",
-    "Hodnota z požadavku se překládá na regulární výraz",
-    "passed",
-    { hits: 0 },
-  ],
-  [
-    "session-secret-in-code",
-    "rule",
-    "CWE-798",
-    "medium",
-    "Session secret is written in the code",
-    "Tajný klíč relace je zapsaný v kódu",
-    "passed",
-    { hits: 0 },
-  ],
-].map((r) => ({ pack: "express", r }));
+  ["regex-from-request", "passed", { hits: 0 }],
+  ["session-secret-in-code", "passed", { hits: 0 }],
+];
 
 const WEB_API = [
-  [
-    "security-headers",
-    "question",
-    "CWE-693",
-    "low",
-    "Security headers are not set",
-    "Bezpečnostní hlavičky nejsou nastaveny",
-    "not_applicable",
-    { reason: "superseded", by: "express.security-headers" },
-  ],
+  ["security-headers", "not_applicable", { reason: "superseded", by: "express.security-headers" }],
   [
     "cors-origin-check",
-    "question",
-    "CWE-346",
-    "medium",
-    "The origin allow list can be bypassed",
-    "Seznam povolených původů jde obejít",
     "not_applicable",
     { reason: "superseded", by: "express.cors-origin-check" },
   ],
+  ["rate-limit", "not_applicable", { reason: "superseded", by: "express.rate-limit" }],
+  ["input-validation", "passed", { units: 14, done: 14, cost: 171_000, threat: true }],
   [
-    "rate-limit",
-    "question",
-    "CWE-307",
-    "medium",
-    "Sign-in routes have no usable rate limit",
-    "Přihlašovací trasy nemají použitelný limit počtu pokusů",
-    "not_applicable",
-    { reason: "superseded", by: "express.rate-limit" },
-  ],
-  [
-    "missing-authz-on-routes",
-    "question",
-    "CWE-862",
-    "high",
-    "A route that changes data does not check who is asking",
-    "Trasa měnící data nekontroluje, kdo se ptá",
-    "passed",
-    { units: 14, done: 14, cost: 171_000, threat: true },
-  ],
-  [
-    "object-ownership",
-    "question",
-    "CWE-639",
-    "high",
-    "An object is returned without checking its owner",
-    "Objekt se vrací bez kontroly vlastníka",
+    "owner-check",
     "finding",
     {
       units: 14,
@@ -305,95 +182,33 @@ const WEB_API = [
       ],
     },
   ],
-  [
-    "mass-assignment",
-    "question",
-    "CWE-915",
-    "medium",
-    "A request can set fields the client must not set",
-    "Požadavek může nastavit pole, která klient nesmí měnit",
-    "passed",
-    { units: 6, done: 6, cost: 74_000 },
-  ],
-  [
-    "open-redirect",
-    "both",
-    "CWE-601",
-    "medium",
-    "A redirect target comes from the request",
-    "Cíl přesměrování pochází z požadavku",
-    "passed",
-    { hits: 0, units: 1, done: 1, cost: 12_000 },
-  ],
-].map((r) => ({ pack: "web-api", r }));
+  ["mass-assignment", "passed", { units: 6, done: 6, cost: 74_000 }],
+  ["open-redirect", "passed", { hits: 0, units: 1, done: 1, cost: 12_000 }],
+];
 
 const NODE_SQL = [
   [
-    "prisma-queryraw-unsafe",
-    "rule",
-    "CWE-89",
-    "high",
-    "A raw Prisma query is built from strings",
-    "Surový dotaz Prisma se skládá z řetězců",
+    "prisma-raw-query",
     "finding",
     {
       hits: 1,
       f: ["Unsafe raw query in order search", "high", "src/orders/search.ts", 55, "exploitable"],
     },
   ],
-  [
-    "knex-where-raw",
-    "rule",
-    "CWE-89",
-    "high",
-    "A raw Knex condition is built from strings",
-    "Surová podmínka Knex se skládá z řetězců",
-    "passed",
-    { hits: 0 },
-  ],
-  [
-    "dynamic-order-by",
-    "question",
-    "CWE-89",
-    "medium",
-    "A sort or column name comes from the request",
-    "Řazení nebo název sloupce pochází z požadavku",
-    "passed",
-    { units: 3, done: 3, cost: 39_000 },
-  ],
-  [
-    "sql-error-leak",
-    "question",
-    "CWE-209",
-    "low",
-    "Database errors are shown to the client",
-    "Chyby databáze se zobrazují klientovi",
-    "not_run",
-    { reason: "models_out_of_rotation", units: 2, done: 0 },
-  ],
-  [
-    "prisma-data-from-body",
-    "question",
-    "CWE-915",
-    "medium",
-    "A Prisma write takes the request body as it is",
-    "Zápis přes Prisma přebírá tělo požadavku beze změny",
-    "passed",
-    { units: 4, done: 4, cost: 52_000 },
-  ],
-].map((r) => ({ pack: "node-sql", r }));
+  ["orm-filter-from-request", "passed", { hits: 0 }],
+  ["dynamic-identifier", "passed", { units: 3, done: 3, cost: 39_000 }],
+  ["row-overexposure", "not_run", { reason: "models_out_of_rotation", units: 2, done: 0 }],
+  ["mass-assignment", "passed", { hits: 0, units: 4, done: 4, cost: 52_000 }],
+];
 
 const PACKS = [
   {
     id: "web-api",
-    version: 2,
-    title: { en: "Web API basics", cs: "Základy webového API" },
-    summary: {
-      en: "Access control, object ownership and input handling of HTTP routes.",
-      cs: "Řízení přístupu, vlastnictví objektů a zpracování vstupu v HTTP trasách.",
-    },
+    version: REAL["web-api"].version,
+    title: REAL["web-api"].title,
+    summary: REAL["web-api"].summary,
     units: 31,
-    checks: WEB_API,
+    checks: realRows("web-api", WEB_API),
     because: (cs) => [
       {
         signal: "category:web_framework",
@@ -411,14 +226,11 @@ const PACKS = [
   },
   {
     id: "express",
-    version: 1,
-    title: { en: "Express", cs: "Express" },
-    summary: {
-      en: "Common security mistakes in Node.js apps built with Express.",
-      cs: "Časté bezpečnostní chyby v aplikacích v Node.js postavených na Expressu.",
-    },
+    version: REAL["express"].version,
+    title: REAL["express"].title,
+    summary: REAL["express"].summary,
     units: 40,
-    checks: EXPRESS,
+    checks: realRows("express", EXPRESS),
     because: (cs) => [
       {
         signal: "tech:express",
@@ -430,14 +242,11 @@ const PACKS = [
   },
   {
     id: "node-sql",
-    version: 1,
-    title: { en: "SQL from Node.js", cs: "SQL z Node.js" },
-    summary: {
-      en: "Raw queries, dynamic column names and writes through Prisma.",
-      cs: "Surové dotazy, dynamické názvy sloupců a zápisy přes Prisma.",
-    },
+    version: REAL["node-sql"].version,
+    title: REAL["node-sql"].title,
+    summary: REAL["node-sql"].summary,
     units: 9,
-    checks: NODE_SQL,
+    checks: realRows("node-sql", NODE_SQL),
     because: (cs) => [
       {
         signal: "tech:prisma",
@@ -789,7 +598,13 @@ export function createTargetedMock(ctx, kit, original) {
           scan_id: s.id,
           packs: [],
           not_covered: [],
-          totals: { passed: 0, finding: 0, not_applicable: 0, not_run: 0, pending: 0 },
+          totals: {
+            passed: 0,
+            finding: 0,
+            not_applicable: 0,
+            not_run: 0,
+            pending: 0,
+          },
           threat_model: "none",
           statement: "",
         };

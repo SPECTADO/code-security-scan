@@ -23,6 +23,7 @@ export type TriState = "inherit" | "on" | "off";
 export interface ScanConfigForm {
   branch: string;
   cost_ceiling: string;
+  targeted_cost_ceiling: string;
   token_ceiling: string;
   wall_clock_minutes: string;
   manual_scans_per_day: string;
@@ -46,6 +47,7 @@ export function configForm(c: ProjectScanConfig): ScanConfigForm {
   return {
     branch: c.branch ?? "",
     cost_ceiling: microsToText(c.cost_ceiling_micros),
+    targeted_cost_ceiling: microsToText(c.targeted_cost_ceiling_micros),
     token_ceiling: c.token_ceiling === null ? "" : String(c.token_ceiling),
     wall_clock_minutes:
       c.wall_clock_limit_secs === null ? "" : String(Math.round(c.wall_clock_limit_secs / 60)),
@@ -69,6 +71,7 @@ export function configForm(c: ProjectScanConfig): ScanConfigForm {
 export type ConfigField =
   | "branch"
   | "cost_ceiling"
+  | "targeted_cost_ceiling"
   | "token_ceiling"
   | "wall_clock_minutes"
   | "manual_scans_per_day"
@@ -82,6 +85,7 @@ export function validateConfig(f: ScanConfigForm): Partial<Record<ConfigField, s
   const e: Partial<Record<ConfigField, string>> = {};
   const cost = parseUsd(f.cost_ceiling);
   if (cost === "invalid") e.cost_ceiling = "invalid_format";
+  if (parseUsd(f.targeted_cost_ceiling) === "invalid") e.targeted_cost_ceiling = "invalid_format";
   const int = (k: ConfigField, min: number, max: number) => {
     const v = parseInteger(f[k as keyof ScanConfigForm] as string);
     if (v === "invalid") e[k] = "invalid_format";
@@ -120,6 +124,10 @@ export function buildConfigPatch(
   if (f.cost_ceiling.trim() !== b.cost_ceiling) {
     const v = parseUsd(f.cost_ceiling);
     if (v !== "invalid") p.cost_ceiling_micros = v;
+  }
+  if (f.targeted_cost_ceiling.trim() !== b.targeted_cost_ceiling) {
+    const v = parseUsd(f.targeted_cost_ceiling);
+    if (v !== "invalid") p.targeted_cost_ceiling_micros = v;
   }
   if (f.token_ceiling.trim() !== b.token_ceiling) p.token_ceiling = optInt(f.token_ceiling);
   if (f.wall_clock_minutes.trim() !== b.wall_clock_minutes) {

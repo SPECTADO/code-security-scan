@@ -393,6 +393,14 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
     row are kept); the proposal must be `ready` and of the current format (`conflict`); project
     overrides are never touched; a place that differs from the proposal is recorded
     `hand_picked` in the audit row. Returns `agent_configs.get` (global).
+  - `llm_assignment.discard {proposal_id}` (admin) throws a `ready` proposal away for good: its
+    status becomes `cancelled` (no migration, the status already existed), nothing is applied,
+    one audit row `llm_assignment.discard` is written and `llm_assignment.updated` is sent. A
+    second call on the same proposal returns it unchanged; any other status is `conflict`, an
+    unknown id `not_found`. A `cancelled` proposal is never `better_proposal_id`, the page does not
+    offer it, and the worker does not write an automatic proposal with exactly the same content
+    again (and nothing applied since); when a model, a score or the current assignment changes,
+    the content changes and a new proposal can come. Returns the proposal.
   - When the evaluation queue drains after at least one model was `evaluated`, the worker stores a
     rule-only proposal (`origin: auto`, `ready`, no cost) unless an admin's proposal is queued or
     running; `better_groups` lists the groups that differ from the global assignment and where

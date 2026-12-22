@@ -645,6 +645,100 @@ async fn the_targeted_ceiling_is_an_admin_setting() {
 }
 
 #[tokio::test]
+async fn the_project_targeted_ceiling_is_set_by_an_admin_and_enforced_on_the_scan() {
+    let Some(mut w) = world(true).await else {
+        return;
+    };
+    seed_profile(&w.app, w.project, express(), 4).await;
+    let put =
+        |v: Value| json!({"project_id": w.project, "patch": {"targeted_cost_ceiling_micros": v}});
+    // Only an administrator sets it: a resolver and a reader are refused, an outsider gets 404.
+    w.resolver
+        .client
+        .call("projects.scan_config.put", put(json!(777)))
+        .await
+        .expect_code(403, "forbidden");
+    w.reader
+        .client
+        .call("projects.scan_config.put", put(json!(777)))
+        .await
+        .expect_code(403, "forbidden");
+    w.outsider
+        .client
+        .call("projects.scan_config.put", put(json!(777)))
+        .await
+        .expect_code(404, "not_found");
+    let r = w
+        .admin
+        .client
+        .call("projects.scan_config.put", put(json!(-1)))
+        .await;
+    r.expect_code(400, "validation_failed");
+    assert_eq!(
+        field_reason(&r),
+        ("targeted_cost_ceiling_micros".into(), "out_of_range".into())
+    );
+    // Nothing was stored by the refused calls.
+    let r = w
+        .resolver
+        .client
+        .call("projects.scan_config.get", json!({"project_id": w.project}))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["targeted_cost_ceiling_micros"], Value::Null);
+
+    let r = w
+        .admin
+        .client
+        .call("projects.scan_config.put", put(json!(777)))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["targeted_cost_ceiling_micros"], 777);
+    assert_eq!(r.json()["effective"]["targeted_cost_ceiling_micros"], 777);
+    // Members read it; the preview and the scan use it (the backend enforces it, not the screen).
+    let r = w
+        .resolver
+        .client
+        .call("projects.scan_config.get", json!({"project_id": w.project}))
+        .await;
+    assert_eq!(r.json()["effective"]["targeted_cost_ceiling_micros"], 777);
+    let r = w
+        .resolver
+        .client
+        .call("scans.targeted_preview", preview(w.project))
+        .await;
+    assert_eq!(r.json()["ceiling_micros"], 777);
+    let r = w
+        .resolver
+        .client
+        .call(
+            "scans.start",
+            json!({"project_id": w.project, "kind": "targeted"}),
+        )
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["budget"]["cost_ceiling_micros"], 777);
+    let stored: i64 = w
+        .app
+        .count("SELECT cost_ceiling_micros FROM scans WHERE kind = 'targeted'")
+        .await;
+    assert_eq!(stored, 777);
+    // `null` goes back to the inherited value.
+    w.admin
+        .client
+        .call("projects.scan_config.put", put(Value::Null))
+        .await
+        .expect(200);
+    let r = w
+        .resolver
+        .client
+        .call("projects.scan_config.get", json!({"project_id": w.project}))
+        .await;
+    assert_eq!(r.json()["targeted_cost_ceiling_micros"], Value::Null);
+    w.app.finish().await;
+}
+
+#[tokio::test]
 async fn scans_checks_shows_the_stored_packs_checks_and_linked_findings() {
     let Some(mut w) = world(true).await else {
         return;

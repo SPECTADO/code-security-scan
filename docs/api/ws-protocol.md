@@ -539,6 +539,7 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `llm_assignment.propose` | `llm_setup.propose` | `ProposeAssignmentParams` [llm_setup] | `AssignmentProposal` [llm_setup] | admin |
 | `llm_assignment.get` | `llm_setup.proposal` | `AssignmentGetParams` [llm_setup] | `AssignmentGetResult` [llm_setup] | admin |
 | `llm_assignment.apply` | `llm_setup.apply` | `ApplyAssignmentParams` [llm_setup] | `AgentConfigsResponse` [llm] | admin |
+| `llm_assignment.discard` | - | `DiscardAssignmentParams` [llm_setup] | `AssignmentProposal` [llm_setup] | admin |
 | `llm_decision_model.set` | - | `SetDecisionModelParams` [llm_setup] | `DecisionModelSummary` [llm_setup] | admin |
 | `projects.profile.get` | - | `ProfileGetParams` [profile] | `ProfileResponse` [profile] | member |
 | `projects.profile.versions` | - | `ProjectIdParams` [common] | `Vec<ProfileVersionSummary>` [profile] | member |
