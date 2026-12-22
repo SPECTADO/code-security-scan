@@ -4,6 +4,7 @@
 //! manifest facts, no I/O; the worker collects the facts and stores the result.
 
 pub mod detect;
+pub mod hierarchy;
 pub mod manifest;
 pub mod map;
 pub mod rules;
@@ -14,10 +15,13 @@ use api_types::profile::{ArchitectureMap, ProfileStats, Technology};
 use crate::repo::index::SnapshotGraph;
 
 /// Version of the detection rules and the map builder (§ 31.4); a change creates a new profile
-/// version even for unchanged code.
-pub const DETECTOR_VERSION: i16 = 1;
-/// Version of the architecture map JSON (`architecture_map.v1`, § 31.6).
-pub const MAP_VERSION: i16 = 1;
+/// version even for unchanged code. 2: `architecture_map.v2` (§ 35.10), so the next profile run
+/// of every project rebuilds its map even when the code is unchanged.
+pub const DETECTOR_VERSION: i16 = 2;
+/// Version of the architecture map JSON (`architecture_map.v2`, § 35.3 and § 35.10). Stored v1
+/// maps stay readable (the v2 fields default) and the web groups them itself until the next
+/// profile run replaces them.
+pub const MAP_VERSION: i16 = 2;
 /// Caps of the architecture map (§ 31.6).
 pub const MAP_MAX_MODULE_NODES: usize = 60;
 pub const MAP_MAX_OTHER_NODES: usize = 30;

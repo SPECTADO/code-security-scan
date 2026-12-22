@@ -417,6 +417,9 @@ fn ex_map_node() -> MapNode {
         entry_points: 1,
         sinks: 1,
         tech: vec!["x".into()],
+        layer: Some(MapLayer::Service),
+        hub: true,
+        used_by: 1,
     }
 }
 fn ex_map_edge() -> MapEdge {
@@ -425,6 +428,8 @@ fn ex_map_edge() -> MapEdge {
         to: "x".into(),
         kind: MapEdgeKind::Import,
         weight: 1,
+        kinds: vec![MapEdgeKind::Import],
+        both_ways: true,
     }
 }
 fn ex_map_route() -> MapRoute {
@@ -740,7 +745,18 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Group,
         ExternalService,
         Datastore,
-        Client
+        Client,
+        App,
+        Package
+    }));
+    all.extend(enum_values!(MapLayer {
+        Client,
+        Entry,
+        Service,
+        Shared,
+        DataAccess,
+        Datastore,
+        External
     }));
     all.extend(enum_values!(MapEdgeKind {
         Import,

@@ -682,13 +682,16 @@ crate::wire_enum! {
     /// Why a scan type cannot be started now (`scans.availability`, § 6.9). `scans.start`
     /// refuses with the same reasons: `no_connector` / `no_usable_models` /
     /// `models_out_of_rotation` as `validation_failed` (field `models`), `project_not_ready` as `validation_failed` (field `repository`, reason
-    /// `credential_required`), `cap_reached` as `too_many_requests`, `scan_active` as `conflict`,
+    /// `credential_required`), `repository_not_accessible` as `validation_failed` (field
+    /// `repository`, reason `repository_not_accessible`: the assigned credential's access check
+    /// fails, § 35.1), `cap_reached` as `too_many_requests`, `scan_active` as `conflict`,
     /// `not_allowed` as `forbidden` (the caller is not a resolver of the project).
     pub enum ScanUnavailableReason {
         NoConnector => "no_connector",
         NoUsableModels => "no_usable_models",
         ModelsOutOfRotation => "models_out_of_rotation",
         ProjectNotReady => "project_not_ready",
+        RepositoryNotAccessible => "repository_not_accessible",
         CapReached => "cap_reached",
         ScanActive => "scan_active",
         NotAllowed => "not_allowed",
@@ -750,8 +753,9 @@ crate::wire_enum! {
     /// the continuation needs were removed by retention. These are refused by `scans.continue`
     /// as `validation_failed`, field `scan_id`, with the value as the field reason. The rest are
     /// the reasons of `scans.availability` with the same meaning and the same refusals as
-    /// `scans.start`: `project_not_ready`, `cap_reached` (`too_many_requests`), `no_connector`,
-    /// `no_usable_models`, `models_out_of_rotation`, `scan_active` (`conflict`).
+    /// `scans.start`: `project_not_ready`, `repository_not_accessible` (§ 35.1), `cap_reached`
+    /// (`too_many_requests`), `no_connector`, `no_usable_models`, `models_out_of_rotation`,
+    /// `scan_active` (`conflict`).
     pub enum ScanContinueReason {
         NotAllowed => "not_allowed",
         KindNotContinuable => "kind_not_continuable",
@@ -762,6 +766,7 @@ crate::wire_enum! {
         TooOld => "too_old",
         DataPruned => "data_pruned",
         ProjectNotReady => "project_not_ready",
+        RepositoryNotAccessible => "repository_not_accessible",
         CapReached => "cap_reached",
         NoConnector => "no_connector",
         NoUsableModels => "no_usable_models",

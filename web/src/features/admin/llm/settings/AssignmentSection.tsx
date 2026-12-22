@@ -1,6 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  GripVerticalIcon,
   LightbulbIcon,
   PencilIcon,
   SparklesIcon,
@@ -35,6 +38,7 @@ import {
   changedPlaces,
   type GroupSeats,
   isOut,
+  moveSeat,
   type Plan,
   planFromConfigs,
   planFromProposal,
@@ -60,6 +64,16 @@ const WARNING_KEY: Record<ProposalWarning, MessageKey> = {
   nothing_probed: "llmx.warn_nothing_probed",
 };
 
+/** Drag and drop inside one row: `from` is the place being dragged, `null` when none. */
+interface SeatDrag {
+  from: number | null;
+  start: (index: number) => void;
+  end: () => void;
+  drop: (index: number) => void;
+  move: (from: number, to: number) => void;
+  canMove: (from: number, to: number) => boolean;
+}
+
 function SeatCell({
   group,
   index,
@@ -70,6 +84,7 @@ function SeatCell({
   connectorNames,
   busy,
   onPick,
+  drag,
 }: {
   group: AgentGroup;
   index: number;
@@ -80,9 +95,11 @@ function SeatCell({
   connectorNames: ReadonlyMap<string, string>;
   busy: boolean;
   onPick: (modelId: string | null) => void;
+  drag: SeatDrag;
 }) {
   const { t, locale } = useI18n();
   const [editing, setEditing] = useState(false);
+  const [over, setOver] = useState(false);
   const byId = new Map(models.map((m) => [m.id, m]));
   const model = seat ? byId.get(seat.modelId) : undefined;
   const wasModel = was ? byId.get(was.modelId) : undefined;
@@ -97,24 +114,103 @@ function SeatCell({
     const list = seatCandidates(group, models);
     return model && !list.some((m) => m.id === model.id) ? [model, ...list] : list;
   }, [group, models, model]);
+  const groupLabel = t(`scans.group.${group}` as MessageKey);
+  const dragging = drag.from === index;
+  // Another place of this row is being dragged: this one is a drop target (never across rows).
+  const target = drag.from !== null && !dragging;
+  const canDrag = seat !== null && !busy && !editing;
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: native drag and drop is a pointer shortcut; the move buttons inside are the keyboard and phone way
     <div
       data-testid={`seat-${group}-${index}`}
       data-changed={changed ? "true" : undefined}
+      data-drop-target={target ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      draggable={canDrag}
+      onDragStart={(e) => {
+        if (!canDrag) return;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `${group}:${index}`);
+        drag.start(index);
+      }}
+      onDragEnd={() => {
+        setOver(false);
+        drag.end();
+      }}
+      onDragOver={(e) => {
+        if (!target) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        if (!target) return;
+        e.preventDefault();
+        setOver(false);
+        drag.drop(index);
+      }}
       className={cn(
-        "flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5",
+        "relative flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5 transition-[opacity,box-shadow,background-color]",
         seat ? "border-border bg-card" : "border-dashed border-border-strong/60 bg-muted/30",
+        canDrag && "cursor-grab active:cursor-grabbing",
+        dragging && "opacity-50",
+        target && "border-dashed border-primary/50 bg-primary/4",
+        target && over && "border-solid border-primary bg-primary/10 ring-2 ring-primary/30",
         changed && "border-primary/60 bg-primary/6 ring-2 ring-primary/20",
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[0.6875rem] font-medium tracking-wide text-muted-foreground uppercase xl:hidden">
-          {seatLabel}
-        </span>
-        <span className="hidden xl:block" />
+        {target ? (
+          // In the top row, where it never covers the model's name, score or price.
+          <span className="pointer-events-none min-w-0 truncate text-[0.6875rem] font-medium text-primary dark:text-link">
+            {seat ? t("llmx.seat_drop_swap") : t("llmx.seat_drop_end")}
+          </span>
+        ) : (
+          <>
+            <span className="text-[0.6875rem] font-medium tracking-wide text-muted-foreground uppercase xl:hidden">
+              {seatLabel}
+            </span>
+            <span className="hidden items-center xl:flex">
+              {seat ? (
+                <GripVerticalIcon
+                  className="size-4 text-subtle-foreground"
+                  aria-hidden="true"
+                  data-testid={`grip-${group}-${index}`}
+                />
+              ) : null}
+            </span>
+          </>
+        )}
         <div className="flex items-center gap-1.5">
           {changed ? <Badge tone="accent">{t("llmx.prop_changed")}</Badge> : null}
           {busy ? <Spinner /> : null}
+          {seat ? (
+            <>
+              <button
+                type="button"
+                data-testid="move-left"
+                aria-label={t("llmx.seat_move_left", { seat: seatLabel, group: groupLabel })}
+                title={t("llmx.seat_drag")}
+                disabled={busy || !drag.canMove(index, index - 1)}
+                onClick={() => drag.move(index, index - 1)}
+                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                <ChevronLeftIcon className="size-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid="move-right"
+                aria-label={t("llmx.seat_move_right", { seat: seatLabel, group: groupLabel })}
+                title={t("llmx.seat_drag")}
+                disabled={busy || !drag.canMove(index, index + 1)}
+                onClick={() => drag.move(index, index + 1)}
+                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             aria-label={label}
@@ -205,6 +301,27 @@ function GroupRow({
   onSeats: (seats: Seats) => void;
 }) {
   const { t } = useI18n();
+  const [from, setFrom] = useState<number | null>(null);
+  const [moved, setMoved] = useState("");
+  const byId = new Map(models.map((m) => [m.id, m.model_name]));
+  const move = (a: number, b: number) => {
+    setFrom(null);
+    const next = moveSeat(row.seats, a, b);
+    if (!next) return;
+    const name = byId.get(row.seats[a]?.modelId ?? "") ?? "";
+    const order = next.map((s) => (s ? (byId.get(s.modelId) ?? "?") : "—")).join(" > ");
+    setMoved(t("llmx.seat_moved", { model: name, order }));
+    onSeats(next);
+  };
+  const drag: SeatDrag = {
+    from: busyIndex ? null : from,
+    start: setFrom,
+    end: () => setFrom(null),
+    drop: (to) => from !== null && move(from, to),
+    move,
+    // A move button needs a model on the other side: an empty place is only a drop target.
+    canMove: (a, b) => b >= 0 && b <= 2 && row.seats[a] !== null && row.seats[b] !== null,
+  };
   return (
     <li
       data-testid={`group-${row.group}`}
@@ -231,8 +348,12 @@ function GroupRow({
           connectorNames={connectorNames}
           busy={busyIndex}
           onPick={(id) => onSeats(setSeat(row.seats, i, id))}
+          drag={drag}
         />
       ))}
+      <p className="sr-only" role="status" aria-live="polite">
+        {moved}
+      </p>
       {row.warnings.length > 0 ? (
         <ul className="flex flex-wrap gap-2 xl:col-start-2 xl:col-end-5">
           {row.warnings.map((w) => (

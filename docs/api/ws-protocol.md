@@ -307,7 +307,7 @@ to this shape when the events are moved to the new envelope.)
 | topic | who may subscribe | events (stage 1) |
 |---|---|---|
 | `user` | implicit for every socket, no subscribe needed | `session.revoked` (`{session_id}` or `{all: true}`), `session.reauthenticated` (own session only), `session.ended`, `project.access.changed` (`{project_id, level}`), `me.updated` (`{changed}`) |
-| `projects` | any user | `project.created`, `project.updated`, `project.archived`, `project.repo_visibility.updated` (stage 2, ADR 0039) — only for projects the caller can see at delivery time |
+| `projects` | any user | `project.created`, `project.updated`, `project.archived`, `project.restored`, `project.deleted` (admins only, § 35.2), `project.repo_visibility.updated` (stage 2, ADR 0039), `project.repo_access.updated` (§ 35.1) — only for projects the caller can see at delivery time |
 | `project:<uuid>` | caller passes `rbac::require_project(Need::Read)` at subscribe time, else `not_found` | `project.updated` (`{project_id, changed}`), `project.archived`, `project.member.set`, `project.member.removed`; stage 2: every project event of the closed schema below |
 | `admin` | global role `admin`, else `forbidden` | `user.created`, `user.updated`, `user.deleted`, `github_credential.created`, `github_credential.updated`, `github_credential.deleted`, `project.member.set`, `project.member.removed`; stage 2: the admin events below and the project events also meant for admins (`threat_model.proposed`, `severity_override.updated`) of every project |
 
@@ -343,6 +343,8 @@ an allow-listed name, typed fields, no other keys, at most 1 KiB. The audience f
 | `llm_health.changed` | `{connector_id, model_id?}` (§ 34.5: a model or connector went out of rotation or came back; no `model_id` for a connector) | `admin` |
 | `llm_settings.updated` | `{}` (§ 34.10: auto-evaluation, ceiling or decision model changed) | `admin` |
 | `project.profile.updated` | `{profile_id}` (§ 31.11) | `project:<id>` |
+| `project.repo_access.updated` | `{}` (§ 35.1: the repository access check stored a result; refetch `projects.get` and `scans.availability`) | `projects`, `project:<id>` |
+| `github_credential.access_updated` | `{credential_id}` (§ 35.1: the credential's check or the access state of one of its projects changed) | `admin` |
 
 Delivery: an API operation writes its event with `pg_notify('css_events', ...)` inside its
 transaction and puts it on the in-process bus after the commit; the worker only uses
@@ -373,7 +375,8 @@ the client then refetches everything it shows.
 Audiences as implemented: `project.updated`, `project.archived`, `project.member.set` and
 `project.member.removed` go to `Audience::Project` (members and admins; for this audience a
 membership of an archived project still counts, so members learn about the archive);
-`project.created`, `user.*` and `github_credential.*` to `Audience::Admins`;
+`project.created`, `project.deleted` (`{project_id}`, § 35.2), `user.*` and `github_credential.*`
+to `Audience::Admins`; `project.restored` (`{project_id}`, § 35.2) to `Audience::Project`;
 `session.reauthenticated` to `Audience::Session(id)`; the other `user`-topic events to
 `Audience::User`. `project.access.changed` and `session.revoked` re-validate the socket before
 delivery; lost subscriptions end right after the event that caused it.
@@ -440,10 +443,11 @@ in chunks in stage 1; long-running work (stage 2 scans) reports progress through
 ### 8.1 Stage-2 methods
 
 Defined in `docs/design/stage2.md` § 21.1 (§ 30.13 and § 34.16 for the LLM settings, § 31.11 for
-the project profile, § 32.10 for continuing an unfinished scan); types in the `crates/api-types` modules `llm`, `llm_setup`, `profile`,
-`settings`, `scans`, `findings` and `threat_models` (module in brackets). Methods for which
+the project profile, § 32.10 for continuing an unfinished scan, § 35.5 for archived projects and the
+repository access check); types in the `crates/api-types` modules `llm`, `llm_setup`, `profile`,
+`projects`, `settings`, `scans`, `findings` and `threat_models` (module in brackets). Methods for which
 `api::ws::methods::is_pending` holds have their final guards but answer `501 not_implemented` until their
-build package lands (§ 29.2, § 32.13, § 34.20); none is pending now. The wizard methods `llm_setup.get`, `llm_setup.update`, `llm_probe.start`,
+build package lands (§ 29.2, § 32.13, § 34.20, § 35.6); none is pending now. The wizard methods `llm_setup.get`, `llm_setup.update`, `llm_probe.start`,
 `llm_probe.cancel` and `llm_probe.latest` were removed and `llm_setup.propose`, `llm_setup.proposal`
 and `llm_setup.apply` renamed (§ 34.16); a removed name answers `unknown_method`. Every stage-2 method
 runs its guard first (session, role, project access via the entity's project, step-up as listed),
@@ -538,6 +542,10 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `projects.profile.versions` | - | `ProjectIdParams` [common] | `Vec<ProfileVersionSummary>` [profile] | member |
 | `projects.profile.refresh` | - | `RefreshProfileParams` [profile] | `JobAccepted` [llm] | project-admin |
 | `projects.profile.cancel` | - | `ProjectIdParams` [common] | `OkResponse` [common] | project-admin |
+| `projects.archived.list` | - | `ArchivedProjectListQuery` [projects] | `Page<ArchivedProject>` [common, projects] | admin |
+| `projects.restore` | - | `IdParams` [common] | `Project` [projects] | admin (schedules of the project stay off) |
+| `projects.delete` | - | `DeleteProjectParams` [projects] | `ProjectDeleted` [projects] | admin+reauth (archived projects only; the typed name must match) |
+| `projects.repo_access.check` | - | `ProjectIdParams` [common] | `RepoAccessCheckAccepted` [projects] | resolver (1 a minute and 10 an hour per project; beyond: `too_many_requests` with `retry_after_seconds`) |
 
 ### Sensitive data on the socket
 

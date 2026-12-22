@@ -13,6 +13,7 @@ import { Link } from "react-router";
 import type {
   PhaseStatus,
   Project,
+  RepoAccess,
   Scan,
   ScanBudget,
   ScanKind,
@@ -85,7 +86,7 @@ export function ScanKindChoice({
   onChange: (k: ChoosableKind) => void;
   name: string;
   /** With `availability`: a type the server says cannot be started is inactive, with the reason. */
-  project?: Pick<Project, "id">;
+  project?: Pick<Project, "id"> & { repo_access?: RepoAccess | null };
   availability?: readonly ScanKindAvailability[];
   loading?: boolean;
   failed?: boolean;

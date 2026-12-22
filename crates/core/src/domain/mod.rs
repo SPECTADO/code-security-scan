@@ -26,10 +26,10 @@ pub use api_types::llm_setup::{
     ProposalReason, ProposalStatus, ProposalWarning, RankMethod, SeatReason,
 };
 pub use api_types::profile::{
-    MapEdgeKind, MapNodeKind, ProfileModelStatus, ProfileRunStatus, ProfileRunTrigger,
+    MapEdgeKind, MapLayer, MapNodeKind, ProfileModelStatus, ProfileRunStatus, ProfileRunTrigger,
     TechCategory, TechConfidence, TechEvidenceKind,
 };
-pub use api_types::projects::RepoVisibility;
+pub use api_types::projects::{RepoAccessReason, RepoAccessState, RepoVisibility};
 pub use api_types::scans::{
     AgentClass, AnalyserRunStatus, AnalyserTool, CandidateStatus, CostSource, CoverageReason,
     HitDisposition, LlmCallOutcome, PartialReason, PhaseStatus, ScanErrorCode, ScanKind, ScanPhase,

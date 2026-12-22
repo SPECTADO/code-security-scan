@@ -322,6 +322,25 @@ fn request(rendered: &Rendered, schema_id: &str, settings: &AgentSettings) -> Ch
     }
 }
 
+/// The nodes the model describes: modules and groups that hold files, largest first. The
+/// containers of `architecture_map.v2` (§ 35.3: applications, packages and directory groups
+/// without files of their own) carry no code to describe and would only cost tokens.
+fn describable_nodes(
+    map: &api_types::profile::ArchitectureMap,
+) -> Vec<&api_types::profile::MapNode> {
+    let mut nodes: Vec<&api_types::profile::MapNode> = map
+        .nodes
+        .iter()
+        .filter(|n| match n.kind {
+            MapNodeKind::Module => true,
+            MapNodeKind::Group => n.files > 0,
+            _ => false,
+        })
+        .collect();
+    nodes.sort_by(|a, b| b.units.cmp(&a.units).then(a.id.cmp(&b.id)));
+    nodes
+}
+
 /// Runs the model layer. `Err` only for a missing model (the caller decided a model exists) or
 /// a broken prompt; every other failure becomes a partial reason.
 pub async fn describe(
@@ -332,13 +351,7 @@ pub async fn describe(
 ) -> Result<ProfileModelOutput, AgentError> {
     let mut out = ProfileModelOutput::default();
     let budget = settings.input_bytes(GROUP, INPUT_SHARE_PERCENT);
-    let mut nodes: Vec<&api_types::profile::MapNode> = input
-        .map
-        .nodes
-        .iter()
-        .filter(|n| matches!(n.kind, MapNodeKind::Module | MapNodeKind::Group))
-        .collect();
-    nodes.sort_by(|a, b| b.units.cmp(&a.units).then(a.id.cmp(&b.id)));
+    let nodes = describable_nodes(&input.map);
     let locals: Vec<Local<'_>> = nodes
         .iter()
         .enumerate()
@@ -736,6 +749,9 @@ mod tests {
                 entry_points: 1,
                 sinks: 0,
                 tech: vec!["express".into()],
+                layer: None,
+                hub: false,
+                used_by: 0,
             })
             .collect();
         let routes = nodes
@@ -789,6 +805,8 @@ mod tests {
                     to: "m:src/mod01".into(),
                     kind: MapEdgeKind::Call,
                     weight: 3,
+                    kinds: Vec::new(),
+                    both_ways: false,
                 }],
                 routes,
                 omitted: MapOmitted::default(),
@@ -796,6 +814,36 @@ mod tests {
             unit_names,
             readme: Some(format!("# Shop\n{INJECTION}\n")),
         }
+    }
+
+    /// § 35.3: the hierarchy's empty containers (`g:`, `app:`, `pkg:`) are not sent to the model;
+    /// a v1 collapsed group with files still is.
+    #[test]
+    fn empty_containers_are_not_described() {
+        let mut i = input(2);
+        let container = |id: &str, kind: MapNodeKind, files: i32| MapNode {
+            id: id.into(),
+            kind,
+            label: id.into(),
+            path: None,
+            parent: None,
+            language: None,
+            files,
+            units: 1_000,
+            entry_points: 0,
+            sinks: 0,
+            tech: Vec::new(),
+            layer: None,
+            hub: false,
+            used_by: 0,
+        };
+        i.map.nodes.push(container("g:src", MapNodeKind::Group, 0));
+        i.map.nodes.push(container("g:lib", MapNodeKind::Group, 4));
+        let ids: Vec<&str> = describable_nodes(&i.map)
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(ids, ["g:lib", "m:src/mod00", "m:src/mod01"]);
     }
 
     fn modules(ids: &[&str]) -> Value {

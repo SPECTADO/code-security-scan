@@ -96,6 +96,8 @@ export const scans: Record<keyof typeof en, string> = {
     "Denní limit ručních skenů tohoto projektu je vyčerpán. Zkuste to později nebo požádejte správce.",
   "scans.err.cap_reverify":
     "Denní limit opětovných ověření tohoto projektu je vyčerpán. Zkuste to později nebo požádejte správce.",
+  "scans.err.repository_not_accessible":
+    "Token projektu ke GitHubu repozitář nepřečte, proto se sken nespustil. Zkontrolujte přístup k repozitáři, nebo požádejte správce.",
   "scans.err.no_access":
     "Repozitář není ověřen jako veřejný a projekt nemá přiřazený přístup ke GitHubu. Správce musí nejdřív přiřadit přístup.",
   "scans.err.no_models":
@@ -373,6 +375,9 @@ export const scans: Record<keyof typeof en, string> = {
   "scans.kind.check_failed":
     "Nepodařilo se zjistit, které typy skenu lze spustit. Server při spuštění stejně vše zkontroluje.",
   "scans.unavail.not_allowed": "Skeny tohoto projektu mohou spouštět jen řešitelé a správci.",
+  "scans.unavail.repository_not_accessible_short": "Token projektu ke GitHubu repozitář nepřečte.",
+  "scans.unavail.repository_not_accessible":
+    "GitHub token projektu nemá přístup k repozitáři. Možná ještě čeká na schválení.",
   "scans.unavail.project_not_ready":
     "Repozitář není ověřen jako veřejný a projekt nemá přihlašovací údaje GitHub.",
   "scans.unavail.cap_reached":

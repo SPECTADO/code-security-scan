@@ -28,6 +28,8 @@ import {
 } from "@/components/ui/dialog";
 import { NativeSelect } from "@/components/ui/input";
 import { RowsSkeleton } from "@/features/admin/shared";
+import { RepoAccessSummary } from "@/features/projects/RepoAccessCard";
+import { accessFails } from "@/features/projects/repoAccess";
 import { type MessageKey, useI18n } from "@/i18n";
 import { useScanAvailability } from "./availability";
 import { ChainMarkers, ContinueAction, ContinueScanDialog } from "./Continue";
@@ -136,6 +138,12 @@ export function StartScanDialog({
                     {t("scans.continue.start_hint_link")}
                   </Link>
                 </p>
+              </Alert>
+            ) : null}
+            {accessFails(project.repo_access) ? (
+              <Alert tone="warn">
+                <p className="mb-2 font-medium text-foreground">{t("access.start_blocked")}</p>
+                <RepoAccessSummary project={project} compact />
               </Alert>
             ) : null}
             <ScanKindChoice

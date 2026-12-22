@@ -12,7 +12,7 @@
 //! model events (§ 34.17). Without a gate the chain is a plain fallback list as before.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use crate::cost::{self, call_cost, is_priced};
 use crate::health::{
     self, Admission, EventModel, GateModel, HealthGate, ModelEvent, OutInfo, TrialClaim,
 };
+use crate::strict_schema;
 use crate::validate::{self, Invalid};
 use crate::{
     Budget, BudgetDenied, CallContext, CallRecorder, ChatModel, ChatRequest, ChatResponse,
@@ -99,6 +100,9 @@ struct Inner {
     /// Whether a backup (chain position 1 or 2) answered a call of this client: a Critic verdict
     /// it produced is not cached (§ 34.7). Not shared with derived clients.
     backup_answered: AtomicBool,
+    /// Calls of this client sent in plain mode because the provider refused the strict schema
+    /// (§ 35.5): the evaluation's named check. Not shared with derived clients.
+    plain_calls: AtomicU32,
 }
 
 /// The backup that served a group's switched call (§ 34.17 `restored`).
@@ -158,6 +162,8 @@ fn next_after(e: &LlmError) -> Next {
         LlmError::Rejected { status: 0, .. } => Next::Fallback,
         // A decision model in a chat chain (§ 34.14): it cannot answer; try the next.
         LlmError::DecisionModel { .. } => Next::Fallback,
+        // § 35.5: refused even in plain mode (the fallback on the same model ran first).
+        LlmError::StrictSchemaRefused { .. } => Next::Fallback,
         // § 33.3: missing credit, a bad key and an unknown model fall back to the next model; a
         // prompt problem (content policy, bad request, anything else) surfaces.
         LlmError::Rejected { .. } | LlmError::Provider { .. } => {
@@ -556,7 +562,11 @@ impl Inner {
             })
             .and_then(crate::provider_error::classify);
         if let Some(f) = &failure {
-            self.log_failure(group, m, attempt, f);
+            // § 35.5: a strict-schema refusal has its own single warning per (model, schema)
+            // (`Inner::note_strict_refusal`), not one per call.
+            if !matches!(failed, Some(LlmError::StrictSchemaRefused { .. })) {
+                self.log_failure(group, m, attempt, f);
+            }
             *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.class);
         }
         if matches!(failed, Some(LlmError::DecisionModel { status }) if *status != 0) {
@@ -702,6 +712,9 @@ impl Inner {
     }
 
     /// One recorded chat call: reserve, call, settle, validate, record, report the signal.
+    /// `plain`: plain mode (§ 35.5): the schema stated in the prompt, nothing strict sent; the
+    /// answer is validated against `req.output_schema` as always.
+    #[allow(clippy::too_many_arguments)]
     async fn chat_attempt(
         &self,
         group: AgentGroup,
@@ -710,7 +723,16 @@ impl Inner {
         req: &ChatRequest,
         attempt: u32,
         meta: CallMeta,
+        plain: bool,
     ) -> Result<Attempt, LlmError> {
+        let plain_req;
+        let req = if plain {
+            self.plain_calls.fetch_add(1, Ordering::SeqCst);
+            plain_req = strict_schema::plain_request(req);
+            &plain_req
+        } else {
+            req
+        };
         if self.cancel.is_cancelled() {
             self.release(m, meta.trial).await;
             return Err(LlmError::Cancelled);
@@ -729,7 +751,11 @@ impl Inner {
             }
         };
         let started = Instant::now();
-        let result = chat.complete(req, &self.cx(group)).await;
+        let result = if plain {
+            chat.complete_plain(req, &self.cx(group)).await
+        } else {
+            chat.complete(req, &self.cx(group)).await
+        };
         let latency = started.elapsed();
         match result {
             Ok(resp) => {
@@ -832,15 +858,26 @@ impl Inner {
         let mut transient = 0u32;
         let mut repaired = false;
         let mut meta = meta;
+        // § 35.5: plain mode from the start when this (connector, model, schema) refused strict
+        // mode before in this process.
+        let key = strict_schema::Key::of(m.connector_id, &m.model_name, &req);
+        let mut plain = key.as_ref().is_some_and(strict_schema::is_refused);
         loop {
             attempt += 1;
             let was_trial = meta.trial.is_trial();
             let result = self
-                .chat_attempt(group, m, chat.as_ref(), &req, attempt, meta)
+                .chat_attempt(group, m, chat.as_ref(), &req, attempt, meta, plain)
                 .await?;
             meta.trial = TrialClaim::default();
             match result {
                 Attempt::Ok(resp) => return Ok(resp),
+                // § 35.5: once on the same model, in plain mode; remembered for later calls.
+                Attempt::Err(LlmError::StrictSchemaRefused { .. }) if !plain => {
+                    plain = true;
+                    if let Some(k) = key.clone() {
+                        self.note_strict_refusal(group, m, &req, k);
+                    }
+                }
                 Attempt::Invalid(inv) if !repaired => {
                     repaired = true;
                     req = repair_request(&req, &inv);
@@ -858,6 +895,33 @@ impl Inner {
                 }
                 Attempt::Err(e) => return Err(e),
             }
+        }
+    }
+
+    /// Remembers a strict-schema refusal (§ 35.5) and logs one warning line the first time a
+    /// `(connector, model, schema)` is refused in this process: identifiers and the schema
+    /// identity only, never a key, a request or provider text beyond the recorded class.
+    fn note_strict_refusal(
+        &self,
+        group: AgentGroup,
+        m: &ResolvedModel,
+        req: &ChatRequest,
+        key: strict_schema::Key,
+    ) {
+        let schema = format!("{:016x}", key.schema);
+        if strict_schema::remember(key) {
+            tracing::warn!(
+                target: "llm",
+                purpose = self.subject.0.as_str(),
+                connector_id = %m.connector_id,
+                model_id = %m.id,
+                model = %m.model_name.chars().take(200).collect::<String>(),
+                agent_group = %group,
+                prompt_id = %req.prompt.id,
+                schema,
+                "provider refused the strict schema as too large; plain mode with local \
+                 validation is used for this model and schema from now on"
+            );
         }
     }
 
@@ -1165,6 +1229,7 @@ impl LlmClient {
                 last_failure: Default::default(),
                 said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
+                plain_calls: AtomicU32::new(0),
             }),
         }
     }
@@ -1218,6 +1283,13 @@ impl LlmClient {
         self.inner.said_decision_model.load(Ordering::SeqCst)
     }
 
+    /// How many calls made through this client were sent in plain mode because the provider
+    /// refused the strict schema (§ 35.5), the first refusal's resend and remembered ones alike.
+    /// The evaluation records it as the named check `strict_schema_refused_plain_used`.
+    pub fn plain_schema_calls(&self) -> u32 {
+        self.inner.plain_calls.load(Ordering::SeqCst)
+    }
+
     /// The class of the latest classified failed call made through this client (§ 33.5), for a
     /// caller that got [`LlmError::Exhausted`]; `None` before any.
     pub fn last_failure_class(&self) -> Option<api_types::llm::LlmErrorClass> {
@@ -1253,6 +1325,7 @@ impl LlmClient {
                 last_failure: Default::default(),
                 said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
+                plain_calls: AtomicU32::new(0),
             },
         };
         f(&mut inner);
@@ -1288,6 +1361,7 @@ impl LlmClient {
                 last_failure: Default::default(),
                 said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
+                plain_calls: AtomicU32::new(0),
             }),
         }
     }

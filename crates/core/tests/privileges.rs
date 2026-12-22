@@ -23,7 +23,7 @@ use uuid::Uuid;
 const EXPECTED: &str = include_str!("../../../deploy/tests/expected_privileges.json");
 /// The latest migration that carries the complete grant list (each later one repeats it).
 const MIGRATION: &str =
-    include_str!("../../../migrations/20261221000016_model_failover_and_llm_settings.sql");
+    include_str!("../../../migrations/20261222000018_repo_access_and_archived_projects.sql");
 const DB_ROLES: &str = include_str!("../../../deploy/postgres/db-roles.sh");
 /// Last stage-1 migration.
 const STAGE1_LAST: i64 = 20261219120000;
@@ -228,7 +228,7 @@ fn migration_and_db_roles_grant_the_same() {
     );
     let d = grant_rows(
         DB_ROLES,
-        "-- BEGIN GRANTS (identical in migrations/20261221000016_model_failover_and_llm_settings.sql)",
+        "-- BEGIN GRANTS (identical in migrations/20261222000018_repo_access_and_archived_projects.sql)",
     );
     assert!(m.len() > 40, "grant rows parsed: {}", m.len());
     assert_eq!(m, d);
@@ -496,7 +496,8 @@ async fn llm_calls_are_append_only() {
         .unwrap_err();
     assert_eq!(sqlstate(&e).as_deref(), Some("42501"));
     drop(a);
-    // The owner cannot rewrite or truncate the history either; deleting the scan cascades.
+    // The owner cannot rewrite or truncate the history either. Deleting the scan keeps the call
+    // for the spend totals and only drops its link (§ 35.2, migration 20261222000018).
     for sql in [
         "UPDATE llm_calls SET cost_micros = 0",
         "DELETE FROM llm_calls",
@@ -510,11 +511,11 @@ async fn llm_calls_are_append_only() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM llm_calls")
-        .fetch_one(&db.pool)
+    let left: Vec<Option<Uuid>> = sqlx::query_scalar("SELECT scan_id FROM llm_calls")
+        .fetch_all(&db.pool)
         .await
         .unwrap();
-    assert_eq!(n, 0);
+    assert_eq!(left, vec![None]);
     db.drop_db().await;
 }
 

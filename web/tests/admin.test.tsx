@@ -332,6 +332,8 @@ describe("credential forms of the administration screens", () => {
       check_status: "ok" as const,
       last_checked_at: null,
       project_count: 1,
+      reported_expires_at: null,
+      failing_projects: [],
       created_by: null,
       created_at: "2026-12-01T00:00:00Z",
       updated_at: "2026-12-01T00:00:00Z",

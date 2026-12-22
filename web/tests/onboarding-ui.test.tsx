@@ -138,6 +138,9 @@ const MAP: ArchitectureMap = {
       entry_points: 0,
       sinks: 0,
       tech: [],
+      layer: null,
+      hub: false,
+      used_by: 0,
     },
     {
       id: "m1",
@@ -151,6 +154,9 @@ const MAP: ArchitectureMap = {
       entry_points: 24,
       sinks: 9,
       tech: ["express"],
+      layer: null,
+      hub: false,
+      used_by: 0,
     },
     {
       id: "m2",
@@ -164,6 +170,9 @@ const MAP: ArchitectureMap = {
       entry_points: 0,
       sinks: 18,
       tech: [],
+      layer: null,
+      hub: false,
+      used_by: 0,
     },
     {
       id: "d1",
@@ -177,11 +186,14 @@ const MAP: ArchitectureMap = {
       entry_points: 0,
       sinks: 0,
       tech: [],
+      layer: null,
+      hub: false,
+      used_by: 0,
     },
   ],
   edges: [
-    { from: "m1", to: "m2", kind: "import", weight: 3 },
-    { from: "m2", to: "d1", kind: "uses_datastore", weight: 1 },
+    { from: "m1", to: "m2", kind: "import", weight: 3, kinds: [], both_ways: false },
+    { from: "m2", to: "d1", kind: "uses_datastore", weight: 1, kinds: [], both_ways: false },
   ],
   routes: [
     { node: "m1", kind: "http_route", method: "GET", route: "/api/invoices", framework: "express" },

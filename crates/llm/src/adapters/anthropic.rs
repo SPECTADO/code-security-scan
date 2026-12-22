@@ -8,6 +8,9 @@
 //! - Tools with `strict: true` and `tool_choice: {"type": "auto"}` only (a forced choice is a
 //!   400 on current models).
 //! - Structured output through `output_config.format = {type: json_schema, schema}`.
+//! - Plain mode (§ 35.5, after the provider refused the strict schema as too large): no
+//!   `output_config` and tools without `strict`; the client states the schema in the prompt and
+//!   validates locally.
 //! - One prompt-cache breakpoint on the system prompt (every task of a scan repeats it).
 //! - `stop_reason: refusal` (an HTTP 200) is a refusal; `model_context_window_exceeded` is a
 //!   truncated answer.
@@ -57,7 +60,13 @@ fn block(b: &ContentBlock) -> Value {
 }
 
 /// The request body; returns it with whether temperature 0 was sent (a seed never is).
-pub(crate) fn build_request(spec: &ModelSpec, req: &ChatRequest, version: &str) -> (Value, bool) {
+/// `plain`: nothing strict (plain mode, § 35.5).
+pub(crate) fn build_request(
+    spec: &ModelSpec,
+    req: &ChatRequest,
+    version: &str,
+    plain: bool,
+) -> (Value, bool) {
     let mut body = Map::new();
     body.insert("model".into(), json!(spec.name));
     body.insert(
@@ -88,7 +97,7 @@ pub(crate) fn build_request(spec: &ModelSpec, req: &ChatRequest, version: &str) 
             .iter()
             .map(|t| {
                 json!({"name": t.name, "description": t.description,
-                       "input_schema": t.input_schema, "strict": true})
+                       "input_schema": t.input_schema, "strict": !plain})
             })
             .collect();
         body.insert("tools".into(), Value::Array(tools));
@@ -96,6 +105,7 @@ pub(crate) fn build_request(spec: &ModelSpec, req: &ChatRequest, version: &str) 
     }
     if let Some(schema) = &req.output_schema
         && spec.capabilities.json_schema
+        && !plain
     {
         body.insert(
             "output_config".into(),
@@ -181,6 +191,25 @@ impl ChatModel for AnthropicModel {
         req: &ChatRequest,
         cx: &CallContext,
     ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, false).await
+    }
+
+    async fn complete_plain(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+    ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, true).await
+    }
+}
+
+impl AnthropicModel {
+    async fn send(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+        plain: bool,
+    ) -> Result<ChatResponse, LlmError> {
         let c = &self.connector;
         cancellable(cx, async {
             let _permit = c.permits.acquire().await.map_err(|_| LlmError::Cancelled)?;
@@ -189,7 +218,7 @@ impl ChatModel for AnthropicModel {
                 .anthropic_version
                 .as_deref()
                 .unwrap_or(DEFAULT_ANTHROPIC_VERSION);
-            let (body, temperature) = build_request(&self.spec, req, version);
+            let (body, temperature) = build_request(&self.spec, req, version, plain);
             let mut headers = reqwest::header::HeaderMap::new();
             if let Some(k) = &c.key
                 && let Some((n, v)) = secret_header("x-api-key", k.expose())

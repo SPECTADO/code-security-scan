@@ -71,6 +71,9 @@ pub struct Seen {
     pub body: Value,
 }
 
+/// How a [`FakeServer`] answers: `f(index, request body)`.
+type Handler = Arc<dyn Fn(usize, &Value) -> Answer + Send + Sync>;
+
 /// A local HTTP/1.1 server answering from a script (the last answer repeats).
 pub struct FakeServer {
     pub addr: SocketAddr,
@@ -83,11 +86,24 @@ impl FakeServer {
     }
 
     pub async fn start_on(bind: &str, answers: Vec<Answer>) -> Self {
+        let answers = Arc::new(answers);
+        Self::serve(
+            bind,
+            Arc::new(move |i: usize, _: &Value| answers[i.min(answers.len() - 1)].clone()),
+        )
+        .await
+    }
+
+    /// A server that answers from the request: `f(index, body)` (index counts from 0).
+    pub async fn start_fn(f: impl Fn(usize, &Value) -> Answer + Send + Sync + 'static) -> Self {
+        Self::serve("127.0.0.1:0", Arc::new(f)).await
+    }
+
+    async fn serve(bind: &str, answers: Handler) -> Self {
         let listener = TcpListener::bind(bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen2 = seen.clone();
-        let answers = Arc::new(answers);
         let next = Arc::new(Mutex::new(0usize));
         tokio::spawn(async move {
             loop {
@@ -145,13 +161,13 @@ impl FakeServer {
                         *n += 1;
                         i
                     };
+                    let a = answers(i, &body);
                     seen.lock().unwrap().push(Seen {
                         method,
                         path,
                         headers,
                         body,
                     });
-                    let a = answers[i.min(answers.len() - 1)].clone();
                     tokio::time::sleep(a.delay).await;
                     let mut out = format!(
                         "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",

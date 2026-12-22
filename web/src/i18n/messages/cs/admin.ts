@@ -369,6 +369,11 @@ export const admin: Record<keyof typeof en, string> = {
   "admin.audit.action.project.profile_refresh": "Vyžádáno obnovení profilu projektu",
   "admin.audit.action.project.profile_cancel": "Běh profilu projektu zrušen",
   "admin.audit.action.project.profile_model_run": "Profil projektu popsán modelem",
+  "admin.audit.action.project.restored": "Archivovaný projekt obnoven",
+  "admin.audit.action.project.deleted": "Projekt trvale smazán",
+  "admin.audit.action.project.repo_access_check": "Vyžádána kontrola přístupu k repozitáři",
+  "admin.audit.action.project.repo_access_change": "Přístup k repozitáři se změnil",
+  "admin.audit.action.github_credential.check": "Token ověřen u GitHubu",
   "admin.audit.action.scan.auto_start": "Automatický první sken spuštěn",
   "admin.audit.action.scan.auto_skipped": "Automatický první sken přeskočen",
 };

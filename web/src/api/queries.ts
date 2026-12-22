@@ -164,6 +164,15 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
   ],
   "llm_settings.updated": ["llm_settings.get", "llm_models.list"],
   "project.profile.updated": ["projects.profile.get", "projects.profile.versions"],
+  // § 35.1: the access check stored a result; readiness and the credentials page follow it.
+  "project.repo_access.updated": [
+    "projects.get",
+    "projects.list",
+    "scans.availability",
+    "github_credentials.list",
+    "github_credentials.get",
+  ],
+  "github_credential.access_updated": ["github_credentials.list", "github_credentials.get"],
 };
 
 /** Events are invalidation hints (ws-protocol.md § 7): refetch through authorised methods. */
@@ -178,7 +187,10 @@ export function invalidateForEvent(qc: QueryClient, e: EventMessage): void {
     case "project.created":
     case "project.updated":
     case "project.archived":
+    case "project.restored":
+    case "project.deleted":
       void qc.invalidateQueries({ queryKey: ["projects.list"] });
+      void qc.invalidateQueries({ queryKey: ["projects.archived.list"] });
       if (projectId) void qc.invalidateQueries({ queryKey: ["projects.get", { id: projectId }] });
       return;
     case "project.member.set":

@@ -7,6 +7,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -30,6 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GitHubMark, PageHeader, ProjectIcon } from "@/features/projects/parts";
+import { accessTextKey } from "@/features/projects/repoAccess";
 import { useI18n } from "@/i18n";
 import {
   CreateCredentialDialog,
@@ -96,6 +98,46 @@ function ProjectChips({ projects, count }: { projects: Project[]; count: number 
   );
 }
 
+/** Projects where this token fails the access check (ADR 0052), each with the plain reason. */
+function FailingProjects({ c }: { c: GithubCredential }) {
+  const { t, formatRelative } = useI18n();
+  if (c.failing_projects.length === 0) return null;
+  return (
+    <div
+      className="mt-0.5 ml-12 rounded-lg border border-state-warn/30 bg-state-warn/8 px-3 py-2.5"
+      data-testid="failing-projects"
+    >
+      <p className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-foreground">
+        <TriangleAlertIcon className="size-3.5 text-state-warn" aria-hidden="true" />
+        {c.failing_projects.length === 1
+          ? t("access.cred_failing_one")
+          : t("access.cred_failing", { count: c.failing_projects.length })}
+      </p>
+      <ul className="mt-1.5 flex flex-col gap-1.5">
+        {c.failing_projects.map((p) => (
+          <li
+            key={p.project_id}
+            className="flex flex-col gap-0.5 text-[0.8125rem] sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-2"
+          >
+            <Link
+              to={`/projects/${p.project_id}`}
+              className="font-medium text-link underline-offset-2 hover:underline"
+            >
+              {p.project_name}
+            </Link>
+            <span className="text-muted-foreground">
+              {t(accessTextKey(p))}
+              {p.checked_at
+                ? ` · ${t("access.checked", { when: formatRelative(p.checked_at) })}`
+                : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function CredentialCard({
   c,
   projects,
@@ -109,7 +151,7 @@ function CredentialCard({
   onReplace: () => void;
   onDelete: () => void;
 }) {
-  const { t, formatRelative, formatDateTime } = useI18n();
+  const { t, formatRelative, formatDateTime, formatDate } = useI18n();
   return (
     <li className="flex flex-col gap-3 px-4 py-4 sm:px-5">
       <div className="flex items-start gap-3">
@@ -186,6 +228,12 @@ function CredentialCard({
           </dd>
         </div>
       </dl>
+      {c.reported_expires_at && !c.expires_at ? (
+        <p className="pl-12 text-xs text-subtle-foreground">
+          {t("access.cred_reported_expiry", { date: formatDate(c.reported_expires_at) })}
+        </p>
+      ) : null}
+      <FailingProjects c={c} />
     </li>
   );
 }

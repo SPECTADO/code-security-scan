@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod listing;
 pub mod provider_error;
 pub mod secret;
+pub mod strict_schema;
 pub mod validate;
 
 mod adapters;
@@ -254,6 +255,14 @@ pub enum LlmError {
     /// connector health (§ 34.4); not retried on the same model.
     #[error("decision model: served on the decision endpoint only (status {status})")]
     DecisionModel { status: u16 },
+    /// The provider refused the strict schema of the request as too large or too complex to
+    /// enforce (§ 35.5, ADR 0053; [`strict_schema`]). Class `bad_request` (no new wire class);
+    /// `message` is sanitised and starts with "strict schema refused". The client resends the
+    /// call once on the same model in plain mode; it never counts against model or connector
+    /// health (§ 34.4: `bad_request` is an answer). If plain mode is refused too, the chain
+    /// moves to the next model.
+    #[error("strict schema refused ({status}): {message}")]
+    StrictSchemaRefused { status: u16, message: String },
     /// Every model of the group failed; `(model name, reason)` per model.
     #[error("all models failed")]
     Exhausted(Vec<(String, String)>),
@@ -275,6 +284,18 @@ pub trait ChatModel: Send + Sync {
     fn capabilities(&self) -> &Capabilities;
     async fn complete(&self, req: &ChatRequest, cx: &CallContext)
     -> Result<ChatResponse, LlmError>;
+
+    /// The same call without provider-side strictness (§ 35.5, ADR 0053): no enforced output
+    /// schema (JSON mode where the provider has one) and non-strict tools. The client uses it
+    /// after [`LlmError::StrictSchemaRefused`] and validates the answer locally as always. The
+    /// default is [`ChatModel::complete`] (an engine that sends nothing strict).
+    async fn complete_plain(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+    ) -> Result<ChatResponse, LlmError> {
+        self.complete(req, cx).await
+    }
 }
 
 /// A decision-layer engine (§ 18).

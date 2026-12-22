@@ -57,6 +57,13 @@ pub(crate) fn error_message(body: Option<&Value>) -> String {
 /// otherwise 429 rate limited (with `Retry-After`), 408 and 5xx transient, 413 and recognised
 /// context overflows `ContextOverflow`, everything else rejected (not retried on the same model).
 pub(crate) fn status_error(reply: &Reply, message: String, context_overflow: bool) -> LlmError {
+    // § 35.5: a refused strict schema, matched on the whole raw body (a gateway wraps the
+    // provider's text, and the sanitised message is cut to 300 characters).
+    if matches!(reply.status, 400 | 422)
+        && crate::strict_schema::mentions_schema_too_large(&String::from_utf8_lossy(&reply.body))
+    {
+        return strict_refused(reply.status, &message);
+    }
     // A decision model asked on the chat endpoint (§ 34.14): its own harmless error, so the
     // evaluation can say "mark it as a decision model" instead of a generic bad request.
     if reply.status == 400 && crate::provider_error::mentions_decision_model(&message) {
@@ -85,6 +92,17 @@ pub(crate) fn status_error(reply: &Reply, message: String, context_overflow: boo
             message: "redirect not followed".into(),
         },
         s => LlmError::Rejected { status: s, message },
+    }
+}
+
+/// [`LlmError::StrictSchemaRefused`] with the sanitised provider message behind a fixed prefix.
+pub(crate) fn strict_refused(status: u16, message: &str) -> LlmError {
+    LlmError::StrictSchemaRefused {
+        status,
+        message: crate::provider_error::sanitize(
+            &format!("strict schema refused: {message}"),
+            None,
+        ),
     }
 }
 

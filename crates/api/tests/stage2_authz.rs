@@ -49,6 +49,10 @@ struct Ids {
     call: i64,
     probe_run: Uuid,
     proposal: Uuid,
+    /// Archived projects (§ 35.2): one to restore, one to delete (named as the fixture's
+    /// `DeleteProjectParams.confirm_name`, so a built `projects.delete` really deletes it).
+    archived_restore: Uuid,
+    archived_delete: Uuid,
 }
 
 async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
@@ -225,6 +229,18 @@ async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
     .fetch_one(pool)
     .await
     .unwrap();
+    let mut archived = Vec::new();
+    for (slug, name) in [("old-shop", "Old shop"), ("web-shop-old", "Web shop")] {
+        archived.push(
+            one("INSERT INTO projects (slug, name, repo_url, archived_at) \
+                 VALUES ($1, $2, 'https://github.com/example/old-shop', now()) RETURNING id")
+            .bind(slug)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        );
+    }
     Ids {
         project,
         scan,
@@ -244,6 +260,8 @@ async fn insert_entities(app: &TestApp, project: Uuid, resolver: Uuid) -> Ids {
         call,
         probe_run,
         proposal,
+        archived_restore: archived[0],
+        archived_delete: archived[1],
     }
 }
 
@@ -264,6 +282,8 @@ fn id_for(method: &str, ids: &Ids) -> Uuid {
         "llm_models.delete" => ids.model_del,
         m if m.starts_with("llm_models.") => ids.model,
         "llm_probe.get" => ids.probe_run,
+        "projects.restore" => ids.archived_restore,
+        "projects.delete" => ids.archived_delete,
         _ => Uuid::new_v4(),
     }
 }
@@ -337,6 +357,7 @@ fn needs_reauth(method: &str) -> bool {
             | "verdict_cache.invalidate"
             | "projects.scan_config.put"
             | "projects.registries.put"
+            | "projects.delete"
     )
 }
 
@@ -385,7 +406,7 @@ async fn every_stage2_method_enforces_its_access_rule() {
     let stage2: Vec<_> = api::ws::methods::all().filter(|m| m.stage == 2).collect();
     assert_eq!(
         stage2.len(),
-        79,
+        83,
         "stage-2 method count changed: update this test and the design"
     );
 

@@ -83,6 +83,11 @@ pub fn classify(e: &LlmError) -> Option<CallFailure> {
         // local refusal before any call is ours (`other`, neutral), like `Rejected` status 0.
         LlmError::DecisionModel { status: 0 } => f(C::Other, None, None),
         LlmError::DecisionModel { status } => f(C::BadRequest, Some(*status), None),
+        // § 35.5: the provider answered (never counts against health); the specific reason is
+        // the message's "strict schema refused" prefix, not a new class.
+        LlmError::StrictSchemaRefused { status, message } => {
+            f(C::BadRequest, Some(*status), Some(message))
+        }
         LlmError::NotImplemented(_)
         | LlmError::Budget(_)
         | LlmError::Cancelled

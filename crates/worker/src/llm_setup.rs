@@ -629,11 +629,20 @@ async fn probe_model(
             run_id,
         )
     });
-    // A task shared by several groups is run once and its result recorded for each of them.
-    let mut ran: HashMap<Work, probe::TaskResult> = HashMap::new();
+    // A task shared by several groups is run once and its result recorded for each of them;
+    // `schema` of a large-schema group (§ 35.11) is run for that group alone, because its result
+    // carries the group's production-schema check.
+    let mut ran: HashMap<(Work, Option<AgentGroup>), probe::TaskResult> = HashMap::new();
     // The hard refusal that stopped this model (§ 33.5).
     let mut stopped: Option<LlmErrorClass> = None;
     for (group, task) in &w.pairs {
+        let key = (
+            *task,
+            match task {
+                Work::Chat(t) => probe::schema_key(*group, *t),
+                Work::Decision(_) => None,
+            },
+        );
         let mut conn = pool.acquire().await?;
         if repo::probe_cancel_requested(&mut conn, run_id).await? {
             flag(&|f| f.cancelled = true);
@@ -645,7 +654,7 @@ async fn probe_model(
             f.refused_connectors.get(&w.model.connector_id).copied()
         };
         let result = match &client {
-            _ if ran.contains_key(task) => ran[task].clone(),
+            _ if ran.contains_key(&key) => ran[&key].clone(),
             // Not called again after a hard refusal of this model or of its connector.
             _ if stopped.or(connector_refused).is_some() => not_run(
                 stopped
@@ -668,7 +677,7 @@ async fn probe_model(
                 Work::Chat(t) => probe::run_chat_task(c, *group, w.model.id, t).await,
             },
         };
-        ran.entry(*task).or_insert_with(|| result.clone());
+        ran.entry(key).or_insert_with(|| result.clone());
         let mut outcome = result.outcome;
         if outcome == ProbeOutcome::SkippedBudget {
             // The ledger also refuses after a cancel: tell the two apart.

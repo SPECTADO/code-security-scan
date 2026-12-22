@@ -1,4 +1,5 @@
 import {
+  CalendarClockIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   FolderGit2Icon,
@@ -7,6 +8,7 @@ import {
   SearchIcon,
   SearchXIcon,
   ShieldIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -17,6 +19,7 @@ import type { Project } from "@/api/types";
 import { useMe } from "@/app/session";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { ErrorState } from "@/components/feedback/ErrorState";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -25,8 +28,10 @@ import { Donut } from "@/components/viz/Donut";
 import { ProgressRing } from "@/components/viz/ProgressRing";
 import { useI18n } from "@/i18n";
 import { repoShortName } from "@/lib/utils";
+import { ArchivedProjects } from "./ArchivedProjects";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { AccessBadge, BranchPill, GitHubMark, PageHeader, ProjectIcon } from "./parts";
+import { accessFails } from "./repoAccess";
 
 const PER_PAGE = 20;
 
@@ -181,6 +186,28 @@ function Stats({
   );
 }
 
+/** Warning badges of a row: the token cannot read the repository, or it expires soon (admins). */
+function AccessWarnings({ p }: { p: Project }) {
+  const { t } = useI18n();
+  const failing = accessFails(p.repo_access);
+  const expiring = p.repo_access?.admin?.expiry_warning === true;
+  if (!failing && !expiring) return null;
+  return (
+    <span className="mt-1 flex flex-wrap gap-1" data-testid="access-warnings">
+      {failing ? (
+        <Badge tone="warn" title={t("access.start_blocked")}>
+          <TriangleAlertIcon aria-hidden="true" /> {t("access.badge_failing")}
+        </Badge>
+      ) : null}
+      {expiring ? (
+        <Badge tone="warn">
+          <CalendarClockIcon aria-hidden="true" /> {t("access.badge_expiring")}
+        </Badge>
+      ) : null}
+    </span>
+  );
+}
+
 function ProjectRow({ p }: { p: Project }) {
   const { t, formatRelative, formatDateTime } = useI18n();
   return (
@@ -198,6 +225,7 @@ function ProjectRow({ p }: { p: Project }) {
             <p className="truncate text-[0.8125rem] text-muted-foreground">
               {p.description || <span className="font-mono text-xs">{p.slug}</span>}
             </p>
+            <AccessWarnings p={p} />
           </div>
         </div>
         <div className="col-start-3 row-start-1 justify-self-end md:hidden">
@@ -259,6 +287,16 @@ export function ProjectListPage() {
   const page = Math.max(1, Number(params.get("page") ?? "1") || 1);
   const debounced = useDebounced(q.trim(), 250);
   const [createOpen, setCreateOpen] = useState(false);
+  // Administrators can switch to the archived projects (ADR 0051); everyone else never sees them.
+  const archivedView = isAdmin && params.get("view") === "archived";
+  const setView = (v: "active" | "archived") =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("page");
+      if (v === "archived") next.set("view", "archived");
+      else next.delete("view");
+      return next;
+    });
 
   useEffect(() => {
     setParams(
@@ -312,7 +350,38 @@ export function ProjectListPage() {
         }
       />
 
-      {all.data && all.data.total > 0 ? (
+      {isAdmin ? (
+        <div
+          role="tablist"
+          aria-label={t("projects.title")}
+          className="mb-4 inline-flex rounded-lg border border-border bg-muted/50 p-0.5"
+        >
+          {(["active", "archived"] as const).map((v) => {
+            const on = (v === "archived") === archivedView;
+            return (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                data-testid={`view-${v}`}
+                onClick={() => setView(v)}
+                className={`rounded-md px-3 py-1.5 text-[0.8125rem] font-medium transition-colors outline-offset-2 ${
+                  on
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t(v === "active" ? "archived.tab_active" : "archived.tab_archived")}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {archivedView ? (
+        <ArchivedProjects />
+      ) : all.data && all.data.total > 0 ? (
         <Stats projects={all.data.items} total={all.data.total} isAdmin={isAdmin} />
       ) : all.isPending ? (
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-3" aria-hidden="true">
@@ -325,7 +394,7 @@ export function ProjectListPage() {
         </div>
       ) : null}
 
-      {noProjectsAtAll ? (
+      {archivedView ? null : noProjectsAtAll ? (
         <Card>
           <EmptyState
             icon={isAdmin ? FolderGit2Icon : ShieldIcon}

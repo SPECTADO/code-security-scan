@@ -461,6 +461,40 @@ async fn the_start_reasons_match_scans_start_and_admins_are_not_capped() {
     )
     .await;
     assert_eq!(reason(&db, RESOLVER, s).await, Some(R::ProjectNotReady));
+    // 9a. With a credential whose access check fails (ADR 0052, § 35.1): its own reason; an
+    // unchecked or merely unreachable check does not block.
+    db.exec(
+        "WITH s AS (INSERT INTO secrets (id, purpose, key_id, ciphertext) \
+           VALUES (gen_random_uuid(), 'github_token', 'k', decode(repeat('00', 64), 'hex')) RETURNING id), \
+         g AS (INSERT INTO github_credentials (name, token_secret_id, token_hint) \
+           SELECT 'ci', id, 'x' FROM s RETURNING id) \
+         UPDATE projects SET github_credential_id = (SELECT id FROM g), \
+           repo_access_state = 'repo_not_visible', \
+           repo_access_reason = 'missing_permission_or_approval', \
+           repo_access_checked_at = now() WHERE id = $1",
+        p,
+    )
+    .await;
+    assert_eq!(
+        reason(&db, RESOLVER, s).await,
+        Some(R::RepositoryNotAccessible)
+    );
+    db.exec(
+        "UPDATE projects SET repo_access_state = 'unreachable', repo_access_reason = NULL WHERE id = $1",
+        p,
+    )
+    .await;
+    assert_ne!(
+        reason(&db, RESOLVER, s).await,
+        Some(R::RepositoryNotAccessible)
+    );
+    assert_ne!(reason(&db, RESOLVER, s).await, Some(R::ProjectNotReady));
+    db.exec(
+        "UPDATE projects SET github_credential_id = NULL, repo_access_state = 'unchecked', \
+           repo_access_checked_at = NULL WHERE id = $1",
+        p,
+    )
+    .await;
     db.exec(
         "UPDATE projects SET repo_visibility = 'public', repo_visibility_checked_at = now() WHERE id = $1",
         p,

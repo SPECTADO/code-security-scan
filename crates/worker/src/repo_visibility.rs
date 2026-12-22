@@ -114,78 +114,51 @@ pub fn parse_github_repo(repo_url: &str) -> Option<(String, String)> {
 #[derive(Debug, Clone)]
 pub struct VisibilityChecker {
     origin: Url,
-    timeout: Duration,
-    /// Tests only: admit loopback addresses (the fake server). Production refuses every
-    /// non-public address.
-    allow_private_network: bool,
-    /// Addresses of the deployment's own services, always refused.
-    own_services: Vec<IpAddr>,
+    transport: HttpTransport,
 }
 
-impl VisibilityChecker {
-    /// The production checker: `https://github.com`, public addresses only.
-    pub fn github() -> Self {
+/// The blocking HTTP/1.1 client of the worker's GitHub checks (this anonymous one and the token
+/// check of `crate::repo_access`): one `GET` per connection, every resolved address checked by
+/// [`net_policy::check_address`] before the connection goes to it, HTTPS with the webpki roots,
+/// at most [`MAX_READ_BYTES`] read. Error texts never contain request headers (a token travels
+/// only in the request).
+#[derive(Debug, Clone)]
+pub(crate) struct HttpTransport {
+    pub(crate) timeout: Duration,
+    /// Tests only: admit loopback addresses and plain HTTP (the fake server). Production refuses
+    /// every non-public address.
+    pub(crate) allow_private_network: bool,
+    /// Addresses of the deployment's own services, always refused.
+    pub(crate) own_services: Vec<IpAddr>,
+}
+
+impl HttpTransport {
+    pub(crate) fn production() -> Self {
         Self {
-            origin: Url::parse(GITHUB_ORIGIN).expect("static URL"),
             timeout: Duration::from_secs(10),
             allow_private_network: false,
             own_services: Vec::new(),
         }
     }
 
-    /// A checker for a local fake server (`http://127.0.0.1:<port>`). Tests only.
+    /// A transport for a local fake server. Tests only.
     #[cfg(test)]
-    fn local(origin: &str) -> Self {
+    pub(crate) fn local() -> Self {
         Self {
-            origin: Url::parse(origin).expect("test origin"),
             timeout: Duration::from_secs(5),
             allow_private_network: true,
             own_services: Vec::new(),
         }
     }
 
-    /// Checks `owner/repo`. Never sends a credential; runs off the async runtime.
-    pub async fn probe(self: &Arc<Self>, owner: &str, repo: &str) -> Probe {
-        let this = self.clone();
-        let path = format!("/{owner}/{repo}.git/info/refs?service=git-upload-pack");
-        match tokio::task::spawn_blocking(move || this.probe_blocking(&path)).await {
-            Ok(p) => p,
-            Err(e) => Probe::Unknown(format!("check task failed: {e}")),
-        }
-    }
-
-    fn probe_blocking(&self, first_path: &str) -> Probe {
-        let deadline = Instant::now() + self.timeout * 2;
-        let mut url = match self.origin.join(first_path) {
-            Ok(u) => u,
-            Err(_) => return Probe::Unknown("invalid repository path".into()),
-        };
-        for _ in 0..=MAX_REDIRECTS {
-            if Instant::now() >= deadline {
-                return Probe::Unknown("timed out".into());
-            }
-            let response = match self.get(&url) {
-                Ok(r) => r,
-                Err(e) => return Probe::Unknown(e),
-            };
-            match classify(&response) {
-                Classified::Done(p) => return p,
-                Classified::Redirect(location) => match url.join(&location) {
-                    Ok(next) if same_origin(&next, &self.origin) => url = next,
-                    Ok(_) => {
-                        return Probe::Unknown("redirect to another host refused".into());
-                    }
-                    Err(_) => return Probe::Unknown("invalid redirect location".into()),
-                },
-            }
-        }
-        Probe::Unknown("too many redirects".into())
-    }
-
-    /// One anonymous `GET` (HTTP/1.1, `Connection: close`) to a checked address.
-    fn get(&self, url: &Url) -> Result<Response, String> {
+    /// One `GET` (HTTP/1.1, `Connection: close`) to a checked address. `headers` are extra
+    /// request header lines, each ending in `\r\n`.
+    pub(crate) fn get(&self, url: &Url, headers: &str) -> Result<Response, String> {
         let host = url.host_str().ok_or("no host")?.to_owned();
         let port = url.port_or_known_default().ok_or("no port")?;
+        if url.scheme() != "https" && !self.allow_private_network {
+            return Err("plain HTTP refused".into());
+        }
         let tcp = self.connect(&host, port)?;
         let host_header = match url.port() {
             Some(p) => format!("{host}:{p}"),
@@ -195,11 +168,8 @@ impl VisibilityChecker {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_owned(),
         };
-        // No Authorization header, ever: the point is what an anonymous client sees.
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\n\
-             User-Agent: git/2 (code-security-scan visibility check)\r\n\
-             Accept: */*\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {host_header}\r\n{headers}Connection: close\r\n\r\n"
         );
         let mut raw = Vec::new();
         if url.scheme() == "https" {
@@ -223,14 +193,12 @@ impl VisibilityChecker {
             tls.write_all(request.as_bytes())
                 .map_err(|e| format!("request failed: {e}"))?;
             read_head(&mut tls, &mut raw)?;
-        } else if self.allow_private_network {
-            // Plain HTTP exists only for the local test server.
+        } else {
+            // Plain HTTP exists only for the local test server (checked above).
             let mut tcp = tcp;
             tcp.write_all(request.as_bytes())
                 .map_err(|e| format!("request failed: {e}"))?;
             read_head(&mut tcp, &mut raw)?;
-        } else {
-            return Err("plain HTTP refused".into());
         }
         parse_response(&raw).ok_or_else(|| "malformed HTTP response".to_owned())
     }
@@ -264,7 +232,73 @@ impl VisibilityChecker {
     }
 }
 
-fn same_origin(a: &Url, b: &Url) -> bool {
+impl VisibilityChecker {
+    /// The production checker: `https://github.com`, public addresses only.
+    pub fn github() -> Self {
+        Self {
+            origin: Url::parse(GITHUB_ORIGIN).expect("static URL"),
+            transport: HttpTransport::production(),
+        }
+    }
+
+    /// A checker for a local fake server (`http://127.0.0.1:<port>`). Tests only.
+    #[cfg(test)]
+    fn local(origin: &str) -> Self {
+        Self {
+            origin: Url::parse(origin).expect("test origin"),
+            transport: HttpTransport::local(),
+        }
+    }
+
+    /// Checks `owner/repo`. Never sends a credential; runs off the async runtime.
+    pub async fn probe(self: &Arc<Self>, owner: &str, repo: &str) -> Probe {
+        let this = self.clone();
+        let path = format!("/{owner}/{repo}.git/info/refs?service=git-upload-pack");
+        match tokio::task::spawn_blocking(move || this.probe_blocking(&path)).await {
+            Ok(p) => p,
+            Err(e) => Probe::Unknown(format!("check task failed: {e}")),
+        }
+    }
+
+    fn probe_blocking(&self, first_path: &str) -> Probe {
+        let deadline = Instant::now() + self.transport.timeout * 2;
+        let mut url = match self.origin.join(first_path) {
+            Ok(u) => u,
+            Err(_) => return Probe::Unknown("invalid repository path".into()),
+        };
+        for _ in 0..=MAX_REDIRECTS {
+            if Instant::now() >= deadline {
+                return Probe::Unknown("timed out".into());
+            }
+            let response = match self.get(&url) {
+                Ok(r) => r,
+                Err(e) => return Probe::Unknown(e),
+            };
+            match classify(&response) {
+                Classified::Done(p) => return p,
+                Classified::Redirect(location) => match url.join(&location) {
+                    Ok(next) if same_origin(&next, &self.origin) => url = next,
+                    Ok(_) => {
+                        return Probe::Unknown("redirect to another host refused".into());
+                    }
+                    Err(_) => return Probe::Unknown("invalid redirect location".into()),
+                },
+            }
+        }
+        Probe::Unknown("too many redirects".into())
+    }
+
+    /// One anonymous `GET`. No Authorization header, ever: the point is what an anonymous client
+    /// sees.
+    fn get(&self, url: &Url) -> Result<Response, String> {
+        self.transport.get(
+            url,
+            "User-Agent: git/2 (code-security-scan visibility check)\r\nAccept: */*\r\n",
+        )
+    }
+}
+
+pub(crate) fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
         && a.port_or_known_default() == b.port_or_known_default()
@@ -282,13 +316,25 @@ fn read_head<R: Read>(r: &mut R, out: &mut Vec<u8>) -> Result<(), String> {
     }
 }
 
-/// Status, the headers the check needs and the start of the (de-chunked) body.
+/// Status, the headers the checks need and the start of the (de-chunked) body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Response {
-    status: u16,
-    content_type: Option<String>,
-    location: Option<String>,
-    body_prefix: Vec<u8>,
+pub(crate) struct Response {
+    pub(crate) status: u16,
+    pub(crate) content_type: Option<String>,
+    pub(crate) location: Option<String>,
+    /// Every header, the name in lower case, in the order received.
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body_prefix: Vec<u8>,
+}
+
+impl Response {
+    /// The first value of header `name` (lower case).
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 fn parse_response(raw: &[u8]) -> Option<Response> {
@@ -302,10 +348,13 @@ fn parse_response(raw: &[u8]) -> Option<Response> {
     }
     let status: u16 = parts.next()?.parse().ok()?;
     let (mut content_type, mut location, mut chunked) = (None, None, false);
+    let mut headers = Vec::new();
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
+        let name = name.trim().to_ascii_lowercase();
+        headers.push((name.clone(), value.to_owned()));
+        match name.as_str() {
             "content-type" => content_type = Some(value.to_ascii_lowercase()),
             "location" => location = Some(value.to_owned()),
             "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
@@ -321,6 +370,7 @@ fn parse_response(raw: &[u8]) -> Option<Response> {
         status,
         content_type,
         location,
+        headers,
         body_prefix,
     })
 }
@@ -633,7 +683,7 @@ mod tests {
     fn production_checker_refuses_plain_http_and_private_addresses() {
         let c = VisibilityChecker::github();
         assert_eq!(c.origin.as_str(), "https://github.com/");
-        assert!(!c.allow_private_network);
+        assert!(!c.transport.allow_private_network);
         let mut local = c.clone();
         local.origin = Url::parse("http://127.0.0.1:1").unwrap();
         let err = local.get(&local.origin.clone()).unwrap_err();

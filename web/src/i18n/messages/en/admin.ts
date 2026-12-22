@@ -365,6 +365,11 @@ export const admin = {
   "admin.audit.action.project.profile_refresh": "Project profile refresh requested",
   "admin.audit.action.project.profile_cancel": "Project profile run cancelled",
   "admin.audit.action.project.profile_model_run": "Project profile described by a model",
+  "admin.audit.action.project.restored": "Archived project restored",
+  "admin.audit.action.project.deleted": "Project deleted for good",
+  "admin.audit.action.project.repo_access_check": "Repository access check requested",
+  "admin.audit.action.project.repo_access_change": "Repository access changed",
+  "admin.audit.action.github_credential.check": "Token checked with GitHub",
   "admin.audit.action.scan.auto_start": "Automatic first scan started",
   "admin.audit.action.scan.auto_skipped": "Automatic first scan skipped",
 } as const;

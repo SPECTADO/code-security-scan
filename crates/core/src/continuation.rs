@@ -133,6 +133,8 @@ pub struct Context {
     caller: Caller,
     /// `None` once the project was archived.
     ready: Option<bool>,
+    /// The project is not ready because its access check fails (ADR 0052, § 35.1).
+    access_blocked: bool,
     /// Full and quick scans share one cap and one count (ADR 0040).
     cap: i16,
     used: i64,
@@ -149,6 +151,7 @@ impl Context {
         let mut ctx = Self {
             caller,
             ready: None,
+            access_blocked: false,
             cap: 0,
             used,
             retry,
@@ -159,6 +162,7 @@ impl Context {
         if let Some(p) = projects::find_active(pool, project_id).await? {
             let s = settings::effective(&mut conn, project_id).await?;
             ctx.ready = Some(p.scan_ready());
+            ctx.access_blocked = p.access_blocks();
             ctx.cap = availability::daily_cap(ScanKind::Full, &s);
             ctx.isolated_tests = s.isolated_tests;
         }
@@ -209,6 +213,8 @@ impl Context {
             Some(ScanContinueReason::NotAllowed)
         } else if let Some(r) = static_reason(&mut conn, scan, OffsetDateTime::now_utc()).await? {
             Some(r)
+        } else if self.ready != Some(true) && self.access_blocked {
+            Some(ScanContinueReason::RepositoryNotAccessible)
         } else if self.ready != Some(true) {
             Some(ScanContinueReason::ProjectNotReady)
         } else if !self.caller.admin && self.used >= i64::from(self.cap) {

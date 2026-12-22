@@ -107,7 +107,12 @@
     "project.profile_cancel",
     "project.profile_model_run",
     "scan.auto_start",
-    "scan.auto_skipped"
+    "scan.auto_skipped",
+    "project.restored",
+    "project.deleted",
+    "project.repo_access_check",
+    "project.repo_access_change",
+    "github_credential.check"
   ],
   "enums": {
     "ActorKind": [
@@ -453,12 +458,23 @@
       "uses_datastore",
       "serves"
     ],
+    "MapLayer": [
+      "client",
+      "entry",
+      "service",
+      "shared",
+      "data_access",
+      "datastore",
+      "external"
+    ],
     "MapNodeKind": [
       "module",
       "group",
       "external_service",
       "datastore",
-      "client"
+      "client",
+      "app",
+      "package"
     ],
     "MemberLevel": [
       "reader",
@@ -675,6 +691,19 @@
       "npm",
       "go_proxy"
     ],
+    "RepoAccessReason": [
+      "missing_permission_or_approval",
+      "sso_required",
+      "token_expired"
+    ],
+    "RepoAccessState": [
+      "unchecked",
+      "ok",
+      "token_invalid",
+      "repo_not_visible",
+      "rate_limited",
+      "unreachable"
+    ],
     "RepoVisibility": [
       "unknown",
       "public",
@@ -695,6 +724,7 @@
       "too_old",
       "data_pruned",
       "project_not_ready",
+      "repository_not_accessible",
       "cap_reached",
       "no_connector",
       "no_usable_models",
@@ -754,6 +784,7 @@
       "no_usable_models",
       "models_out_of_rotation",
       "project_not_ready",
+      "repository_not_accessible",
       "cap_reached",
       "scan_active",
       "not_allowed"
@@ -1203,9 +1234,17 @@
       "params": "IdParams",
       "result": "OkResponse"
     },
+    "projects.archived.list": {
+      "params": "ArchivedProjectListQuery",
+      "result": "Page<ArchivedProject>"
+    },
     "projects.create": {
       "params": "CreateProjectRequest",
       "result": "Project"
+    },
+    "projects.delete": {
+      "params": "DeleteProjectParams",
+      "result": "ProjectDeleted"
     },
     "projects.get": {
       "params": "IdParams",
@@ -1254,6 +1293,14 @@
     "projects.registries.put": {
       "params": "PutRegistryParams",
       "result": "ProjectRegistry"
+    },
+    "projects.repo_access.check": {
+      "params": "ProjectIdParams",
+      "result": "RepoAccessCheckAccepted"
+    },
+    "projects.restore": {
+      "params": "IdParams",
+      "result": "Project"
     },
     "projects.scan_config.get": {
       "params": "ProjectIdParams",
@@ -1439,7 +1486,9 @@
     "llm_assignment.updated",
     "llm_health.changed",
     "llm_settings.updated",
-    "project.profile.updated"
+    "project.profile.updated",
+    "project.repo_access.updated",
+    "github_credential.access_updated"
   ],
   "types": {
     "AdminResetPasswordParams": {
@@ -2156,8 +2205,12 @@
         "collapsed": true,
         "edges": [
           {
+            "both_ways": true,
             "from": "x",
             "kind": "import",
+            "kinds": [
+              "import"
+            ],
             "to": "x",
             "weight": 1
           }
@@ -2166,17 +2219,20 @@
           {
             "entry_points": 1,
             "files": 1,
+            "hub": true,
             "id": "x",
             "kind": "module",
             "label": "x",
             "language": "x",
+            "layer": "service",
             "parent": "x",
             "path": "x",
             "sinks": 1,
             "tech": [
               "x"
             ],
-            "units": 1
+            "units": 1,
+            "used_by": 1
           }
         ],
         "omitted": {
@@ -2199,8 +2255,12 @@
         "collapsed": true,
         "edges": [
           {
+            "both_ways": true,
             "from": "x",
             "kind": "import",
+            "kinds": [
+              "import"
+            ],
             "to": "x",
             "weight": 1
           }
@@ -2209,17 +2269,20 @@
           {
             "entry_points": 1,
             "files": 1,
+            "hub": true,
             "id": "x",
             "kind": "module",
             "label": "x",
             "language": "x",
+            "layer": "service",
             "parent": "x",
             "path": "x",
             "sinks": 1,
             "tech": [
               "x"
             ],
-            "units": 1
+            "units": 1,
+            "used_by": 1
           }
         ],
         "omitted": {
@@ -2240,6 +2303,58 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "ArchivedProject": {
+      "direction": "response",
+      "full": {
+        "active_profile_runs": 0,
+        "active_scans": 0,
+        "archived_at": "2026-12-18T10:00:00Z",
+        "created_at": "2026-12-18T10:00:00Z",
+        "findings": 7,
+        "id": "03030303-0303-0303-0303-030303030303",
+        "name": "Web shop",
+        "repo_url": "https://github.com/example/web-shop",
+        "scans": 4,
+        "slug": "web-shop"
+      },
+      "minimal": {
+        "active_profile_runs": 0,
+        "active_scans": 0,
+        "archived_at": "2026-12-18T10:00:00Z",
+        "created_at": "2026-12-18T10:00:00Z",
+        "findings": 7,
+        "id": "03030303-0303-0303-0303-030303030303",
+        "name": "Web shop",
+        "repo_url": "https://github.com/example/web-shop",
+        "scans": 4,
+        "slug": "web-shop"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ArchivedProjectListQuery": {
+      "direction": "request",
+      "full": {
+        "page": 1,
+        "per_page": 50,
+        "q": "shop"
+      },
+      "minimal": {
+        "page": null,
+        "per_page": null,
+        "q": null
+      },
+      "nullable": [
+        "page",
+        "per_page",
+        "q"
+      ],
+      "omittable": [
+        "page",
+        "per_page",
+        "q"
+      ]
     },
     "AssignFindingParams": {
       "direction": "request",
@@ -3322,6 +3437,30 @@
         "locale"
       ]
     },
+    "CredentialProjectAccess": {
+      "direction": "response",
+      "full": {
+        "checked_at": "2026-12-18T10:00:00Z",
+        "project_id": "03030303-0303-0303-0303-030303030303",
+        "project_name": "Web shop",
+        "reason": "sso_required",
+        "state": "repo_not_visible"
+      },
+      "minimal": {
+        "checked_at": null,
+        "project_id": "03030303-0303-0303-0303-030303030303",
+        "project_name": "Web shop",
+        "reason": null,
+        "state": "repo_not_visible"
+      },
+      "nullable": [
+        "checked_at",
+        "reason"
+      ],
+      "omittable": [
+        "reason"
+      ]
+    },
     "CurrentUser": {
       "direction": "response",
       "full": {
@@ -3480,6 +3619,19 @@
       "minimal": {
         "agent_group": "mapping",
         "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "DeleteProjectParams": {
+      "direction": "request",
+      "full": {
+        "confirm_name": "Web shop",
+        "id": "03030303-0303-0303-0303-030303030303"
+      },
+      "minimal": {
+        "confirm_name": "Web shop",
+        "id": "03030303-0303-0303-0303-030303030303"
       },
       "nullable": [],
       "omittable": []
@@ -5034,10 +5186,20 @@
         "description": "CI token",
         "expires_at": "2026-12-18T10:00:00Z",
         "expiry_warning": true,
+        "failing_projects": [
+          {
+            "checked_at": "2026-12-18T10:00:00Z",
+            "project_id": "03030303-0303-0303-0303-030303030303",
+            "project_name": "Web shop",
+            "reason": "sso_required",
+            "state": "repo_not_visible"
+          }
+        ],
         "id": "04040404-0404-0404-0404-040404040404",
         "last_checked_at": "2026-12-18T10:00:00Z",
         "name": "ci",
         "project_count": 1,
+        "reported_expires_at": "2026-12-18T10:00:00Z",
         "token_hint": "abcd",
         "updated_at": "2026-12-18T10:00:00Z"
       },
@@ -5048,17 +5210,28 @@
         "description": "CI token",
         "expires_at": null,
         "expiry_warning": true,
+        "failing_projects": [
+          {
+            "checked_at": "2026-12-18T10:00:00Z",
+            "project_id": "03030303-0303-0303-0303-030303030303",
+            "project_name": "Web shop",
+            "reason": "sso_required",
+            "state": "repo_not_visible"
+          }
+        ],
         "id": "04040404-0404-0404-0404-040404040404",
         "last_checked_at": null,
         "name": "ci",
         "project_count": 1,
+        "reported_expires_at": null,
         "token_hint": "abcd",
         "updated_at": "2026-12-18T10:00:00Z"
       },
       "nullable": [
         "created_by",
         "expires_at",
-        "last_checked_at"
+        "last_checked_at",
+        "reported_expires_at"
       ],
       "omittable": [
         "created_by",
@@ -6400,61 +6573,80 @@
     "MapEdge": {
       "direction": "response",
       "full": {
+        "both_ways": true,
         "from": "x",
         "kind": "import",
+        "kinds": [
+          "import"
+        ],
         "to": "x",
         "weight": 1
       },
       "minimal": {
+        "both_ways": false,
         "from": "x",
         "kind": "import",
+        "kinds": [],
         "to": "x",
         "weight": 1
       },
       "nullable": [],
-      "omittable": []
+      "omittable": [
+        "both_ways",
+        "kinds"
+      ]
     },
     "MapNode": {
       "direction": "response",
       "full": {
         "entry_points": 1,
         "files": 1,
+        "hub": true,
         "id": "x",
         "kind": "module",
         "label": "x",
         "language": "x",
+        "layer": "service",
         "parent": "x",
         "path": "x",
         "sinks": 1,
         "tech": [
           "x"
         ],
-        "units": 1
+        "units": 1,
+        "used_by": 1
       },
       "minimal": {
         "entry_points": 1,
         "files": 1,
+        "hub": false,
         "id": "x",
         "kind": "module",
         "label": "x",
         "language": null,
+        "layer": null,
         "parent": null,
         "path": null,
         "sinks": 1,
         "tech": [
           "x"
         ],
-        "units": 1
+        "units": 1,
+        "used_by": 0
       },
       "nullable": [
         "language",
+        "layer",
         "parent",
         "path"
       ],
       "omittable": [
+        "hub",
         "language",
+        "layer",
         "parent",
-        "path"
+        "path",
+        "used_by"
       ]
     },
     "MapOmitted": {
@@ -6907,6 +7099,49 @@
       "nullable": [],
       "omittable": []
     },
+    "Page<ArchivedProject>": {
+      "direction": "response",
+      "full": {
+        "items": [
+          {
+            "active_profile_runs": 0,
+            "active_scans": 0,
+            "archived_at": "2026-12-18T10:00:00Z",
+            "created_at": "2026-12-18T10:00:00Z",
+            "findings": 7,
+            "id": "03030303-0303-0303-0303-030303030303",
+            "name": "Web shop",
+            "repo_url": "https://github.com/example/web-shop",
+            "scans": 4,
+            "slug": "web-shop"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "minimal": {
+        "items": [
+          {
+            "active_profile_runs": 0,
+            "active_scans": 0,
+            "archived_at": "2026-12-18T10:00:00Z",
+            "created_at": "2026-12-18T10:00:00Z",
+            "findings": 7,
+            "id": "03030303-0303-0303-0303-030303030303",
+            "name": "Web shop",
+            "repo_url": "https://github.com/example/web-shop",
+            "scans": 4,
+            "slug": "web-shop"
+          }
+        ],
+        "page": 1,
+        "per_page": 50,
+        "total": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "Page<Candidate>": {
       "direction": "response",
       "full": {
@@ -7049,6 +7284,22 @@
             "my_access": "admin",
             "name": "Web shop",
             "output_language": "en",
+            "repo_access": {
+              "admin": {
+                "credential": {
+                  "id": "04040404-0404-0404-0404-040404040404",
+                  "name": "ci"
+                },
+                "expiry_warning": true,
+                "http_status": 404,
+                "token_expires_at": "2026-12-18T10:00:00Z"
+              },
+              "checked_at": "2026-12-18T10:00:00Z",
+              "may_check": true,
+              "next_manual_check_at": "2026-12-18T10:00:00Z",
+              "reason": "missing_permission_or_approval",
+              "state": "repo_not_visible"
+            },
             "repo_url": "https://github.com/example/web-shop",
             "repo_visibility": "public",
             "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
@@ -7076,6 +7327,22 @@
             "my_access": "admin",
             "name": "Web shop",
             "output_language": "en",
+            "repo_access": {
+              "admin": {
+                "credential": {
+                  "id": "04040404-0404-0404-0404-040404040404",
+                  "name": "ci"
+                },
+                "expiry_warning": true,
+                "http_status": 404,
+                "token_expires_at": "2026-12-18T10:00:00Z"
+              },
+              "checked_at": "2026-12-18T10:00:00Z",
+              "may_check": true,
+              "next_manual_check_at": "2026-12-18T10:00:00Z",
+              "reason": "missing_permission_or_approval",
+              "state": "repo_not_visible"
+            },
             "repo_url": "https://github.com/example/web-shop",
             "repo_visibility": "public",
             "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
@@ -7680,8 +7947,12 @@
             "collapsed": true,
             "edges": [
               {
+                "both_ways": true,
                 "from": "x",
                 "kind": "import",
+                "kinds": [
+                  "import"
+                ],
                 "to": "x",
                 "weight": 1
               }
@@ -7690,17 +7961,20 @@
               {
                 "entry_points": 1,
                 "files": 1,
+                "hub": true,
                 "id": "x",
                 "kind": "module",
                 "label": "x",
                 "language": "x",
+                "layer": "service",
                 "parent": "x",
                 "path": "x",
                 "sinks": 1,
                 "tech": [
                   "x"
                 ],
-                "units": 1
+                "units": 1,
+                "used_by": 1
               }
             ],
             "omitted": {
@@ -7976,6 +8250,22 @@
         "my_access": "admin",
         "name": "Web shop",
         "output_language": "en",
+        "repo_access": {
+          "admin": {
+            "credential": {
+              "id": "04040404-0404-0404-0404-040404040404",
+              "name": "ci"
+            },
+            "expiry_warning": true,
+            "http_status": 404,
+            "token_expires_at": "2026-12-18T10:00:00Z"
+          },
+          "checked_at": "2026-12-18T10:00:00Z",
+          "may_check": true,
+          "next_manual_check_at": "2026-12-18T10:00:00Z",
+          "reason": "missing_permission_or_approval",
+          "state": "repo_not_visible"
+        },
         "repo_url": "https://github.com/example/web-shop",
         "repo_visibility": "public",
         "repo_visibility_checked_at": "2026-12-18T10:00:00Z",
@@ -7993,6 +8283,7 @@
         "my_access": "admin",
         "name": "Web shop",
         "output_language": "en",
+        "repo_access": null,
         "repo_url": "https://github.com/example/web-shop",
         "repo_visibility": "public",
         "repo_visibility_checked_at": null,
@@ -8003,13 +8294,30 @@
       },
       "nullable": [
         "github_credential",
+        "repo_access",
         "repo_visibility_checked_at",
         "stage_url"
       ],
       "omittable": [
         "github_credential",
+        "repo_access",
         "stage_url"
       ]
+    },
+    "ProjectDeleted": {
+      "direction": "response",
+      "full": {
+        "findings": 7,
+        "project_id": "03030303-0303-0303-0303-030303030303",
+        "scans": 4
+      },
+      "minimal": {
+        "findings": 7,
+        "project_id": "03030303-0303-0303-0303-030303030303",
+        "scans": 4
+      },
+      "nullable": [],
+      "omittable": []
     },
     "ProjectIdParams": {
       "direction": "request",
@@ -8087,8 +8395,12 @@
           "collapsed": true,
           "edges": [
             {
+              "both_ways": true,
               "from": "x",
               "kind": "import",
+              "kinds": [
+                "import"
+              ],
               "to": "x",
               "weight": 1
             }
@@ -8097,17 +8409,20 @@
             {
               "entry_points": 1,
               "files": 1,
+              "hub": true,
               "id": "x",
               "kind": "module",
               "label": "x",
               "language": "x",
+              "layer": "service",
               "parent": "x",
               "path": "x",
               "sinks": 1,
               "tech": [
                 "x"
               ],
-              "units": 1
+              "units": 1,
+              "used_by": 1
             }
           ],
           "omitted": {
@@ -8231,8 +8546,12 @@
           "collapsed": true,
           "edges": [
             {
+              "both_ways": true,
               "from": "x",
               "kind": "import",
+              "kinds": [
+                "import"
+              ],
               "to": "x",
               "weight": 1
             }
@@ -8241,17 +8560,20 @@
             {
               "entry_points": 1,
               "files": 1,
+              "hub": true,
               "id": "x",
               "kind": "module",
               "label": "x",
               "language": "x",
+              "layer": "service",
               "parent": "x",
               "path": "x",
               "sinks": 1,
               "tech": [
                 "x"
               ],
-              "units": 1
+              "units": 1,
+              "used_by": 1
             }
           ],
           "omitted": {
@@ -9192,6 +9514,90 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "RepoAccess": {
+      "direction": "response",
+      "full": {
+        "admin": {
+          "credential": {
+            "id": "04040404-0404-0404-0404-040404040404",
+            "name": "ci"
+          },
+          "expiry_warning": true,
+          "http_status": 404,
+          "token_expires_at": "2026-12-18T10:00:00Z"
+        },
+        "checked_at": "2026-12-18T10:00:00Z",
+        "may_check": true,
+        "next_manual_check_at": "2026-12-18T10:00:00Z",
+        "reason": "missing_permission_or_approval",
+        "state": "repo_not_visible"
+      },
+      "minimal": {
+        "admin": null,
+        "checked_at": null,
+        "may_check": true,
+        "next_manual_check_at": null,
+        "reason": null,
+        "state": "repo_not_visible"
+      },
+      "nullable": [
+        "admin",
+        "checked_at",
+        "next_manual_check_at",
+        "reason"
+      ],
+      "omittable": [
+        "admin",
+        "reason"
+      ]
+    },
+    "RepoAccessAdminDetail": {
+      "direction": "response",
+      "full": {
+        "credential": {
+          "id": "04040404-0404-0404-0404-040404040404",
+          "name": "ci"
+        },
+        "expiry_warning": true,
+        "http_status": 404,
+        "token_expires_at": "2026-12-18T10:00:00Z"
+      },
+      "minimal": {
+        "credential": {
+          "id": "04040404-0404-0404-0404-040404040404",
+          "name": "ci"
+        },
+        "expiry_warning": true,
+        "http_status": null,
+        "token_expires_at": null
+      },
+      "nullable": [
+        "http_status",
+        "token_expires_at"
+      ],
+      "omittable": [
+        "http_status"
+      ]
+    },
+    "RepoAccessCheckAccepted": {
+      "direction": "response",
+      "full": {
+        "job_id": "09090909-0909-0909-0909-090909090909",
+        "next_manual_check_at": "2026-12-18T10:00:00Z",
+        "project_id": "03030303-0303-0303-0303-030303030303"
+      },
+      "minimal": {
+        "job_id": null,
+        "next_manual_check_at": "2026-12-18T10:00:00Z",
+        "project_id": "03030303-0303-0303-0303-030303030303"
+      },
+      "nullable": [
+        "job_id"
+      ],
+      "omittable": [
+        "job_id"
+      ]
     },
     "RequestMessage": {
       "direction": "request",

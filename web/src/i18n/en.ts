@@ -3,6 +3,7 @@
 // `messages/cs/<ns>.ts` must provide exactly the keys of its English namespace (compile-time
 // check). Placeholders use `{name}`.
 
+import { access } from "./messages/en/access";
 import { account } from "./messages/en/account";
 import { admin } from "./messages/en/admin";
 import { auth } from "./messages/en/auth";
@@ -19,6 +20,7 @@ import { threatModel } from "./messages/en/threatModel";
 
 export const en = {
   ...common,
+  ...access,
   ...auth,
   ...account,
   ...admin,

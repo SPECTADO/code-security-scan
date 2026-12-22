@@ -214,4 +214,14 @@ pub mod actions {
     pub const PROJECT_PROFILE_MODEL_RUN: &str = "project.profile_model_run";
     pub const SCAN_AUTO_START: &str = "scan.auto_start";
     pub const SCAN_AUTO_SKIPPED: &str = "scan.auto_skipped";
+    // archived projects (docs/design/stage2.md § 35.2; admin). `project.deleted` keeps the
+    // project's slug, name and repository link and what was removed (the log is append-only).
+    pub const PROJECT_RESTORED: &str = "project.restored";
+    pub const PROJECT_DELETED: &str = "project.deleted";
+    // repository access check (§ 35.1). `project.repo_access_check`: an admin or resolver asked
+    // for a check; system: `project.repo_access_change` ({before, after, reason, http_status})
+    // and `github_credential.check` ({before, after, http_status}). Never a token.
+    pub const PROJECT_REPO_ACCESS_CHECK: &str = "project.repo_access_check";
+    pub const PROJECT_REPO_ACCESS_CHANGE: &str = "project.repo_access_change";
+    pub const GITHUB_CREDENTIAL_CHECK: &str = "github_credential.check";
 }

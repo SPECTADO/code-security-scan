@@ -1,11 +1,16 @@
 //! Projects: admins write, members read. Non-members get `404` for every project
-//! ([`rbac::require_project`]).
+//! ([`rbac::require_project`]). Archived projects (list, restore, permanent delete) are for
+//! instance admins only (`docs/design/stage2.md` § 35.2, ADR 0051).
 
 use api_types::audit::actions;
-use api_types::projects::{CreateProjectRequest, Project, ProjectListQuery, UpdateProjectParams};
+use api_types::projects::{
+    ArchivedProject, ArchivedProjectListQuery, CreateProjectRequest, DeleteProjectParams, Project,
+    ProjectDeleted, ProjectListQuery, UpdateProjectParams,
+};
 use api_types::{IdParams, OkResponse, Page, ProjectAccess};
 use app_core::audit::{self, AuditEvent};
-use app_core::domain::jobs::repo_visibility_job;
+use app_core::domain::jobs::{cleanup_sandboxes_job, repo_visibility_job};
+use app_core::repo::project_archive;
 use app_core::repo::projects::{self, NewProject, ProjectPatch, ProjectRow, ProjectScope};
 use app_core::{AppError, AppResult, RequestContext};
 use uuid::Uuid;
@@ -14,6 +19,11 @@ use crate::extract::Authenticated;
 use crate::rbac::{self, Need};
 use crate::state::{AppState, Audience};
 use crate::{dto, validate};
+
+/// Methods of this module whose guards are final but whose body still answers
+/// `501 not_implemented` (see `ws::methods::is_pending`; `docs/design/stage2.md` § 35.6). None:
+/// every method is built.
+pub const PENDING: &[&str] = &[];
 
 fn scope_for(who: &Authenticated) -> ProjectScope {
     if who.is_admin() {
@@ -181,6 +191,8 @@ pub async fn create(
     let row = projects::insert(&mut tx, &new).await?;
     // ADR 0039: the worker (which has GitHub egress) checks whether the repository is public.
     app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(row.id)).await?;
+    // ADR 0052 (§ 35.1): the access check with the assigned credential.
+    app_core::repo_access::target_changed(&mut tx, row.id).await?;
     // § 31.10: created with a credential = ready now (automatic tools-only scan).
     projects::note_readiness(&mut tx, row.id, false).await?;
     let mut after = project_fields(&row);
@@ -281,6 +293,8 @@ pub async fn update(
         || change.before.github_credential_id != change.after.github_credential_id
     {
         app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(id)).await?;
+        // ADR 0052 (§ 35.1): the old access result was about another repository or token.
+        app_core::repo_access::target_changed(&mut tx, id).await?;
     }
     // § 31.10: a credential assigned to a project that was not ready makes it ready.
     projects::note_readiness(&mut tx, id, change.before.scan_ready()).await?;
@@ -345,4 +359,148 @@ pub async fn archive(
         serde_json::json!({ "project_id": id }),
     );
     Ok(OkResponse::OK)
+}
+
+/// `projects.archived.list` (admin, § 35.2): archived projects, newest archive first, filtered
+/// by `q` (name, slug or repository link), with the counts the admin needs before a restore or a
+/// permanent delete.
+pub async fn archived_list(
+    state: &AppState,
+    who: &Authenticated,
+    _ctx: &RequestContext,
+    q: ArchivedProjectListQuery,
+) -> AppResult<Page<ArchivedProject>> {
+    who.require_full()?;
+    who.require_admin()?;
+    let (page, per_page) = app_core::repo::clamp_page(q.page, q.per_page);
+    let (rows, total) = project_archive::list(&state.pool, q.q.as_deref(), page, per_page).await?;
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    let items = rows
+        .into_iter()
+        .map(|r| ArchivedProject {
+            id: r.id,
+            slug: r.slug,
+            name: r.name,
+            repo_url: r.repo_url,
+            archived_at: r.archived_at,
+            scans: count(r.scans),
+            findings: count(r.findings),
+            active_scans: count(r.active_scans),
+            active_profile_runs: count(r.active_profile_runs),
+            created_at: r.created_at,
+        })
+        .collect();
+    Ok(Page {
+        items,
+        page,
+        per_page,
+        total,
+    })
+}
+
+/// `projects.restore` (admin, § 35.2): brings an archived project back with its members,
+/// scans and findings; every schedule of the project stays off until an admin turns it on.
+/// The repository visibility and access are checked again. A restore is no readiness
+/// transition (no automatic first scan). `not_found` for a missing or active project.
+pub async fn restore(
+    state: &AppState,
+    who: &Authenticated,
+    ctx: &RequestContext,
+    p: IdParams,
+) -> AppResult<Project> {
+    who.require_full()?;
+    who.require_admin()?;
+    let id = p.id;
+    let mut tx = state.pool.begin().await?;
+    project_archive::lock_archived(&mut tx, id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let (row, schedules_disabled) = project_archive::restore(&mut tx, id).await?;
+    // ADR 0039 and ADR 0052: the repository may have changed while the project was archived.
+    app_core::jobs::enqueue(&mut *tx, &repo_visibility_job(id)).await?;
+    app_core::repo_access::target_changed(&mut tx, id).await?;
+    audit::record(
+        &mut *tx,
+        ctx,
+        &AuditEvent::new(who.actor(), actions::PROJECT_RESTORED)
+            .target("project", id)
+            .summary(serde_json::json!({
+                "slug": row.slug,
+                "name": row.name,
+                "schedules_disabled": schedules_disabled,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    state.publish(
+        Audience::Project(id),
+        "project.restored",
+        serde_json::json!({ "project_id": id }),
+    );
+    load_view(state, who, id, ProjectAccess::Admin).await
+}
+
+/// `projects.delete` (admin + step-up, § 35.2): deletes an archived project for good after the
+/// typed name matched; refused while a scan or profile run of the project is queued or running.
+/// The audit entry `project.deleted` (with slug, name and repository link) and the instance
+/// spend totals stay; everything else of the project goes in the same transaction. Sandboxes
+/// and source copies of recent scans are removed afterwards by `project.cleanup_sandboxes`.
+pub async fn delete(
+    state: &AppState,
+    who: &Authenticated,
+    ctx: &RequestContext,
+    p: DeleteProjectParams,
+) -> AppResult<ProjectDeleted> {
+    who.require_full()?;
+    who.require_admin()?;
+    who.require_recent_auth(state).await?;
+    let id = p.id;
+    let mut tx = state.pool.begin().await?;
+    let row = project_archive::lock_archived(&mut tx, id)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let activity = project_archive::activity(&mut tx, id).await?;
+    if activity.active_scans > 0 {
+        return Err(AppError::invalid_field("project", "scan_active"));
+    }
+    if activity.active_profile_runs > 0 {
+        return Err(AppError::invalid_field("project", "profile_run_active"));
+    }
+    if p.confirm_name.trim() != row.name {
+        return Err(AppError::invalid_field("confirm_name", "mismatch"));
+    }
+    let (scans, findings) = project_archive::counts(&mut tx, id).await?;
+    audit::record(
+        &mut *tx,
+        ctx,
+        &AuditEvent::new(who.actor(), actions::PROJECT_DELETED)
+            .target("project", id)
+            .summary(serde_json::json!({
+                "slug": row.slug,
+                "name": row.name,
+                "repo_url": row.repo_url,
+                "scans": scans,
+                "findings": findings,
+            })),
+    )
+    .await?;
+    let deleted = project_archive::delete(&mut tx, id).await?;
+    if !deleted.recent_scan_ids.is_empty() {
+        app_core::jobs::enqueue(
+            &mut *tx,
+            &cleanup_sandboxes_job(id, deleted.recent_scan_ids),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    state.publish(
+        Audience::Admins,
+        "project.deleted",
+        serde_json::json!({ "project_id": id }),
+    );
+    Ok(ProjectDeleted {
+        project_id: id,
+        scans: deleted.scans,
+        findings: deleted.findings,
+    })
 }

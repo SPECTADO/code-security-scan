@@ -11,6 +11,15 @@
 //! Scoring: schema valid 40, correct answer 50, within the task's output cap 10; `passed` from
 //! 60. A call that fails maps to an outcome (`schema_invalid`, `refused`, `skipped_budget`,
 //! `cancelled`, `error`).
+//!
+//! Production schema (§ 35.5, ADR 0053): when a model is probed for a group whose real output
+//! schema is large ([`PRODUCTION_SCHEMAS`]: the Critic's `critic_verdict.v1`, the mapping
+//! agent's `mapping_draft.v1`), the `schema` task also makes one call per such group with that
+//! real schema, through the same client path as a scan (strict first, plain mode after a
+//! provider's size refusal, local validation always). It adds the checks
+//! `production_schema_valid` and `strict_schema_refused_plain_used`; an invalid answer costs the
+//! 40 schema points. The worker runs `schema` once for the small-schema groups of a model and
+//! once for each large-schema group ([`schema_key`]), so the deduction lands only on that group.
 
 pub mod decision;
 pub mod judge;
@@ -171,8 +180,70 @@ const FILES: &[(&str, &str)] = &[
         "probe/decision/suspicion.md",
         include_str!("../prompts/probe/decision/suspicion.md"),
     ),
+    (
+        "probe/production_schema.md",
+        include_str!("../prompts/probe/production_schema.md"),
+    ),
     ("judge/judge.md", include_str!("../prompts/judge/judge.md")),
 ];
+
+/// Groups whose real output schema is large enough for a provider to refuse it in strict mode
+/// (§ 35.5): the `schema` task of these groups also runs the real schema.
+pub const PRODUCTION_SCHEMAS: &[(AgentGroup, &str)] = &[
+    (AgentGroup::Critic, "critic_verdict.v1"),
+    (AgentGroup::Mapping, "mapping_draft.v1"),
+];
+
+/// The large-schema group whose `schema` result must not be shared with other groups (§ 35.11):
+/// `Some(group)` for a group of [`PRODUCTION_SCHEMAS`] probed with [`TaskId::Schema`], `None`
+/// otherwise. The worker keys its per-model result cache with it.
+pub fn schema_key(group: AgentGroup, task: TaskId) -> Option<AgentGroup> {
+    (task == TaskId::Schema && PRODUCTION_SCHEMAS.iter().any(|(g, _)| *g == group)).then_some(group)
+}
+
+/// Output cap of the production-schema call (a full verdict or draft is longer than the small
+/// task's answer).
+pub const PRODUCTION_SCHEMA_OUTPUT: u32 = MAX_TASK_OUTPUT;
+
+/// The production-schema request of `group` (§ 35.5), `None` for a group with a small schema.
+pub fn production_request(group: AgentGroup) -> Option<ChatRequest> {
+    let (_, schema_id) = PRODUCTION_SCHEMAS.iter().find(|(g, _)| *g == group)?;
+    let (task, snippet) = match group {
+        AgentGroup::Critic => (
+            "You are the Critic. Another agent claims that `GetInvoice` in the block lets any \
+             signed-in user read every invoice by its id (CWE-639: the query does not check the \
+             owner). Verify the claim against the code and give your verdict.",
+            fence::fence(
+                "source",
+                &[("path", "invoices/handler.go".into())],
+                &numbered(fixtures::AUTHZ_GO),
+            ),
+        ),
+        _ => (
+            "You are the mapping agent. Draft the application map of the service in the block: \
+             the application, its entry points and nothing you cannot see.",
+            fence::fence("digest", &[], fixtures::APP_DIGEST),
+        ),
+    };
+    let mut rendered = render(
+        "probe.production_schema",
+        &[("task", task), ("snippet", &snippet)],
+    );
+    rendered.schema = Some(prompts::schema(schema_id));
+    Some(ChatRequest {
+        system: rendered.system,
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: rendered.user,
+            }],
+        }],
+        tools: Vec::new(),
+        output_schema: rendered.schema.cloned(),
+        max_output_tokens: PRODUCTION_SCHEMA_OUTPUT,
+        prompt: rendered.prompt,
+    })
+}
 
 const SCHEMAS: &[(&str, &str)] = &[
     (
@@ -597,7 +668,40 @@ pub async fn run_chat_task(
         && resp
             .usage
             .is_none_or(|u| u.output_tokens <= u64::from(task.output_cap()));
-    let scored = score::score(task, value.as_ref(), within_cap, tool_called);
+    let mut scored = score::score(task, value.as_ref(), within_cap, tool_called);
+    if task == TaskId::Schema {
+        // Only the probed group's own real schema: the worker runs `schema` separately for each
+        // large-schema group ([`schema_key`]), so another group's score is never cut by it.
+        if let Some(req) = production_request(group) {
+            let before = client.plain_schema_calls();
+            let mut valid = true;
+            match client.run_on(group, model_id, req).await {
+                Ok(r) => {
+                    if let Some(resp) = r.outputs.first() {
+                        add_usage(&mut usage, resp);
+                    }
+                }
+                Err(e) => match outcome_via(client, &e) {
+                    // The model answered, or the provider refused the schema even in plain
+                    // mode: the model cannot serve the group's real schema.
+                    (ProbeOutcome::SchemaInvalid | ProbeOutcome::Refused, _)
+                    | (ProbeOutcome::NotRun, Some(LlmErrorClass::BadRequest)) => valid = false,
+                    // No answer for another reason (budget, cancellation, an outage).
+                    o => return failed(o, started, usage),
+                },
+            }
+            if !valid {
+                scored.score = (scored.score - score::SCHEMA_POINTS).max(0);
+            }
+            scored
+                .checks
+                .push(("production_schema_valid".into(), valid));
+            scored.checks.push((
+                "strict_schema_refused_plain_used".into(),
+                client.plain_schema_calls() > before,
+            ));
+        }
+    }
     TaskResult {
         outcome: scored.outcome(),
         score: scored.score,
@@ -644,6 +748,26 @@ mod tests {
     }
 
     #[test]
+    fn large_schema_groups_get_the_real_schema() {
+        for (g, id) in PRODUCTION_SCHEMAS {
+            let r = production_request(*g).unwrap();
+            assert_eq!(r.output_schema.as_ref(), Some(prompts::schema(id)));
+            assert_eq!(r.prompt.id, "probe.production_schema");
+            assert!(r.system.contains("Data rules"));
+            assert!(r.tools.is_empty());
+            let ContentBlock::Text { text } = &r.messages[0].content[0] else {
+                panic!()
+            };
+            assert!(text.contains("<untrusted kind="));
+        }
+        // The Critic's real schema is the large one the owner's provider refused (about 13 KB).
+        let critic = production_request(AgentGroup::Critic).unwrap();
+        assert!(critic.output_schema.unwrap().to_string().len() > 4000);
+        assert!(production_request(AgentGroup::Hunters).is_none());
+        assert!(production_request(AgentGroup::Reporter).is_none());
+    }
+
+    #[test]
     fn snippets_are_fenced_and_numbered() {
         let r = request(TaskId::FlawSqliTs);
         let ContentBlock::Text { text } = &r.messages[0].content[0] else {
@@ -681,5 +805,199 @@ mod tests {
             .map(|t| t.0)
             .collect();
         assert_eq!(ids, core);
+    }
+}
+
+/// The evaluation through the large-schema fallback (§ 35.5, ADR 0053): a fake provider that
+/// refuses every strict request whose schema is the Critic's real one and answers plain ones.
+#[cfg(test)]
+mod strict_fallback_tests {
+    use std::sync::Arc;
+
+    use api_types::llm::AgentGroup;
+    use app_core::repo::llm_models::Prices;
+    use app_core::repo::scans::NewLlmCall;
+    use llm::budget::InMemoryBudget;
+    use llm::{
+        CallContext, CallRecorder, Capabilities, ChatModel, ChatRequest, ChatResponse,
+        ContentBlock, LlmClient, LlmError, MemoryGate, ModelHandle, ResolvedGroup, ResolvedModel,
+        StopReason,
+    };
+    use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+
+    use super::*;
+
+    /// Refuses strict requests with the large schema like the owner's provider did; answers the
+    /// small `schema` task right and the production call with `plain_answer`.
+    struct GrammarLimited {
+        plain_answer: Value,
+    }
+
+    fn text(v: &Value) -> ChatResponse {
+        ChatResponse {
+            content: vec![ContentBlock::Text {
+                text: v.to_string(),
+            }],
+            stop_reason: StopReason::End,
+            usage: None,
+            temperature_applied: false,
+            seed_applied: false,
+        }
+    }
+
+    fn is_large(req: &ChatRequest) -> bool {
+        req.output_schema
+            .as_ref()
+            .is_some_and(|s| s.to_string().len() > 4000)
+    }
+
+    fn record_answer() -> Value {
+        json!({"service": "billing", "port": 8443, "tls": true, "owners": ["alice", "bob"]})
+    }
+
+    #[async_trait::async_trait]
+    impl ChatModel for GrammarLimited {
+        fn capabilities(&self) -> &Capabilities {
+            static CAPS: Capabilities = Capabilities {
+                tools: true,
+                json_schema: true,
+                sampling: false,
+                seed: false,
+                context_tokens: 200_000,
+                max_output_tokens: 8_000,
+            };
+            &CAPS
+        }
+
+        async fn complete(
+            &self,
+            req: &ChatRequest,
+            _cx: &CallContext,
+        ) -> Result<ChatResponse, LlmError> {
+            if is_large(req) {
+                return Err(LlmError::StrictSchemaRefused {
+                    status: 400,
+                    message: "strict schema refused: The compiled grammar is too large, which \
+                              would cause performance issues."
+                        .into(),
+                });
+            }
+            Ok(text(&record_answer()))
+        }
+
+        async fn complete_plain(
+            &self,
+            req: &ChatRequest,
+            _cx: &CallContext,
+        ) -> Result<ChatResponse, LlmError> {
+            assert!(
+                req.system.contains("Output format"),
+                "schema stated in plain mode"
+            );
+            Ok(text(&self.plain_answer))
+        }
+    }
+
+    struct NullRecorder;
+
+    #[async_trait::async_trait]
+    impl CallRecorder for NullRecorder {
+        async fn record(
+            &self,
+            _call: NewLlmCall,
+            _payload: Option<(Value, Option<Value>)>,
+        ) -> Result<i64, LlmError> {
+            Ok(0)
+        }
+    }
+
+    fn setup(
+        plain_answer: Value,
+        groups: &[AgentGroup],
+    ) -> (LlmClient, Uuid, Arc<MemoryGate>, Uuid) {
+        let m = ResolvedModel {
+            id: Uuid::new_v4(),
+            connector_id: Uuid::new_v4(),
+            model_name: "claude-through-gateway".into(),
+            prices: Prices {
+                input: Some(0),
+                output: Some(0),
+                cache_read: Some(0),
+                cache_write: Some(0),
+            },
+            capabilities: GrammarLimited {
+                plain_answer: Value::Null,
+            }
+            .capabilities()
+            .clone(),
+            handle: ModelHandle::Chat(Arc::new(GrammarLimited { plain_answer })),
+        };
+        let (id, connector) = (m.id, m.connector_id);
+        let groups = groups
+            .iter()
+            .map(|g| ResolvedGroup {
+                group: *g,
+                models: vec![m.clone()],
+                ensemble: vec![],
+                max_iterations: 3,
+                max_output_tokens: None,
+            })
+            .collect();
+        let gate = Arc::new(MemoryGate::new());
+        let client = LlmClient::new(
+            groups,
+            Arc::new(InMemoryBudget::new(i64::MAX / 4, None)),
+            Arc::new(NullRecorder),
+            CancellationToken::new(),
+        )
+        .with_health_reports(gate.clone());
+        (client, id, gate, connector)
+    }
+
+    fn check(r: &TaskResult, name: &str) -> Option<bool> {
+        r.checks.iter().find(|c| c.0 == name).map(|c| c.1)
+    }
+
+    fn verdict() -> Value {
+        json!({"verdict": "exploitable", "undecided_reason": null, "note": null,
+               "exploit_path": null, "controls": [], "facts": null, "fixed": null})
+    }
+
+    #[tokio::test]
+    async fn the_critic_schema_task_runs_the_real_schema_through_plain_mode() {
+        let both = [AgentGroup::Hunters, AgentGroup::Critic];
+        let (client, model, gate, connector) = setup(verdict(), &both);
+        let r = run_chat_task(&client, AgentGroup::Critic, model, TaskId::Schema).await;
+        assert_eq!(check(&r, "production_schema_valid"), Some(true), "{r:?}");
+        assert_eq!(check(&r, "strict_schema_refused_plain_used"), Some(true));
+        assert_eq!(r.outcome, ProbeOutcome::Passed);
+        assert_eq!(r.score, 100);
+        assert!(gate.model(model).is_healthy());
+        assert!(gate.connector(connector).is_healthy());
+        // Run for Hunters on a client that also serves the Critic: the Hunters result has no
+        // production call (the worker runs `schema` for the Critic separately), so a model that
+        // cannot produce the Critic's verdict keeps its Hunters score.
+        let (client, model, _, _) = setup(json!({"verdict": "maybe"}), &both);
+        let r = run_chat_task(&client, AgentGroup::Hunters, model, TaskId::Schema).await;
+        assert_eq!(check(&r, "production_schema_valid"), None, "{r:?}");
+        assert_eq!(check(&r, "strict_schema_refused_plain_used"), None);
+        assert_eq!(r.score, 100);
+        // A Hunters-only evaluation has no production call and no extra checks.
+        let (client, model, _, _) = setup(verdict(), &[AgentGroup::Hunters]);
+        let r = run_chat_task(&client, AgentGroup::Hunters, model, TaskId::Schema).await;
+        assert_eq!(check(&r, "production_schema_valid"), None);
+        assert_eq!(r.score, 100);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_answer_in_plain_mode_costs_the_schema_points() {
+        let (client, model, gate, _) = setup(json!({"verdict": "maybe"}), &[AgentGroup::Critic]);
+        let r = run_chat_task(&client, AgentGroup::Critic, model, TaskId::Schema).await;
+        assert_eq!(check(&r, "production_schema_valid"), Some(false));
+        assert_eq!(check(&r, "strict_schema_refused_plain_used"), Some(true));
+        assert_eq!(r.score, 60);
+        assert!(gate.model(model).is_healthy());
     }
 }

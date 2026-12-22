@@ -216,6 +216,12 @@ pub mod stage2_events {
     /// `{project_id, profile_id}`: a profile version was created or its model layer changed
     /// (§ 31.11).
     pub const PROJECT_PROFILE_UPDATED: &str = "project.profile.updated";
+    /// `{project_id}`: the repository access check of a project stored a result (§ 35.1);
+    /// refetch `projects.get` / `projects.list` and `scans.availability`.
+    pub const PROJECT_REPO_ACCESS_UPDATED: &str = "project.repo_access.updated";
+    /// `{credential_id}` (admins): a credential's check or the access state of one of its
+    /// projects changed (§ 35.1); refetch `github_credentials.list` / `.get`.
+    pub const GITHUB_CREDENTIAL_ACCESS_UPDATED: &str = "github_credential.access_updated";
 
     /// Every stage-2 event name.
     pub const ALL: &[&str] = &[
@@ -246,6 +252,8 @@ pub mod stage2_events {
         LLM_HEALTH_CHANGED,
         LLM_SETTINGS_UPDATED,
         PROJECT_PROFILE_UPDATED,
+        PROJECT_REPO_ACCESS_UPDATED,
+        GITHUB_CREDENTIAL_ACCESS_UPDATED,
     ];
 }
 

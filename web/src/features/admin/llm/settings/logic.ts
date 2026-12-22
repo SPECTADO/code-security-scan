@@ -255,6 +255,33 @@ export function setSeat(seats: Seats, index: number, modelId: string | null): Se
   return toSeats(list.filter((s): s is Seat => s !== null));
 }
 
+/**
+ * Moves the model at place `from` to place `to` inside one group (drag and drop, or the move
+ * buttons). Onto a filled place the two models swap. Onto an empty place the model goes to the end
+ * of the chain and the others close the gap, so the primary place is never empty: moving the
+ * primary there promotes backup 1. Returns `null` when nothing would change (same place, empty
+ * source, a chain that already has that order, or a primary without backups).
+ */
+export function moveSeat(seats: Seats, from: number, to: number): Seats | null {
+  const moved = seats[from];
+  if (from === to || !moved || to < 0 || to > 2) return null;
+  const hand = (s: Seat): Seat => ({ modelId: s.modelId, reason: "hand_picked" });
+  const target = seats[to];
+  let next: Seats;
+  if (target) {
+    const list: (Seat | null)[] = [...seats];
+    list[from] = hand(target);
+    list[to] = hand(moved);
+    next = toSeats(list.filter((s): s is Seat => s !== null));
+  } else {
+    const rest = seats.filter((s, i): s is Seat => s !== null && i !== from);
+    next = toSeats([...rest, hand(moved)]);
+  }
+  if (!next[0]) return null;
+  const same = next.every((s, i) => (s?.modelId ?? null) === (seats[i]?.modelId ?? null));
+  return same ? null : next;
+}
+
 /** The apply request of a reviewed proposal: every group the proposal filled (§ 34.13). */
 export function applyGroups(plan: Plan): ApplyAssignmentGroup[] {
   return plan

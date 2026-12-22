@@ -43,6 +43,7 @@ pub mod net_policy;
 pub mod not_implemented;
 pub mod profile;
 pub mod repo;
+pub mod repo_access;
 pub mod secrets;
 pub mod telemetry;
 pub mod token;

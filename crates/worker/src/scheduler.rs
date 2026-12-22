@@ -3,7 +3,8 @@
 //! Every tick claims the due schedules of active projects (`FOR UPDATE SKIP LOCKED`, so several
 //! worker replicas never start the same run twice) and starts a scan for each. A run is
 //! **skipped** (audit `scan.schedule_skipped`) when another scan of the project is active, the
-//! project cannot be scanned (ADR 0039: no credential and the repository not verified public),
+//! project cannot be scanned (ADR 0039: no credential and the repository not verified public;
+//! ADR 0052: the access check with the credential fails, reason `repository_not_accessible`),
 //! or the schedule's scan type needs models that are not configured (ADR 0043: reason
 //! `no_connector` or `no_usable_models`, as `scans.start` refuses; a tools-only schedule needs
 //! none).
@@ -21,7 +22,8 @@ use app_core::audit::{self, Actor, AuditEvent};
 use app_core::availability;
 use app_core::domain::ScanTrigger;
 use app_core::domain::jobs::{
-    MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB, QUEUE_DEFAULT,
+    GITHUB_REPO_ACCESS_DAILY, MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE, MAINTENANCE_TRIVY_DB,
+    QUEUE_DEFAULT,
 };
 use app_core::jobs::{self, NewJob};
 use app_core::repo::scans::{self, NewScan};
@@ -56,6 +58,12 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickRepo
         let mut scan_id = None;
         match project {
             None => skip_reason = Some("project_archived"),
+            // ADR 0052 (§ 35.1): a failing access check has its own reason, and an old failing
+            // result is checked again for the next run.
+            Some(p) if p.access_blocks() => {
+                app_core::repo_access::recheck_if_stale(&mut tx, &p).await?;
+                skip_reason = Some("repository_not_accessible");
+            }
             Some(p) if !p.scan_ready() => skip_reason = Some("repository_not_ready"),
             Some(p) => {
                 let eff = settings::effective(&mut tx, p.id).await?;
@@ -123,11 +131,17 @@ async fn publish_schedule(tx: &mut sqlx::PgConnection, project_id: uuid::Uuid, i
     }
 }
 
-/// Enqueues the daily maintenance jobs (one per UTC day; the dedupe key keeps replicas from
+/// Enqueues the daily maintenance jobs and the daily repository access round (§ 35.1) (one per
+/// UTC day; the dedupe key keeps replicas from
 /// enqueuing twice while one is active, the day in the key from enqueuing again after it ran).
 pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<()> {
     let day = now.date();
-    for kind in [MAINTENANCE_TRIVY_DB, MAINTENANCE_OSV_DB, MAINTENANCE_PRUNE] {
+    for kind in [
+        MAINTENANCE_TRIVY_DB,
+        MAINTENANCE_OSV_DB,
+        MAINTENANCE_PRUNE,
+        GITHUB_REPO_ACCESS_DAILY,
+    ] {
         let key = format!("{kind}:{day}");
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1)")

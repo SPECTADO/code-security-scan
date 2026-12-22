@@ -4512,6 +4512,9 @@ function in `crates/core/src/profile/`:
 - `omitted` counts what the caps left out. Node ids are stable within a version (`m:<path>`,
   `g:<path>`, `db:<id>`, `svc:<id>`, `client:http`). Labels are paths or technology names.
 
+`architecture_map.v2` (§ 35.3, § 35.10) adds containers by repository structure, one edge per
+pair, hubs and layers on top of these rules; the caps stay.
+
 The web draws it (B3): layered layout by dependency direction, zoom between groups and modules,
 node details with counts, technologies, routes and (when present) the model's name and
 description; no new dependency unless B3 records why.
@@ -6738,3 +6741,714 @@ Settled requests between builders: the evaluation hang of `evaluation_flow` was 
 evaluate refusal, `connector_out`). Not changed: no `llm_assignment.discard` method (a dismissed
 proposal is client-side and returns after a reload; a later contract change if the owner wants it);
 `health_flags` and the health snapshot both read the health tables (harmless duplication).
+
+## 35. Repository access check, archived projects, readable map, model swap, large-schema fallback
+
+Design step of 2026-12-22 (Claude). Binding: D31 and D32 (`BRIEF.md`), ADR 0051 (restoring and
+permanently deleting archived projects), ADR 0052 (checking repository access with the token),
+and the D31 notes on the readable map and the model swap. Also kept: the anonymous visibility
+check of ADR 0039, the auto first scan of § 31.13, the availability reasons of ADR 0043,
+continuation of ADR 0046 and the model failover of ADR 0049. This section is the contract for five
+builders (§ 35.6). A builder who needs a change to it stops and asks.
+
+### 35.1 Repository access check (ADR 0052, builder A)
+
+**Facts from the code.** A project is ready to scan (`ProjectRow::scan_ready`) when it is a bench
+project, has a credential, or its repository is verified public. The credential's own check
+(`GITHUB_TOKEN_CHECK`, `GET /user`) only shows that GitHub accepts the token, not that the token
+sees the project's repository. A token waiting for an organisation's approval therefore made the
+project "ready", and the failure only showed when a clone failed in a scan. The API has no egress
+to GitHub except that optional token check. The worker already calls GitHub anonymously for
+visibility (`repo_visibility.rs`).
+
+**Who calls GitHub.** The worker, in a new job `github.repo_access` (queue `github`, dedupe key
+`github.repo_access:<project_id>`, 4 attempts). The token is decrypted in the worker only for
+the call. It never enters a scan container, a log line, an event or an API answer.
+
+**The request.** One `GET https://api.github.com/repos/{owner}/{repo}` with
+`Authorization: Bearer <token>`. Owner and repository come from the stored `repo_url`. Limits:
+at most 3 redirects and only to the same origin, the address check of `net_policy`, a 64 KiB
+response cap and a 10 s timeout. The body is read only for `private` and `permissions`, never
+stored. A 200 with `permissions.pull = false` counts as `repo_not_visible`.
+
+**Outcome mapping.**
+
+| GitHub answer | `state` | `reason` |
+|---|---|---|
+| 200 | `ok` | none |
+| 401 | `token_invalid` | `token_expired` when the known expiry (`expires_at` or `reported_expires_at`) has passed, else none |
+| 404, or 200 without pull permission | `repo_not_visible` | `sso_required` when the `X-GitHub-SSO` header is present, else `missing_permission_or_approval` |
+| 403 with `retry-after` or `x-ratelimit-remaining: 0`, or 429 | `rate_limited` | none |
+| other 403 | `repo_not_visible` | as for 404 |
+| network, TLS, 5xx, any other status | `unreachable` | none; the attempt fails and the job retries |
+
+A waiting approval looks the same to GitHub as a missing permission, so
+`missing_permission_or_approval` names both. A 200 does not prove that a fine-grained token may
+read Contents. A clone authentication failure in the worker's source phase therefore also stores
+`repo_not_visible` / `missing_permission_or_approval` (the scan fails with
+`repository_not_accessible`). The header `github-authentication-token-expiration`, when present,
+is stored as `github_credentials.reported_expires_at`.
+
+**Storage.** New columns on `projects` (§ 35.4): `repo_access_state`, `repo_access_reason`,
+`repo_access_http_status`, `repo_access_checked_at` and `repo_access_changed_at`. The state goes
+back to `unchecked` (all columns NULL) when `repo_url` or the credential changes: this is
+`app_core::repo_access::target_changed`, already called from `projects.create` and
+`projects.update`, a no-op until builder A fills it in. A changed state writes the audit entry
+`project.repo_access_change` (actor `system`, summary: old and new state, reason, http status, no
+token data) and publishes `project.repo_access.updated`.
+
+**When it runs.**
+- `github_credentials.create`, or replacing a token, enqueues `github.credential_check`
+  (`GET /user`, stores `check_status`, `last_checked_at` and `reported_expires_at`, then enqueues
+  `github.repo_access` for every active project of the credential). It also publishes
+  `github_credential.access_updated`.
+- When `repo_url` or the credential of a project changes, and when a project is created or
+  restored (`target_changed` enqueues `github.repo_access`).
+- Daily: `github.repo_access_daily` (through `scheduler::enqueue_daily`) enqueues one
+  `github.credential_check` per credential that has projects.
+- Before a scan: `scans.start`, the scheduler, the auto first scan and `scans.continue` read the
+  stored state (no GitHub call in the API). When the state fails and is older than
+  `REPO_ACCESS_RECHECK_SECS` (600 s), a re-check is enqueued and the start is still refused. The
+  worker checks fresh in the source phase, before the clone.
+- The migration enqueues one check for every active GitHub project that has a credential.
+
+**Readiness.** With a credential, a project is ready unless the state is `token_invalid` or
+`repo_not_visible`. `unchecked`, `rate_limited` and `unreachable` do not block, because the
+worker's source phase still checks. Without a credential nothing changes (a verified public
+repository). The new reason `repository_not_accessible` is added to `ScanUnavailableReason` and
+to `ScanContinueReason`, after `project_not_ready`. `scans.start` refuses with
+`validation_failed`, field `repository`, reason `repository_not_accessible`. A transition to
+not ready does not count as a readiness event for the auto first scan; a transition back to
+ready does (`note_readiness`).
+
+**Manual check.** `projects.repo_access.check` is open to the project's resolvers and admins and
+to instance admins; readers get `forbidden`. Limits: at most `MANUAL_CHECKS_PER_MINUTE` (1) per
+minute and `MANUAL_CHECKS_PER_HOUR` (10) per hour per project. They are counted under a
+`FOR UPDATE` lock on the project row in `repo_access_manual_checks`. Only accepted requests count.
+Over the limit, the answer is `too_many_requests` with `retry_after_seconds`. An accepted
+request inserts a row, enqueues `github.repo_access` and writes the audit entry
+`project.repo_access_check`. It answers `RepoAccessCheckAccepted` (`job_id` is null when a check
+of the project was already queued). A project without a credential answers
+`validation_failed`, field `github_credential`, reason `required`. The worker deletes rows older
+than `MANUAL_CHECKS_KEEP_DAYS` (2) in the daily job.
+
+**Who sees what.** `Project.repo_access` is null without a credential. Every member sees
+`state`, `reason`, `checked_at`, `may_check` and `next_manual_check_at`. Only an instance admin
+gets `admin` (credential reference, HTTP status, the token's expiry, `expiry_warning` with the
+14 days of `EXPIRY_WARNING_DAYS`). A project admin who is not an instance admin does not see the
+credential, as today. `GithubCredential` (admins only) gains `reported_expires_at` and
+`failing_projects` (projects of the credential whose state is `token_invalid` or
+`repo_not_visible`).
+
+### 35.2 Archived projects: list, restore, delete for good (ADR 0051, builder B)
+
+**List.** `projects.archived.list` (instance admin) pages archived projects with counts. The
+counts are scans, findings, active scans (`queued` or `running`) and active profile runs. `q`
+matches name, slug and repository link. Order: newest `archived_at` first.
+
+**Restore.** `projects.restore` (instance admin). It locks the row. Not archived or missing gives
+`not_found`. It sets `archived_at = NULL`. Every schedule of the project gets `enabled = false`
+and `next_run_at = NULL` (ADR 0051: schedules stay off). It calls `target_changed` (visibility
+and access are checked again). A restore is not counted as a readiness transition (no auto first
+scan). It writes the audit entry `project.restored`, publishes the API event `project.restored`
+(audience: the project) and answers the `Project`.
+
+**Delete for good.** `projects.delete` (instance admin, fresh re-authentication). It runs
+synchronously in one API transaction, in this order:
+1. Lock the project row `FOR UPDATE`. A missing project, or one that is not archived, gives
+   `not_found`.
+2. Scans `queued` or `running` give `validation_failed`, field `project`, reason `scan_active`.
+   Profile runs that are active give reason `profile_run_active`.
+3. `confirm_name` not equal to the stored name (exact, after trimming) gives `validation_failed`,
+   field `confirm_name`, reason `mismatch`.
+4. Delete `llm_call_payloads` of the project's calls (by scan and by profile project).
+5. Write the audit entry `project.deleted` (summary: slug, name, repository link, counts of scans
+   and findings) in the same transaction. The audit log keeps it with the name.
+6. `DELETE FROM projects`. The foreign keys cascade to scans, findings, profile versions and
+   runs, threat models, members, schedules, scan configuration, registries and manual checks.
+   `llm_calls` lose their link instead (§ 35.4), so spend totals stay.
+7. Enqueue `project.cleanup_sandboxes` with the ids of the project's scans that ended in the last
+   48 hours (at most `CLEANUP_SANDBOXES_MAX_SCANS`, 200). The worker removes their sandboxes and
+   scratch copies, best effort. The broker's 24 h sweeper and `sweep_copies` remain the safety
+   net.
+8. After the commit, publish the API event `project.deleted` (audience: admins) and answer
+   `ProjectDeleted`.
+
+The slug, name and repository link are free afterwards (`projects_slug_uq` covered archived rows
+too). Deletion is not given to the worker: the API already owns `DELETE` on `projects`, and the
+worker, which handles untrusted code, gets no wider privilege.
+
+### 35.3 Readable architecture map (`architecture_map.v2`, builder M)
+
+`ArchitectureMap.version` becomes 2 for new profile versions. Stored v1 maps stay readable. The
+new fields have defaults, so a v1 map deserialises with them (`layer` null, `hub` false,
+`used_by` 0, `kinds` empty, `both_ways` false).
+- Grouping: new node kinds `app` (a deployable application) and `package` (a shared library of
+  the repository). Every module hangs under a container through `parent`, at most two container
+  levels deep (§ 35.10 has the exact rules). The web opens a large map with only the top-level
+  containers and opens a container in place.
+- One edge per pair of nodes: `kind` is the strongest kind, `kinds` every kind seen, `weight` the
+  sum, and `both_ways` true when the dependency goes both ways (shown as one line with two
+  arrows).
+- Widely used modules are `hub = true` (rule in § 35.10) and `used_by` counts their users. Their
+  incoming edges stay in `edges` (amended in § 35.10: the panel and the focus need them); the UI
+  hides them and shows a badge until the hub or the other end is selected.
+- `layer` places a node in a row from the top: `client`, `entry`, `service`, `shared`,
+  `data_access`, `datastore` and `external`, from routes, entry points, hubs, packages and
+  datastore use.
+- Focus: selecting a node highlights it and its direct neighbours and dims the rest. This is
+  client-side in `web/src/features/projects/profile/**`.
+The map stays deterministic (same input, same output) and within its existing size caps
+(`omitted` counts what was cut).
+
+### 35.4 Data model (migration `20261222000018_repo_access_and_archived_projects.sql`)
+
+- `projects`: `repo_access_state text NOT NULL DEFAULT 'unchecked'` (CHECK: the 6 values of
+  `RepoAccessState`), `repo_access_reason` (CHECK: the 3 values of `RepoAccessReason`),
+  `repo_access_http_status smallint` (100-599), and `repo_access_checked_at` and
+  `repo_access_changed_at timestamptz`. Constraints: `projects_repo_access_checked` (`unchecked`
+  exactly when `checked_at` is NULL), and `projects_repo_access_reason_fits` (`token_expired` only
+  with `token_invalid`; the other two reasons only with `repo_not_visible`; no reason for other
+  states). Index `projects_credential_access_idx (github_credential_id, repo_access_state)`.
+- `github_credentials.reported_expires_at timestamptz`.
+- `repo_access_manual_checks (id identity, project_id → projects ON DELETE CASCADE, requested_by
+  → users ON DELETE SET NULL, requested_at timestamptz DEFAULT now())`, with an index on
+  `(project_id, requested_at)`.
+- `llm_calls`: `scan_id` and `project_id` foreign keys become `ON DELETE SET NULL`.
+  `llm_calls_profile_project` becomes `project_id IS NULL OR purpose = 'profile'`. The
+  append-only trigger function is replaced. The only UPDATE it lets through is one fired by a
+  foreign-key action (trigger depth > 1) that sets `scan_id` and/or `project_id` to NULL and
+  changes nothing else. A direct UPDATE, DELETE or TRUNCATE is still refused, even for the owner.
+- Grants (migration, `deploy/postgres/db-roles.sh` and `deploy/tests/expected_privileges.json`):
+  - `scanner_app`: `llm_call_payloads` gains DELETE; `repo_access_manual_checks` SELECT, INSERT.
+  - `scanner_worker`: UPDATE on the 5 access columns of `projects`; UPDATE on
+    `github_credentials (check_status, check_details, last_checked_at, reported_expires_at)`;
+    `repo_access_manual_checks` SELECT, DELETE.
+- Schema test: `crates/core/tests/repo_access_archive_schema.rs`. It checks the CHECK values
+  against the Rust enums, the invariants, the worker and API grants, and a delete of a populated
+  project as `scanner_app`: spend totals are kept, links are NULL, payloads are gone, and the slug
+  is reusable.
+
+### 35.5 Types and methods
+
+New and changed types (`crates/api-types`, mirrored in `web/src/api/**`):
+- `projects.rs`: `RepoAccessState`, `RepoAccessReason`, `RepoAccessAdminDetail`, `RepoAccess`,
+  `Project.repo_access`, `ArchivedProjectListQuery`, `ArchivedProject`, `DeleteProjectParams`,
+  `ProjectDeleted` and `RepoAccessCheckAccepted`.
+- `github.rs`: `GithubCredential.reported_expires_at` and `.failing_projects`, and
+  `CredentialProjectAccess`.
+- `scans.rs`: `repository_not_accessible` in `ScanUnavailableReason` and `ScanContinueReason`.
+- `profile.rs`: `MapNodeKind::{App, Package}`, `MapLayer`, `MapNode.{layer, hub, used_by}` and
+  `MapEdge.{kinds, both_ways}` (serde defaults).
+- `audit.rs`: `project.restored`, `project.deleted`, `project.repo_access_check`,
+  `project.repo_access_change` and `github_credential.check`.
+- `ws.rs` stage-2 events: `project.repo_access.updated` (audience: the project, no fields) and
+  `github_credential.access_updated` (audience: admins, `credential_id`).
+- Jobs (`crates/core/src/domain/jobs.rs`): `github.repo_access`, `github.credential_check`,
+  `github.repo_access_daily` and `project.cleanup_sandboxes`, with their payloads and builders.
+
+| Method | Params → result | Guard | Owner |
+|---|---|---|---|
+| `projects.archived.list` | `ArchivedProjectListQuery` → `Page<ArchivedProject>` | full session, instance admin | B |
+| `projects.restore` | `IdParams` → `Project` | full session, instance admin | B |
+| `projects.delete` | `DeleteProjectParams` → `ProjectDeleted` | full session, instance admin, recent re-authentication | B |
+| `projects.repo_access.check` | `ProjectIdParams` → `RepoAccessCheckAccepted` | full session, project resolver or admin | A |
+
+The guards are final in the contract. The bodies answer `not_implemented` through
+`ops::projects::PENDING` and `ops::repo_access::PENDING` until the owner lands. `stage2_authz`
+already expects the final guards (83 methods).
+
+**Model swap (builder W).** The assignment table lets a person swap two models of one row by
+drag and drop, with move buttons for keyboard and phone. A swap changes the row's order and is
+sent through the existing hand-edit path of `llm_assignment.apply`, with the same validation. No
+backend change.
+
+**Large-schema fallback (builder S).** The owner's report: an Anthropic model reached through an
+OpenAI-compatible proxy and OpenRouter answered 400 `invalid_request_error`, "The compiled
+grammar is too large … Simplify your tool schema". The adapters send `strict: true` (`openai.rs`
+`response_format` `json_schema`; `anthropic.rs` tools), and the provider compiles a strict schema
+into a grammar with a size limit. Contract:
+- S confirms the root cause with a recorded answer from the fake server, and a test that fails
+  before the fix.
+- On exactly this answer (a 400 whose provider text says the grammar or schema is too large),
+  the client retries the same call once without `strict` (`json_object` / non-strict tools) and
+  validates the output locally (`validate.rs`).
+- The client remembers the fallback per (connector, model, schema hash) in process memory, so
+  later calls skip the strict attempt.
+- The error class stays `bad_request`: no database or wire change, and no health penalty
+  (ADR 0049). The probe (`crates/agents/src/probe*`) records the fallback, not a failure.
+
+### 35.6 Work split
+
+Step 0 (this contract) is done (§ 35.7). After it these paths are frozen: the migration, the
+three privilege files, `crates/api-types/**`, `crates/core/src/domain/**`,
+`crates/core/src/events.rs`, `crates/api/src/ws/methods.rs`, `crates/api/tests/stage2_authz.rs`,
+`crates/api/tests/wire_contract*.rs` with the fixture, `web/src/api/**` and
+`docs/api/ws-protocol.md`. The placeholders were marked `§ 35.x, builder A|B|M`; none is left
+(§ 35.13).
+
+| | A: access check backend | B: archive backend | M: map | S: large-schema fallback | W: other web |
+|---|---|---|---|---|---|
+| owns | `crates/core/src/repo_access.rs`, `crates/core/src/repo/projects.rs`, `crates/core/src/repo/github_credentials.rs`, `crates/core/src/availability.rs` and the continuation readiness, `crates/core/src/jobs.rs`; `crates/api/src/ops/repo_access.rs`, `ops/github.rs`, `ops/scans.rs`, `crates/api/src/dto.rs`, `crates/api/src/github_check.rs`, `crates/api/src/ws/connection.rs` (if the new events need routing); `crates/worker/src/repo_access.rs`, `repo_visibility.rs`, `scheduler.rs`, `scan/source.rs`; new tests `crates/worker/tests/repo_access_flow.rs`, `crates/api/tests/repo_access_ops.rs`; `docs/api/stage2.md` rows for A; § 35.8 record | `crates/api/src/ops/projects.rs`, `crates/core/src/repo/project_archive.rs`, `crates/worker/src/project_cleanup.rs`; new test `crates/api/tests/project_archive_ops.rs`; `docs/api/stage2.md` rows for B; § 35.9 record | `crates/core/src/profile/**` (map building v2), `web/src/features/projects/profile/**`, their tests (`crates/core` unit tests, `web/tests/profile-logic.test.ts`); § 35.10 record | `crates/llm/**`, `crates/agents/src/probe.rs` and `probe/**`, their tests; § 35.11 record | every other `web/src/**` (project list and overview access state, manual check button, credentials page failing projects and expiry, archived view with restore and delete dialogs, drag-and-drop swap), `web/src/i18n/**`, `web/mock/**`, `web/tests/**` except the fixture and the profile test, `docs/frontend.md`; § 35.12 record |
+| asks | B for `ops/projects.rs` (A's hooks there are already in place) | A for `target_changed` (B calls it on restore) | nobody | nobody | A, B and M through `web/mock` until they land |
+
+`ARCHITECTURE.md` is updated by whichever builder adds a module there first (A, then B).
+
+### 35.7 Implementation record of the contract step (2026-12-22)
+
+Laid in code by Claude:
+- The migration, privilege files and schema test of § 35.4. `crates/core/tests/privileges.rs`
+  points to the new migration. Its `llm_calls_are_append_only` now expects a deleted scan to
+  leave its call with `scan_id` NULL instead of removing it.
+- The types, events, jobs and audit actions of § 35.5, and domain re-exports.
+- The 4 methods in the WS table, pending, with final guards. The `stage2_authz` rows, including
+  two archived fixture projects for restore and delete.
+- Wire-contract examples, with the v2 map fields, and the regenerated fixture.
+- The `web/src/api/**` mirror, the event invalidations, and the audit labels and filter in en/cs.
+  A minimal text for `repository_not_accessible` in `scans/availability.ts`, which W refines.
+- `docs/api/ws-protocol.md`.
+
+Placeholders:
+- A: `crates/core/src/repo_access.rs` (`target_changed` is a no-op),
+  `crates/api/src/ops/repo_access.rs` (`check` is a stub), and `crates/api/src/dto.rs`
+  (`repo_access: None`, `reported_expires_at: None`, `failing_projects` empty).
+- A: `crates/worker/src/repo_access.rs` (`register` is empty).
+- B: `crates/api/src/ops/projects.rs` (`archived_list`, `restore` and `delete` are stubs),
+  `crates/core/src/repo/project_archive.rs` (empty), and `crates/worker/src/project_cleanup.rs`
+  (`register` is empty).
+- M: `crates/core/src/profile/map.rs` (v1 defaults for the new fields),
+  `ArchitectureMap.tsx` (colours for `app` and `package`).
+
+Not done in this step: no behaviour (the access check, readiness, restore, delete, map v2 and
+the fallback all belong to their builders), and `docs/api/stage2.md` and `docs/frontend.md`
+rows (owned by the builders above).
+
+### 35.8 Implementation record of the repository access check (builder A, 2026-12-22)
+
+Built by Claude, as § 35.1 describes.
+- `crates/core/src/repo_access.rs`:
+  - `classify` is the outcome table.
+  - `parse_expiry_header` reads both header forms.
+  - `store_result` stores the result, writes the audit entry and events for a change, and
+    notes the readiness transition.
+  - `target_changed` and `token_replaced` reset the state. `recheck_if_stale` queues a new check
+    after 600 s.
+  - `request_manual_check` admits a check within the limits, under the project row lock.
+  - `prune_manual_checks` deletes old manual check rows.
+- `ProjectRow`:
+  - It has the 5 access columns, read through the public `repo::projects::PROJECT_COLUMNS`.
+  - `access_blocks()` and `ready_with()` hold the readiness rule.
+  - `record_access` stores a result only while the repository, the credential and the token's
+    secret are still the ones that were checked.
+- Worker:
+  - `crates/worker/src/repo_access.rs` holds the `AccessChecker` and the three handlers.
+  - `AccessChecker` uses the transport from `repo_visibility.rs`, now `HttpTransport`. That
+    transport keeps the address policy, HTTPS only, the 64 KiB cap and the 10 s timeout. It
+    follows redirects only within the origin, at most 3.
+  - The scan's source phase checks again before the clone. A clone that GitHub refuses with the
+    credential stores `repo_not_visible`.
+  - The scheduler skips a run with `repository_not_accessible` and queues a re-check of an old
+    failure. `enqueue_daily` adds `github.repo_access_daily`.
+- API:
+  - `projects.repo_access.check`.
+  - `dto::project` builds `repo_access` (`admin` only for instance admins).
+  - `dto::github_credential` adds `reported_expires_at`, `expiry_warning` on the effective
+    expiry, and `failing_projects`.
+  - `scans.start`, `scans.continue` and `findings.reverify` refuse with
+    `repository_not_accessible`. So does `scans.availability`, and so does the continuation
+    answer (`continuation.rs`).
+  - Creating a credential, or replacing its token, queues `github.credential_check`.
+  - `project.repo_access.updated` is also routed to the `projects` topic.
+
+Choices within the contract:
+- The jobs run on queue `default`, as the frozen `domain/jobs.rs` says. § 35.1 says `github`.
+- Manual check rows are deleted by the daily `github.repo_access_daily` job, not by
+  `maintenance.prune` (`maintenance.rs` is not part of A).
+- `github_credential.check` is written only when the token's status changes. A daily check with
+  the same answer writes nothing.
+- `github.credential_check` stores nothing and fails the attempt for a retry when the answer
+  says nothing about the token. That covers a rate limit, 5xx, the network, or a 200 without
+  `login` and `id`. The project checks are queued only after a conclusive answer.
+- A 200 whose body has no `permissions` object counts as `ok`.
+- `target_changed` publishes `project.repo_access.updated` only when the state was not already
+  `unchecked`.
+- A new token clears `reported_expires_at` together with the project states.
+- The access check in the source phase is a default method `check_access` on the existing
+  `scan::source::VisibilityCheck`. A field on `ScanEnv` would have touched code outside A. The
+  test fakes keep the default, which does not check.
+- The automatic first scan (`profile/auto_scan.rs`, not part of A) reads `scan_ready` and so
+  skips a project whose access fails. It queues no re-check; the transition back to ready starts
+  it.
+- The loopback checker that the tests use exists only under `cfg(test)`. The HTTP and database
+  flow of the jobs is therefore tested in `crates/worker/src/repo_access.rs`, not in
+  `tests/repo_access_flow.rs`. That file tests the source phase.
+
+Tests:
+- `app_core::repo_access` unit tests: the outcome table, the expiry header, the blocking states
+  and the expiry warning.
+- Worker module tests, with a fake GitHub server and the database as `scanner_worker`:
+  - every answer of the table;
+  - redirects, including one to another host that never gets the token;
+  - every stored outcome, with audit, events and the transition back to ready;
+  - results checked with an old token are refused (stale);
+  - the clone refusal, the scheduler skip with re-check, the credential check and the daily
+    round;
+  - the token is absent from captured log lines, errors, job results, events, audit entries
+    and check details.
+- `crates/worker/tests/repo_access_flow.rs`: a failing check stops the scan before the clone,
+  and `rate_limited` leaves the decision to the clone.
+- `crates/api/tests/repo_access_ops.rs`:
+  - a reader gets `forbidden` and a non-member `not_found`;
+  - the minute limit and the hour limit, with `retry_after_seconds`; refused requests do not
+    count;
+  - members' and admins' views, and the token in no answer;
+  - resets on a token, repository or credential change;
+  - `scans.start` and `scans.availability` refuse with `repository_not_accessible` and queue a
+    re-check after 600 s; `rate_limited`, `unreachable` and `ok` do not block;
+  - a public repository without a token stays ready.
+- `crates/core/tests/scan_continuation.rs` has the continuation reason.
+
+### 35.9 Implementation record of archived projects (builder B, 2026-12-22)
+
+Built as § 35.2 describes; behaviour per method in `docs/api/stage2.md` ("Archived projects").
+
+- `crates/core/src/repo/project_archive.rs`:
+  - `list` (with the four counts, `q` on name, slug and repository link);
+  - `lock_archived` (`FOR UPDATE`, archived rows only);
+  - `restore` (clears `archived_at`, turns every schedule off and clears its next run);
+  - `activity`, `counts`;
+  - `delete`: payloads, jobs, then `DELETE FROM projects`. It returns the scans that ended
+    within 48 hours (at most 200).
+- `crates/api/src/ops/projects.rs`: the three bodies; `PENDING` is empty.
+- `crates/worker/src/project_cleanup.rs`: the `project.cleanup_sandboxes` handler.
+
+Deviations from § 35.2, each with its reason:
+- **The delete also removes jobs.** It deletes the jobs that are not running and whose payload
+  names the project, one of its scans or one of its profile runs. Without this, rows that name
+  the project would stay in `jobs` (finished jobs keep their payload), and a queued job would only
+  fail on a missing row. A running job is left alone: it finishes and finds nothing.
+- **The cleanup job is skipped when it has nothing to do.** `project.cleanup_sandboxes` is
+  enqueued only when at least one scan ended within 48 hours.
+- **The worker names a sandbox by its scan id.** When the job runs, the scan rows are gone, and
+  with them the `sandbox` phase detail that `scan.cleanup` reads. The broker gives a scan's
+  sandbox the scan id as its id (`crates/broker/src/server.rs`, `create`), so the worker passes
+  the scan id. `NotFound` counts as done. Other broker errors fail the attempt, after every scan
+  was tried, so the queue retries.
+- **Restore also enqueues `github.repo_visibility`.** It does so next to `target_changed`, which
+  only resets and queues the access check.
+- **Restore's audit summary has one more field.** Besides slug and name it carries
+  `schedules_disabled` (how many schedules were on).
+- **The audit entry of a delete comes first.** It is written before the payloads are deleted,
+  not after (§ 35.2 steps 4 and 5). Both run in the same transaction, so the result is the
+  same.
+
+Tests:
+- `crates/api/tests/project_archive_ops.rs` (WebSocket, production grants as `scanner_app`):
+  - Access: only an admin with a fresh re-authentication deletes. A member gets `forbidden`;
+    a stale step-up gets `reauthentication_required`.
+  - Refusals:
+    - a live project gets `not_found`;
+    - four wrong names get `mismatch`;
+    - a running scan and a queued scan get `scan_active`;
+    - a running profile run gets `profile_run_active`;
+    - nothing is deleted or audited until the delete succeeds.
+  - **Nothing is left after a delete.** Every row of the project is collected by walking the
+    single-column foreign keys from `projects` (read from the catalog), after seeding 23 of the 39
+    owned tables. After the delete none of those rows remains except the LLM calls, which stay
+    unlinked. Also checked:
+    - spend count and sum are unchanged;
+    - the registry's secret is gone;
+    - the project's jobs are gone, and the cleanup job carries only the recent scan;
+    - a second seeded project is untouched;
+    - the audit keeps `project.created`, `project.archived` and `project.deleted` with name,
+      slug and link;
+    - a project with the same name, slug and repository can be created again;
+    - a second delete gets `not_found`.
+  - **The catalog test fails when a new table is forgotten.** The set of tables reachable from
+    `projects` must equal a pinned list. Every owned table except `llm_calls` and
+    `llm_call_payloads` must be reached by `ON DELETE CASCADE` alone. No key into an owned table
+    may block the delete or keep a row alive. A new table that references a project fails until
+    it is listed and its delete rule decided.
+  - **Restore:**
+    - a member gets `forbidden`; a missing or live project gets `not_found`;
+    - the member sees the project, finding and scan again;
+    - the schedule is off with no next run;
+    - the visibility check is queued;
+    - no scan and no automatic first scan is recorded;
+    - the audit entry is written.
+  - **Archived list:**
+    - a member gets `forbidden`;
+    - the counts are checked (including an active scan);
+    - newest archive first; live projects are left out;
+    - `q` matches name, slug and link, and `%` is literal;
+    - paging works.
+- `crates/worker/tests/project_cleanup_flow.rs`: two sandboxes are killed and destroyed by scan
+  id; their source copies are removed; two `sandbox.destroy` entries are written as
+  `scanner_worker`; a retry is harmless.
+- `stage2_authz` now runs the three methods past their guards (no longer pending).
+- Mutation check: turning off the payload delete fails the row walk ("llm_call_payloads still
+  holds rows of the deleted project").
+
+Not verified:
+- A real broker destroying a sandbox by scan id after a restart. Only the fake records the
+  name, and the id convention is read from the broker code.
+- Delivery of `project.restored` and `project.deleted` over the WebSocket topics. The routing
+  was missing and is added by the gate (§ 35.13).
+- The web UI (builder W).
+
+### 35.10 Implementation record of the readable architecture map (builder M, 2026-12-22)
+
+Built by Claude in `crates/core/src/profile/` and `web/src/features/projects/profile/`.
+
+**Server (`architecture_map.v2`).** `MAP_VERSION` and `DETECTOR_VERSION` are 2. The detector
+version is part of the "has anything changed" test of `profiles::insert_if_changed`, so the next
+`profile.build` of every project writes a new version with a v2 map even for unchanged code. A
+stored v1 map stays as it is until then; it still deserialises (the v2 fields default) and the
+web groups it itself with the same rules (below), so it reads well meanwhile.
+- **Hierarchy** (`hierarchy.rs`, runs after the v1 collapsing on the parentless module-like
+  nodes):
+  - A path under `apps/`, `services/`, `cmd/` (application roots) or `packages/`, `crates/`,
+    `libs/`, `pkg/` (package roots) belongs to the workspace member `<root>/<name>`. The member is
+    an `app` (`app:<path>`) under an application root or when one of its modules serves HTTP
+    routes, else a `package` (`pkg:<path>`).
+  - Everything else is grouped by top directory. Single-child directory chains are looked
+    through (a single application's `src/` is skipped), and a directory with at least two nodes
+    (or a collapsed group) becomes a `group` (`g:<path>`). Single directories, the node at the
+    shared prefix and groups beyond the budget go into one group of the shared prefix
+    (`g:<prefix>`, `g:.` at the root, shown as "Repository root").
+  - Inside a top container the same chain skipping finds where the paths part, and a directory
+    with at least 3 nodes becomes a second-level group. At most two container levels.
+  - At most 12 top-level containers where possible: beyond that the members of a workspace root
+    are wrapped into `g:<root>` (largest roots first), and their members then hold their modules
+    directly.
+  - A container with the id of a collapsed `g:` group reuses that node. Containers carry no counts
+    of their own, so totals are unchanged; the web sums a container's subtree.
+- **One edge per pair** (`merge_edges`): direction of the heavier side (ties: the smaller id
+  first), `kind` the heaviest kind (ties: enum order), `kinds` in enum order, `weight` the sum.
+- **Hubs** (`mark_hubs`): `used_by` counts distinct code-holding nodes with any edge except
+  `serves` into the node. A code-holding node is a hub when at least 6 modules use it through
+  imports or calls, and either more than 30 % of all modules or at least 40 % of the modules of
+  its own top-level container do.
+- **Layers** (`assign_layers`): a module is `shared` when it is a hub or inside a package,
+  `entry` when it has routes or entry points, `data_access` when it uses a datastore, else
+  `service`. Applications are `entry`, packages `shared`, other groups the topmost layer below
+  them.
+
+**Web.** `mapModel.ts` (pure, no dependency):
+- `normalizeMap`, a port of the server rules for v1 maps (a v2 map is used as it is).
+- `buildModel`: the tree, with labels relative to the container and to the directory the
+  siblings share.
+- `viewEdges` lifts node edges to the visible boxes and merges them per pair. A line whose parts
+  all go into a visible hub is hidden until one of its ends is selected.
+- `layoutView`, a deterministic layout:
+  - Rows from the top: clients, entry points, application code, shared code, data access, then
+    data and outside services.
+  - The order inside a row comes from the all-collapsed view (entry row first, the others by the
+    mean position of their links), so opening a container keeps its slot.
+  - An open container is a frame around a grid of its children. Long rows wrap.
+
+`ArchitectureMap.tsx`:
+- Default view: a map with more than 12 code nodes opens with only its top-level boxes; a small
+  map opens fully.
+- Click or Enter on a closed container opens it in place; its frame header closes it. "Expand
+  all" and "Collapse all".
+- Line width grows with the weight. Arrows show direction, two arrows show both ways. The tooltip
+  names the kinds and the number of links.
+- Hubs carry a "used by N" badge.
+- Selecting a node lights its lines and neighbours and dims the rest. A selected container lights
+  only the lines that leave it. Esc or a click on the background clears the selection.
+- The search finds a node by name or path, opens its containers, selects it and centres it.
+- The legend is below the diagram. The side panel lists a container's children and totals, and
+  links with their kinds and weights.
+- On a phone: a list by top-level container, with collapsible sections (closed for a large map).
+
+**Tests.**
+- `crates/core` unit tests: hierarchy for a monorepo, a single application, wrapping, a package
+  that serves routes, reuse of a collapsed group, input order; edge merging; the hub rule; layers;
+  v2 determinism and reading a v1 map; a larger invented monorepo whose top level has 5 to 12
+  boxes (with `MAP_DUMP=<file>` it writes the map, which is how the screenshots were made).
+- `web/tests/profile-logic.test.ts`: grouping of an invented v1 monorepo, edge merging, the hub
+  rule and hiding of hub lines, the view edges, the layout (rows, no overlap, children inside the
+  frame, stable order on opening, determinism), search and reveal, labels and totals.
+
+**Deviations from § 35.3 as first written.**
+- Hub edges are kept in `edges` (the frozen doc comment of `MapNode.hub` in
+  `crates/api-types/src/profile.rs` still says "left out"). Without them the focus and the panel
+  could not show a hub's users.
+- The hub rule is "at least 6 users, and more than 30 % of all modules or at least 40 % of the
+  own container". That doc comment says a quarter and 5, and § 35.3 said 40 % and 4. The chosen
+  rule makes the owner's case come out right: one widely shared types package across the whole
+  repository, and the two helpers of the largest application.
+- `collapsed` keeps its v1 meaning ("small modules were folded"). The collapsed default view is a
+  web decision.
+
+**Not verified.**
+- A real v2 map from a profile run against a real repository. The screenshots show a v2 map from
+  the invented monorepo and a stored v1 map normalised by the web.
+- Dark theme screenshots.
+- Screen-reader output beyond the ARIA attributes.
+- The model layer now also receives the hierarchy's empty `g:` containers (kind `group`, 0 files)
+  among the nodes it describes (`crates/agents/src/profile.rs`).
+
+### 35.11 Implementation record of the large-schema fallback (builder S, 2026-12-22, ADR 0053)
+
+Built by Claude.
+
+**Root cause (confirmed in code).**
+- `openai_compat` (`adapters/openai.rs`) sends `response_format` `json_schema` with
+  `strict: true` whenever the model has the `json_schema` flag. It never sends tools `strict`.
+- `anthropic` sends `output_config.format` with the schema and every tool with `strict: true`.
+- `ollama` sends the schema as `format`.
+- A provider that enforces the schema compiles it into a grammar with a size limit. For the
+  13 KB `critic_verdict.v1` it answered 400 on every call. Through the gateway the provider's text
+  arrives only inside the wrapped message (LiteLLM) or in `error.metadata.raw` (OpenRouter).
+- The adapter made that `Rejected {400}`, so the class was `bad_request` and § 33.3 stopped the
+  chain.
+- `crates/llm/tests/strict_schema_fallback.rs` replays the recorded wrapped body. Four of its
+  five tests fail without the recognition. The fifth checks that an unrelated 400 still gets no
+  resend.
+
+**What was built.**
+- `crates/llm/src/strict_schema.rs`:
+  - the phrase list: "compiled grammar is too large", "grammar is too large",
+    "grammar too large", "schema is too complex", "too complex for compilation";
+  - the `(connector, model, schema identity)` memory: a process-wide `Mutex<HashSet>`, at most
+    512 entries, starts over when full, shared by every task of the worker;
+  - `plain_request`, which states the schema at the end of the system prompt.
+- `adapters::status_error` matches the phrases on the whole raw body of a 400/422, because the
+  sanitised message is cut to 300 characters. The `openai_compat` embedded-error path matches
+  them too.
+- A match gives `LlmError::StrictSchemaRefused { status, message }`:
+  - class `bad_request`, so the wire is unchanged;
+  - the message is sanitised and starts with "strict schema refused".
+- `ChatModel::complete_plain`, a default method that falls back to `complete`:
+  - `openai_compat` sends `json_object`;
+  - `anthropic` sends no `output_config` and tools with `strict: false`;
+  - `ollama` sends `format: "json"`.
+- `LlmClient` handles the refusal in `run_model`:
+  - The first refusal is recorded as a failed call (`error`, `bad_request`, HTTP 400, cost 0).
+    It is followed by one resend in plain mode on the same model, and validation with the repair
+    turn runs as always.
+  - The key is remembered, and later calls start in plain mode.
+  - A refusal in plain mode too moves the chain to the next model.
+  - The refusal gets one warning line per key (identifiers and schema hash only), not the
+    generic "LLM call failed" line.
+  - `LlmClient::plain_schema_calls` counts the plain-mode calls of a client.
+- Health: `bad_request` is an answer (§ 34.4), so neither the refusal nor the resend touches
+  model or connector health. The tests check this on `MemoryGate`.
+- Evaluation (`crates/agents/src/probe.rs`):
+  - `PRODUCTION_SCHEMAS` covers the Critic (`critic_verdict.v1`) and Mapping
+    (`mapping_draft.v1`).
+  - When the probed group is one of these, the `schema` task makes one extra call with that
+    group's real schema. The prompt is
+    `prompts/probe/production_schema.md` with fixed synthetic fixtures, output cap 1500.
+  - The extra call adds the checks `production_schema_valid` and
+    `strict_schema_refused_plain_used`. An invalid answer, or a refusal even in plain mode,
+    costs the 40 schema points; a failure for another reason ends the task as any failed call
+    does.
+  - The worker runs `schema` once for the small-schema groups of a model and once for each
+    large-schema group (`probe::schema_key`), so the checks and the deduction land only on that
+    group (changed by the gate, § 35.13: before, a Hunters score could lose 40 points because the
+    same run also probed the Critic).
+- The probe version stays 1 (ADR 0053, Consequences).
+- `critic_verdict.v1` is unchanged (ADR 0053, Consequences).
+
+**Not verified.**
+- No real provider was called. The Anthropic wording comes from the owner's report and from
+  public pages. "Schema is too complex for compilation" is from Anthropic's structured-output
+  troubleshooting page. OpenAI-style wordings are not matched on purpose, because they report
+  invalid schemas rather than size.
+- Whether a gateway that forwards `json_object` to Anthropic accepts it is not verified. If it
+  refuses plain mode as well, the chain moves on.
+- No worker test runs a full probe for the Critic or Mapping group against a fake that answers
+  the production prompt.
+
+### 35.12 Implementation record of the web for parts A and B and the model swap (builder W, 2026-12-22)
+
+Built in `web/`, with no REST endpoint and no new dependency; the server decides everything.
+- **Access state (ADR 0052).** `features/projects/RepoAccessCard.tsx` and `repoAccess.ts`: an
+  overview card with the state, the plain reason (missing permission or waiting for the
+  organisation's approval; SSO not authorised; token expired), the time of the last check, and,
+  for instance admins only, the token name, the HTTP status and the 14-day expiry warning (the
+  server sends `admin` to nobody else). "Check again" is shown to resolvers and admins
+  (`may_check`); readers get the state and a note. The button is disabled with a countdown from
+  `next_manual_check_at` or from the `retry_after_seconds` of a `too_many_requests` refusal; a
+  project without a credential gets its own sentence. The project list shows a warning badge when
+  the state is `token_invalid` or `repo_not_visible`, and an expiry badge to admins. The
+  credentials page lists `failing_projects` per credential with the reason. The scan start dialog
+  shows the state with the check button when a scan is blocked, the unavailable reason is the
+  short "token cannot read the repository", and the typed refusal (`repository` /
+  `repository_not_accessible`) has its own text.
+- **Archived projects (ADR 0051).** An "Archived" tab in the project list (admins only, `?view=
+  archived`), with search, paging, counts, Restore (confirm; schedules stay off) and Delete for
+  good: the dialog lists what is removed and what stays, needs the exact name, and goes through
+  the existing step-up dialog because the client re-sends after `reauthentication_required`. A
+  refusal for a running scan or profile run, and a wrong name, are shown in the dialog.
+- **Model swap.** `AssignmentSection.tsx`: native drag and drop inside one row (drop targets are
+  marked, other rows never accept a drop), and move left/right buttons per place for keyboard and
+  phone (a phone has no pointer drag). The logic is `moveSeat` in `settings/logic.ts`.
+
+Deviations and decisions:
+- The design says the swap uses `llm_assignment.apply`. That method needs a proposal, so outside a
+  review the swap uses the existing hand-edit call `agent_configs.put`, which `setSeats` already
+  used (same server checks and error texts); inside a proposal under review it only reorders the
+  draft, which `llm_assignment.apply` then sends.
+- A chain has no holes, so "move to an empty backup place" means: the model goes last and the
+  others close the gap. Moving the primary there promotes backup 1, so the primary is never
+  empty. A move that changes nothing sends nothing. Buttons only swap with a filled neighbour.
+- Mock (`web/mock/server.mjs`, `scans-findings.mjs`): access states, the four new methods and
+  `POST /api/v1/mock/repo-access` to set a project's state.
+Tests: `web/tests/repo-access-archive.test.tsx`; e2e `web/scripts/e2e-access-archive.mjs` (one run
+per fresh mock: `desktop-en`, `phone-en`, `desktop-cs`).
+Not verified: the real backend (the web was built against the mock only); dark theme of the new
+screens; a real touch device.
+
+### 35.13 Implementation record of the gate after the five builders (2026-12-22)
+
+Alignment and review across parts A, B, M, S and W. Defects found and fixed, each with a test that
+failed without the fix:
+- **`project.restored` and `project.deleted` were dropped on the WebSocket.** Builder B published
+  both, but `Topic::covers` in `crates/api/src/ws/connection.rs` listed neither, so no
+  subscription got them although `docs/api/ws-protocol.md` promised the routing. Both now reach
+  `projects`, and `project.restored` also reaches `project:<id>`. Test: the unit test
+  `archive_and_access_events_have_a_topic`, which also pins the access events of § 35.1.
+- **A Hunters evaluation lost 40 points because of the Critic's schema.** The worker shared the
+  `schema` result of a model among every group it probed, so the probe ran the production schema
+  of every large-schema group the client served and cut the shared score. Now the probe runs only
+  the probed group's own schema, and the worker keys its cache by `(task, probe::schema_key)`.
+  Test: `the_critic_schema_task_runs_the_real_schema_through_plain_mode` (a Hunters run on a
+  client that also serves the Critic keeps 100 points and has no production check).
+- **The model layer of the profile was sent the empty containers of the v2 map.** The
+  `app:`/`pkg:`/`g:` containers of § 35.3 carry no files, so describing them only cost tokens.
+  `agents::profile::describable_nodes` keeps modules and groups that hold files. Test:
+  `empty_containers_are_not_described`.
+- **The drop label of the model swap covered the price.** It sat at the bottom right of the card,
+  over the meta line. It now replaces the handle in the card's top row; the Czech texts read
+  "Pusťte pro prohození" and "Pusťte pro přesun sem". Checked on screenshots (desktop, en and cs).
+- **The profile e2e walk clicked a module box that the collapsed v2 map no longer shows.** It now
+  presses "Expand all" first (`web/scripts/e2e-onboarding.mjs`).
+
+Also:
+- The token check builds its first URL from a checked owner and name; the origin of that URL is
+  now checked too, as for redirects (a second line of defence; no test, because no input reaches
+  another host through `parse_github_repo`).
+- The doc comments of `MapNode.hub` (Rust and TypeScript) follow the hub rule of § 35.10 and say
+  that incoming edges stay in `edges`.
+- The placeholders of the contract step are gone; no method is pending.
+- New upgrade test `crates/core/tests/repo_access_archive_upgrade.rs`: a database seeded at
+  `20261221000017` (projects with and without a credential, archived ones, a scan with a finding,
+  LLM calls and a payload) upgrades to `20261222000018`; every project reads as `unchecked`, only
+  the active project with a credential is queued for a check, and the old history can be deleted
+  for good with the spend kept.
+
+Reviewed without a finding: the token stays in the worker (redacted `Debug`, only the
+`Authorization` header of a request to `api.github.com`, never in errors, results, events or the
+audit); the manual check limits are counted in the database under the project row lock; members
+get no `repo_access.admin` and no credential name; delete is admin-only with step-up, refuses a
+live project and one with an active scan or profile run, and cannot touch `audit_log`
+(`scanner_app` has `SELECT, INSERT` only); restore is admin-only; the strict-schema fallback runs
+local validation and the repair turn in plain mode and resends at most once per call; map paths
+and names are rendered as text.
+
+Known and not fixed (older than this batch): the `--flows` run of `web/scripts/e2e-llm-settings.mjs`
+fails its two proposal steps (en and cs) on the code of the last commit as well.

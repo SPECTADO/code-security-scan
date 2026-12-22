@@ -4,7 +4,7 @@ use sqlx::{Connection, FromRow, PgConnection, PgPool, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::domain::RepoVisibility;
+use crate::domain::{RepoAccessReason, RepoAccessState, RepoVisibility};
 use crate::error::{self, AppError, AppResult};
 
 #[derive(Debug, Clone, FromRow)]
@@ -27,6 +27,13 @@ pub struct ProjectRow {
     /// `unknown`, `public` or `private_or_missing` (ADR 0039).
     pub repo_visibility: String,
     pub repo_visibility_checked_at: Option<OffsetDateTime>,
+    /// Result of the access check with the assigned credential (ADR 0052, § 35.1):
+    /// `unchecked` ... `unreachable`. Written by the worker; reset by the API.
+    pub repo_access_state: String,
+    pub repo_access_reason: Option<String>,
+    pub repo_access_http_status: Option<i16>,
+    pub repo_access_checked_at: Option<OffsetDateTime>,
+    pub repo_access_changed_at: Option<OffsetDateTime>,
 }
 
 impl ProjectRow {
@@ -35,12 +42,55 @@ impl ProjectRow {
         RepoVisibility::parse(&self.repo_visibility).unwrap_or(RepoVisibility::Unknown)
     }
 
-    /// ADR 0039: a scan can start when a GitHub credential is assigned or the repository was
-    /// verified public; benchmark projects read a local directory and are always ready.
+    /// The stored access state (`unchecked` for a value this build does not know).
+    pub fn access_state(&self) -> RepoAccessState {
+        RepoAccessState::parse(&self.repo_access_state).unwrap_or(RepoAccessState::Unchecked)
+    }
+
+    /// The stored reason of a failing access state.
+    pub fn access_reason(&self) -> Option<RepoAccessReason> {
+        self.repo_access_reason
+            .as_deref()
+            .and_then(RepoAccessReason::parse)
+    }
+
+    /// The assigned credential's access check fails (`token_invalid` or `repo_not_visible`,
+    /// § 35.1): the project is not ready and a start is refused with
+    /// `repository_not_accessible`.
+    pub fn access_blocks(&self) -> bool {
+        self.source_kind != "bench_local"
+            && self.github_credential_id.is_some()
+            && crate::repo_access::state_blocks(self.access_state())
+    }
+
+    /// ADR 0039, ADR 0052: a scan can start when a GitHub credential is assigned and its access
+    /// check does not fail, or no credential is assigned and the repository was verified public;
+    /// benchmark projects read a local directory and are always ready.
     pub fn scan_ready(&self) -> bool {
-        self.source_kind == "bench_local"
-            || self.github_credential_id.is_some()
-            || self.visibility() == RepoVisibility::Public
+        ready_with(
+            &self.source_kind,
+            self.github_credential_id.is_some(),
+            self.access_state(),
+            self.visibility(),
+        )
+    }
+}
+
+/// The readiness rule of [`ProjectRow::scan_ready`] on explicit values (used to tell whether a
+/// project was ready before a stored check changed one of them).
+pub fn ready_with(
+    source_kind: &str,
+    has_credential: bool,
+    access: RepoAccessState,
+    visibility: RepoVisibility,
+) -> bool {
+    if source_kind == "bench_local" {
+        return true;
+    }
+    if has_credential {
+        !crate::repo_access::state_blocks(access)
+    } else {
+        visibility == RepoVisibility::Public
     }
 }
 
@@ -51,6 +101,13 @@ pub struct ProjectView {
     pub github_credential_name: Option<String>,
     /// Caller's membership level (`None` for admins without membership).
     pub member_level: Option<api_types::MemberLevel>,
+    /// The assigned credential's expiry as entered and as GitHub reported it (§ 35.1; shown to
+    /// instance admins only).
+    pub credential_expires_at: Option<OffsetDateTime>,
+    pub credential_reported_expires_at: Option<OffsetDateTime>,
+    /// Earliest time the per-project limits admit the next manual access check; `None` when one
+    /// is admitted now (§ 35.1).
+    pub next_manual_check_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,23 +143,28 @@ pub enum ProjectScope {
     MemberOf(Uuid),
 }
 
+/// Column list matching [`ProjectRow`] (unqualified). Every query that reads a [`ProjectRow`]
+/// selects exactly these, so a new column is added in one place.
+pub const PROJECT_COLUMNS: &str = "id, slug, name, description, repo_url, default_branch, \
+    stage_url, output_language, github_credential_id, created_by, archived_at, created_at, \
+    updated_at, source_kind, repo_visibility, repo_visibility_checked_at, repo_access_state, \
+    repo_access_reason, repo_access_http_status, repo_access_checked_at, repo_access_changed_at";
+
 pub async fn find_active(pool: &PgPool, id: Uuid) -> AppResult<Option<ProjectRow>> {
-    Ok(sqlx::query_as::<_, ProjectRow>(
-        "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
-                github_credential_id, created_by, archived_at, created_at, updated_at,
-                source_kind, repo_visibility, repo_visibility_checked_at
-         FROM projects WHERE id = $1 AND archived_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?)
+    let sql =
+        format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = $1 AND archived_at IS NULL");
+    Ok(sqlx::query_as::<_, ProjectRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
 }
 
 /// Column list matching [`ProjectRow`], qualified with the alias `p`.
 const PROJECT_COLUMNS_P: &str = "p.id, p.slug, p.name, p.description, p.repo_url, \
     p.default_branch, p.stage_url, p.output_language, p.github_credential_id, p.created_by, \
     p.archived_at, p.created_at, p.updated_at, p.source_kind, p.repo_visibility, \
-    p.repo_visibility_checked_at";
+    p.repo_visibility_checked_at, p.repo_access_state, p.repo_access_reason, \
+    p.repo_access_http_status, p.repo_access_checked_at, p.repo_access_changed_at";
 
 #[derive(FromRow)]
 struct ProjectViewRow {
@@ -110,6 +172,9 @@ struct ProjectViewRow {
     project: ProjectRow,
     github_credential_name: Option<String>,
     member_level: Option<String>,
+    credential_expires_at: Option<OffsetDateTime>,
+    credential_reported_expires_at: Option<OffsetDateTime>,
+    next_manual_check_at: Option<OffsetDateTime>,
 }
 
 impl ProjectViewRow {
@@ -117,6 +182,9 @@ impl ProjectViewRow {
         Ok(ProjectView {
             project: self.project,
             github_credential_name: self.github_credential_name,
+            credential_expires_at: self.credential_expires_at,
+            credential_reported_expires_at: self.credential_reported_expires_at,
+            next_manual_check_at: self.next_manual_check_at,
             member_level: self
                 .member_level
                 .as_deref()
@@ -149,8 +217,12 @@ fn select_view(scope: ProjectScope) -> QueryBuilder<sqlx::Postgres> {
         ProjectScope::All => "NULL::text",
         ProjectScope::MemberOf(_) => "m.level",
     };
+    let next = crate::repo_access::next_manual_check_sql("p.id");
     let mut qb = QueryBuilder::new(format!(
-        "SELECT {PROJECT_COLUMNS_P}, gc.name AS github_credential_name, {level} AS member_level"
+        "SELECT {PROJECT_COLUMNS_P}, gc.name AS github_credential_name, {level} AS member_level, \
+         gc.expires_at AS credential_expires_at, \
+         gc.reported_expires_at AS credential_reported_expires_at, \
+         {next} AS next_manual_check_at"
     ));
     push_from(&mut qb, scope);
     qb
@@ -220,39 +292,36 @@ fn map_project_write_error(err: sqlx::Error) -> AppError {
 /// Inserts a project. Errors: `400 validation_failed` (`slug` `taken`,
 /// `github_credential_id` `not_found`). Values are validated and normalised by the caller.
 pub async fn insert(conn: &mut PgConnection, new: &NewProject) -> AppResult<ProjectRow> {
-    sqlx::query_as::<_, ProjectRow>(
+    let sql = format!(
         "INSERT INTO projects (slug, name, description, repo_url, default_branch, stage_url,
                                output_language, github_credential_id, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
-                   output_language, github_credential_id, created_by, archived_at, created_at,
-                   updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
-    )
-    .bind(&new.slug)
-    .bind(&new.name)
-    .bind(&new.description)
-    .bind(&new.repo_url)
-    .bind(&new.default_branch)
-    .bind(new.stage_url.as_deref())
-    .bind(&new.output_language)
-    .bind(new.github_credential_id)
-    .bind(new.created_by)
-    .fetch_one(conn)
-    .await
-    .map_err(map_project_write_error)
+         RETURNING {PROJECT_COLUMNS}"
+    );
+    sqlx::query_as::<_, ProjectRow>(sqlx::AssertSqlSafe(sql))
+        .bind(&new.slug)
+        .bind(&new.name)
+        .bind(&new.description)
+        .bind(&new.repo_url)
+        .bind(&new.default_branch)
+        .bind(new.stage_url.as_deref())
+        .bind(&new.output_language)
+        .bind(new.github_credential_id)
+        .bind(new.created_by)
+        .fetch_one(conn)
+        .await
+        .map_err(map_project_write_error)
 }
 
 /// The active project row, locked `FOR UPDATE` until the caller's transaction ends.
 pub async fn lock_active(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<ProjectRow>> {
-    Ok(sqlx::query_as::<_, ProjectRow>(
-        "SELECT id, slug, name, description, repo_url, default_branch, stage_url, output_language,
-                github_credential_id, created_by, archived_at, created_at, updated_at,
-                source_kind, repo_visibility, repo_visibility_checked_at
-         FROM projects WHERE id = $1 AND archived_at IS NULL FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(conn)
-    .await?)
+    let sql = format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects WHERE id = $1 AND archived_at IS NULL FOR UPDATE"
+    );
+    Ok(sqlx::query_as::<_, ProjectRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(conn)
+        .await?)
 }
 
 /// Applies `patch` (the slug is immutable) and returns the row before and after, for the
@@ -306,11 +375,10 @@ pub async fn update(
         any = true;
     }
     let after = if any {
-        qb.push(" WHERE id = ").push_bind(id).push(
-            " RETURNING id, slug, name, description, repo_url, default_branch, stage_url, \
-             output_language, github_credential_id, created_by, archived_at, created_at, \
-             updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
-        );
+        qb.push(" WHERE id = ")
+            .push_bind(id)
+            .push(" RETURNING ")
+            .push(PROJECT_COLUMNS);
         qb.build_query_as::<ProjectRow>()
             .fetch_one(&mut *tx)
             .await
@@ -325,16 +393,15 @@ pub async fn update(
 /// Soft delete (sets `archived_at`); the project disappears from every list and lookup.
 /// Errors: `404` (missing or already archived).
 pub async fn archive(conn: &mut PgConnection, id: Uuid) -> AppResult<ProjectRow> {
-    sqlx::query_as::<_, ProjectRow>(
+    let sql = format!(
         "UPDATE projects SET archived_at = now() WHERE id = $1 AND archived_at IS NULL
-         RETURNING id, slug, name, description, repo_url, default_branch, stage_url,
-                   output_language, github_credential_id, created_by, archived_at, created_at,
-                   updated_at, source_kind, repo_visibility, repo_visibility_checked_at",
-    )
-    .bind(id)
-    .fetch_optional(conn)
-    .await?
-    .ok_or_else(AppError::not_found)
+         RETURNING {PROJECT_COLUMNS}"
+    );
+    sqlx::query_as::<_, ProjectRow>(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(AppError::not_found)
 }
 
 /// What the visibility check needs: the project's current `repo_url`, or `None` when the project
@@ -441,10 +508,147 @@ pub async fn note_visibility_readiness(
     let Some(row) = lock_active(conn, project_id).await? else {
         return Ok(None);
     };
-    let was_ready = row.source_kind == "bench_local"
-        || row.github_credential_id.is_some()
-        || before == RepoVisibility::Public;
+    let was_ready = ready_with(
+        &row.source_kind,
+        row.github_credential_id.is_some(),
+        row.access_state(),
+        before,
+    );
     note_readiness(conn, project_id, was_ready).await
+}
+
+/// [`note_readiness`] after an access check stored a new state over `before` (§ 35.1): a
+/// transition back to ready counts as a readiness event (automatic first scan); a transition to
+/// not ready does not.
+pub async fn note_access_readiness(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    before: RepoAccessState,
+) -> AppResult<Option<i32>> {
+    let Some(row) = lock_active(conn, project_id).await? else {
+        return Ok(None);
+    };
+    let was_ready = ready_with(
+        &row.source_kind,
+        row.github_credential_id.is_some(),
+        before,
+        row.visibility(),
+    );
+    note_readiness(conn, project_id, was_ready).await
+}
+
+// --- repository access check (docs/design/stage2.md § 35.1, ADR 0052) ---------------------------
+
+/// What the access check needs: the project's repository and assigned credential, with the
+/// credential's token secret (to detect a token replaced during the check). `None` when the
+/// project is gone, archived, not a GitHub project or has no credential.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct AccessTarget {
+    pub repo_url: String,
+    pub credential_id: Uuid,
+    pub token_secret_id: Uuid,
+    pub expires_at: Option<OffsetDateTime>,
+    pub reported_expires_at: Option<OffsetDateTime>,
+    pub state: String,
+}
+
+pub async fn access_target(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<AccessTarget>> {
+    Ok(sqlx::query_as::<_, AccessTarget>(
+        "SELECT p.repo_url, g.id AS credential_id, g.token_secret_id, g.expires_at,
+                g.reported_expires_at, p.repo_access_state AS state
+           FROM projects p JOIN github_credentials g ON g.id = p.github_credential_id
+          WHERE p.id = $1 AND p.archived_at IS NULL AND p.source_kind = 'github'",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The stored access state before a write, and whether the state or reason changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRecorded {
+    Stored {
+        before: RepoAccessState,
+        before_reason: Option<RepoAccessReason>,
+    },
+    /// The repository, the credential or its token changed (or the project went away) since
+    /// the check started: nothing stored.
+    Stale,
+}
+
+/// Stores an access result checked against `target`, only while the project still has that
+/// repository, credential and token (the API resets the state when one changes, and a slow
+/// check must not overwrite that). `changed_at` moves only when state or reason change. Runs as
+/// the worker (column grant on the five columns).
+pub async fn record_access(
+    conn: &mut PgConnection,
+    id: Uuid,
+    target: &AccessTarget,
+    state: RepoAccessState,
+    reason: Option<RepoAccessReason>,
+    http_status: Option<u16>,
+) -> AppResult<AccessRecorded> {
+    let before: Option<(String, Option<String>)> = sqlx::query_as(
+        "UPDATE projects p SET repo_access_state = $5, repo_access_reason = $6,
+                repo_access_http_status = $7, repo_access_checked_at = now(),
+                repo_access_changed_at = CASE
+                    WHEN old.repo_access_state = $5 AND old.repo_access_reason IS NOT DISTINCT FROM $6
+                    THEN p.repo_access_changed_at ELSE now() END
+           FROM (SELECT pp.id, pp.repo_access_state, pp.repo_access_reason FROM projects pp
+                   JOIN github_credentials g ON g.id = pp.github_credential_id
+                  WHERE pp.id = $1 AND pp.repo_url = $2 AND pp.github_credential_id = $3
+                    AND g.token_secret_id = $4 AND pp.archived_at IS NULL
+                  FOR UPDATE OF pp) old
+          WHERE p.id = old.id
+          RETURNING old.repo_access_state, old.repo_access_reason",
+    )
+    .bind(id)
+    .bind(&target.repo_url)
+    .bind(target.credential_id)
+    .bind(target.token_secret_id)
+    .bind(state.as_str())
+    .bind(reason.map(|r| r.as_str()))
+    .bind(http_status.and_then(|s| i16::try_from(s).ok()))
+    .fetch_optional(conn)
+    .await?;
+    Ok(match before {
+        Some((b, r)) => AccessRecorded::Stored {
+            before: RepoAccessState::parse(&b).unwrap_or(RepoAccessState::Unchecked),
+            before_reason: r.as_deref().and_then(RepoAccessReason::parse),
+        },
+        None => AccessRecorded::Stale,
+    })
+}
+
+/// Resets the access result of one project to `unchecked` (the API, in the transaction that
+/// changed its repository or credential).
+pub async fn reset_access(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE projects SET repo_access_state = 'unchecked', repo_access_reason = NULL,
+                repo_access_http_status = NULL, repo_access_checked_at = NULL,
+                repo_access_changed_at = CASE WHEN repo_access_state = 'unchecked'
+                    THEN repo_access_changed_at ELSE now() END
+          WHERE id = $1",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Active GitHub projects that use `credential_id` (the credential check re-checks them all).
+pub async fn ids_with_credential(
+    conn: &mut PgConnection,
+    credential_id: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM projects
+          WHERE github_credential_id = $1 AND archived_at IS NULL AND source_kind = 'github'
+          ORDER BY id",
+    )
+    .bind(credential_id)
+    .fetch_all(conn)
+    .await?)
 }
 
 /// `projects.readiness_seq` (0 when the project never became ready since § 31 existed).

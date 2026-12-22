@@ -22,6 +22,16 @@ export type ProjectAccess = "reader" | "resolver" | "admin";
 export type Locale = "en" | "cs";
 /** Result of the anonymous GitHub check (ADR 0039). */
 export type RepoVisibility = "unknown" | "public" | "private_or_missing";
+/** Repository access check with the assigned token (ADR 0052, § 35.1). */
+export type RepoAccessState =
+  | "unchecked"
+  | "ok"
+  | "token_invalid"
+  | "repo_not_visible"
+  | "rate_limited"
+  | "unreachable";
+/** General reason of a failing access state, shown to every member (§ 35.1). */
+export type RepoAccessReason = "missing_permission_or_approval" | "sso_required" | "token_expired";
 export const LOCALES: readonly Locale[] = ["en", "cs"] as const;
 
 export interface Page<T> {
@@ -340,11 +350,74 @@ export interface Project {
   /** Anonymous check by the worker (ADR 0039); `public` needs no credential. */
   repo_visibility: RepoVisibility;
   repo_visibility_checked_at: Timestamp | null;
-  /** A scan can start: a credential, or a verified public repository (or a bench project). */
+  /**
+   * A scan can start: a credential whose access check does not fail, or no credential and a
+   * verified public repository (or a bench project).
+   */
   scan_ready: boolean;
+  /** Access check with the assigned credential (§ 35.1); `null` without a credential. */
+  repo_access: RepoAccess | null;
   my_access: ProjectAccess;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+/** Admin-only details of the access check (§ 35.1). */
+export interface RepoAccessAdminDetail {
+  credential: GithubCredentialRef;
+  http_status: number | null;
+  token_expires_at: Timestamp | null;
+  expiry_warning: boolean;
+}
+
+/** Result of the access check; `admin` only for instance admins (§ 35.1). */
+export interface RepoAccess {
+  state: RepoAccessState;
+  reason: RepoAccessReason | null;
+  checked_at: Timestamp | null;
+  may_check: boolean;
+  next_manual_check_at: Timestamp | null;
+  admin: RepoAccessAdminDetail | null;
+}
+
+/** `projects.archived.list` params (admin, § 35.2). */
+export interface ArchivedProjectListQuery {
+  q?: string | null;
+  page?: number | null;
+  per_page?: number | null;
+}
+
+/** An archived project (admin, § 35.2). */
+export interface ArchivedProject {
+  id: Uuid;
+  slug: string;
+  name: string;
+  repo_url: string;
+  archived_at: Timestamp;
+  scans: number;
+  findings: number;
+  active_scans: number;
+  active_profile_runs: number;
+  created_at: Timestamp;
+}
+
+/** `projects.delete` params (admin + step-up, § 35.2). */
+export interface DeleteProjectParams {
+  id: Uuid;
+  confirm_name: string;
+}
+
+export interface ProjectDeleted {
+  project_id: Uuid;
+  scans: number;
+  findings: number;
+}
+
+/** `projects.repo_access.check` result (§ 35.1). */
+export interface RepoAccessCheckAccepted {
+  project_id: Uuid;
+  job_id: Uuid | null;
+  next_manual_check_at: Timestamp;
 }
 
 export interface ProjectListQuery {
@@ -401,13 +474,25 @@ export interface GithubCredential {
   description: string;
   token_hint: string;
   expires_at: Timestamp | null;
+  /** Expiry GitHub reported for the token at its last check (§ 35.1). */
+  reported_expires_at: Timestamp | null;
   expiry_warning: boolean;
   check_status: CredentialCheckStatus;
   last_checked_at: Timestamp | null;
   project_count: number;
+  /** Projects of this credential whose access check fails (§ 35.1). */
+  failing_projects: CredentialProjectAccess[];
   created_by: UserRef | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+export interface CredentialProjectAccess {
+  project_id: Uuid;
+  project_name: string;
+  state: RepoAccessState;
+  reason: RepoAccessReason | null;
+  checked_at: Timestamp | null;
 }
 
 export interface CreateGithubCredentialRequest {

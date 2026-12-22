@@ -10,6 +10,9 @@ use super::TaskId;
 /// Score from which a task passes.
 pub const PASS_SCORE: i16 = 60;
 
+/// Points for a schema-valid answer.
+pub const SCHEMA_POINTS: i16 = 40;
+
 /// The checks and score of one answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scored {
@@ -250,7 +253,7 @@ pub fn score(task: TaskId, value: Option<&Value>, within_cap: bool, tool_called:
     };
     checks.push(("correct".into(), correct));
     checks.push(("within_cap".into(), within_cap && schema_valid));
-    let score = if schema_valid { 40 } else { 0 }
+    let score = if schema_valid { SCHEMA_POINTS } else { 0 }
         + if correct { 50 } else { 0 }
         + if within_cap && schema_valid { 10 } else { 0 };
     Scored { score, checks }

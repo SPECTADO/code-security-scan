@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::projects::{RepoAccessReason, RepoAccessState};
 use crate::{Timestamp, UserRef};
 
 /// Result of the last permission check against GitHub (performed from stage 2 on).
@@ -25,18 +26,38 @@ pub struct GithubCredential {
     pub token_hint: String,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub expires_at: Option<Timestamp>,
-    /// `true` when `expires_at` is within the warning window (14 days) or past.
+    /// The expiry GitHub reported for the token (`github-authentication-token-expiration`)
+    /// at its last check (§ 35.1); `null` when GitHub reported none (a token without expiry, or
+    /// not checked yet). It takes precedence over `expires_at` for `expiry_warning`.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub reported_expires_at: Option<Timestamp>,
+    /// `true` when the effective expiry (`reported_expires_at`, else `expires_at`) is within the
+    /// warning window (14 days) or past.
     pub expiry_warning: bool,
     pub check_status: CredentialCheckStatus,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub last_checked_at: Option<Timestamp>,
     /// Number of projects using this credential.
     pub project_count: u32,
+    /// Active projects using this credential whose repository access check fails
+    /// (`token_invalid` or `repo_not_visible`), by project name (§ 35.1).
+    pub failing_projects: Vec<CredentialProjectAccess>,
     pub created_by: Option<UserRef>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: Timestamp,
+}
+
+/// A project where the credential's access check fails (admin view, § 35.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialProjectAccess {
+    pub project_id: uuid::Uuid,
+    pub project_name: String,
+    pub state: RepoAccessState,
+    pub reason: Option<RepoAccessReason>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub checked_at: Option<Timestamp>,
 }
 
 /// Short reference embedded in [`crate::projects::Project`].

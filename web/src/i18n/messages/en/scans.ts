@@ -96,6 +96,8 @@ export const scans = {
     "The daily limit of manual scans for this project is reached. Try again later or ask an administrator.",
   "scans.err.cap_reverify":
     "The daily limit of re-verifications for this project is reached. Try again later or ask an administrator.",
+  "scans.err.repository_not_accessible":
+    "The project's GitHub token cannot read the repository, so no scan was started. Check the repository access, or ask an administrator.",
   "scans.err.no_access":
     "The repository is not verified as public and the project has no GitHub credential. An administrator must assign a credential first.",
   "scans.err.no_models":
@@ -375,6 +377,10 @@ export const scans = {
   "scans.kind.check_failed":
     "Could not check which scan types can be started. The server still checks every start.",
   "scans.unavail.not_allowed": "Only resolvers and administrators can start scans of this project.",
+  "scans.unavail.repository_not_accessible_short":
+    "The project's GitHub token cannot read the repository.",
+  "scans.unavail.repository_not_accessible":
+    "The project's GitHub token cannot read the repository. It may still be waiting for approval.",
   "scans.unavail.project_not_ready":
     "The repository is not verified as public and the project has no GitHub credential.",
   "scans.unavail.cap_reached":

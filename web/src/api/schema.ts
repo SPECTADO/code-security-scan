@@ -64,6 +64,19 @@ const MemberLevel = enumOf("MemberLevel", ["reader", "resolver"]);
 const ProjectAccess = enumOf("ProjectAccess", ["reader", "resolver", "admin"]);
 const Locale = enumOf("Locale", ["en", "cs"]);
 const RepoVisibility = enumOf("RepoVisibility", ["unknown", "public", "private_or_missing"]);
+const RepoAccessState = enumOf("RepoAccessState", [
+  "unchecked",
+  "ok",
+  "token_invalid",
+  "repo_not_visible",
+  "rate_limited",
+  "unreachable",
+]);
+const RepoAccessReason = enumOf("RepoAccessReason", [
+  "missing_permission_or_approval",
+  "sso_required",
+  "token_expired",
+]);
 const ErrorCode = enumOf("ErrorCode", [
   "bad_request",
   "validation_failed",
@@ -127,6 +140,8 @@ const STAGE1_ENUMS: readonly AnySchema[] = [
   ProjectAccess,
   Locale,
   RepoVisibility,
+  RepoAccessState,
+  RepoAccessReason,
   ErrorCode,
   SessionState,
   AuthMethod,
@@ -319,6 +334,20 @@ const AdminResetPasswordParams = obj("AdminResetPasswordParams", {
   new_password: req(str),
 });
 const GithubCredentialRef = obj("GithubCredentialRef", { id: req(str), name: req(str) });
+const RepoAccessAdminDetail = obj("RepoAccessAdminDetail", {
+  credential: req(GithubCredentialRef),
+  http_status: nul(num),
+  token_expires_at: nul(str),
+  expiry_warning: req(bool),
+});
+const RepoAccess = obj("RepoAccess", {
+  state: req(RepoAccessState),
+  reason: nul(RepoAccessReason),
+  checked_at: nul(str),
+  may_check: req(bool),
+  next_manual_check_at: nul(str),
+  admin: nul(RepoAccessAdminDetail),
+});
 const Project = obj("Project", {
   id: req(str),
   slug: req(str),
@@ -332,6 +361,7 @@ const Project = obj("Project", {
   repo_visibility: req(RepoVisibility),
   repo_visibility_checked_at: nul(str),
   scan_ready: req(bool),
+  repo_access: nul(RepoAccess),
   my_access: req(ProjectAccess),
   created_at: req(str),
   updated_at: req(str),
@@ -340,6 +370,37 @@ const ProjectListQuery = obj("ProjectListQuery", {
   q: optNul(str),
   page: optNul(num),
   per_page: optNul(num),
+});
+const ArchivedProjectListQuery = obj("ArchivedProjectListQuery", {
+  q: optNul(str),
+  page: optNul(num),
+  per_page: optNul(num),
+});
+const ArchivedProject = obj("ArchivedProject", {
+  id: req(str),
+  slug: req(str),
+  name: req(str),
+  repo_url: req(str),
+  archived_at: req(str),
+  scans: req(num),
+  findings: req(num),
+  active_scans: req(num),
+  active_profile_runs: req(num),
+  created_at: req(str),
+});
+const DeleteProjectParams = obj("DeleteProjectParams", {
+  id: req(str),
+  confirm_name: req(str),
+});
+const ProjectDeleted = obj("ProjectDeleted", {
+  project_id: req(str),
+  scans: req(num),
+  findings: req(num),
+});
+const RepoAccessCheckAccepted = obj("RepoAccessCheckAccepted", {
+  project_id: req(str),
+  job_id: nul(str),
+  next_manual_check_at: req(str),
 });
 const CreateProjectRequest = obj("CreateProjectRequest", {
   name: req(str),
@@ -378,16 +439,25 @@ const PutMemberParams = obj("PutMemberParams", {
   level: req(MemberLevel),
 });
 const MemberRefParams = obj("MemberRefParams", { project_id: req(str), user_id: req(str) });
+const CredentialProjectAccess = obj("CredentialProjectAccess", {
+  project_id: req(str),
+  project_name: req(str),
+  state: req(RepoAccessState),
+  reason: nul(RepoAccessReason),
+  checked_at: nul(str),
+});
 const GithubCredential = obj("GithubCredential", {
   id: req(str),
   name: req(str),
   description: req(str),
   token_hint: req(str),
   expires_at: nul(str),
+  reported_expires_at: nul(str),
   expiry_warning: req(bool),
   check_status: req(CredentialCheckStatus),
   last_checked_at: nul(str),
   project_count: req(num),
+  failing_projects: req(arrayOf(CredentialProjectAccess)),
   created_by: nul(UserRef),
   created_at: req(str),
   updated_at: req(str),
@@ -447,6 +517,7 @@ const SubscribeResult = obj("SubscribeResult", { subscription_id: req(str), topi
 const UnsubscribeParams = obj("UnsubscribeParams", { subscription_id: req(str) });
 const UserPage = page(User);
 const ProjectPage = page(Project);
+const ArchivedProjectPage = page(ArchivedProject);
 
 // WebSocket envelopes (ws/protocol.ts).
 const HelloMessageSchema = obj("HelloMessage", {
@@ -545,6 +616,14 @@ export const TYPES = {
   GithubCredentialRef,
   Project,
   "Page<Project>": ProjectPage,
+  RepoAccess,
+  RepoAccessAdminDetail,
+  ArchivedProject,
+  "Page<ArchivedProject>": ArchivedProjectPage,
+  ArchivedProjectListQuery,
+  DeleteProjectParams,
+  ProjectDeleted,
+  RepoAccessCheckAccepted,
   ProjectListQuery,
   CreateProjectRequest,
   UpdateProjectRequest,
@@ -554,6 +633,7 @@ export const TYPES = {
   PutMemberParams,
   MemberRefParams,
   GithubCredential,
+  CredentialProjectAccess,
   CreateGithubCredentialRequest,
   UpdateGithubCredentialRequest,
   UpdateGithubCredentialParams,
@@ -616,6 +696,11 @@ export const METHOD_SCHEMAS = {
   "github_credentials.update": m(UpdateGithubCredentialParams, GithubCredential),
   "github_credentials.delete": m(IdParams, OkResponse),
   "audit_log.list": m(AuditListQuery, AuditListResponse),
+  // § 35.5: archived projects and the repository access check
+  "projects.archived.list": m(ArchivedProjectListQuery, ArchivedProjectPage),
+  "projects.restore": m(IdParams, Project),
+  "projects.delete": m(DeleteProjectParams, ProjectDeleted),
+  "projects.repo_access.check": m(ProjectIdParams, RepoAccessCheckAccepted),
 } satisfies Record<MethodName, { params: AnySchema; result: AnySchema }>;
 
 // --- compile-time ties to the TypeScript types -------------------------------------------------
@@ -675,6 +760,14 @@ type Mirror = Stage2Mirror &
     GithubCredentialRef: T.GithubCredentialRef;
     Project: T.Project;
     "Page<Project>": T.Page<T.Project>;
+    RepoAccess: T.RepoAccess;
+    RepoAccessAdminDetail: T.RepoAccessAdminDetail;
+    ArchivedProject: T.ArchivedProject;
+    "Page<ArchivedProject>": T.Page<T.ArchivedProject>;
+    ArchivedProjectListQuery: T.ArchivedProjectListQuery;
+    DeleteProjectParams: T.DeleteProjectParams;
+    ProjectDeleted: T.ProjectDeleted;
+    RepoAccessCheckAccepted: T.RepoAccessCheckAccepted;
     ProjectListQuery: T.ProjectListQuery;
     CreateProjectRequest: T.CreateProjectRequest;
     UpdateProjectRequest: T.UpdateProjectRequest;
@@ -684,6 +777,7 @@ type Mirror = Stage2Mirror &
     PutMemberParams: T.PutMemberParams;
     MemberRefParams: T.MemberRefParams;
     GithubCredential: T.GithubCredential;
+    CredentialProjectAccess: T.CredentialProjectAccess;
     CreateGithubCredentialRequest: T.CreateGithubCredentialRequest;
     UpdateGithubCredentialRequest: T.UpdateGithubCredentialRequest;
     UpdateGithubCredentialParams: T.UpdateGithubCredentialParams;

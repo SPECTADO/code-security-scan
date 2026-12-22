@@ -238,6 +238,17 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "external_service",
     "datastore",
     "client",
+    "app",
+    "package",
+  ]);
+  const MapLayer = enumOf("MapLayer", [
+    "client",
+    "entry",
+    "service",
+    "shared",
+    "data_access",
+    "datastore",
+    "external",
   ]);
   const MapEdgeKind = enumOf("MapEdgeKind", [
     "import",
@@ -574,12 +585,17 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     entry_points: req(num),
     sinks: req(num),
     tech: req(arrayOf(str)),
+    layer: nul(MapLayer),
+    hub: req(bool),
+    used_by: req(num),
   });
   const MapEdge = obj("MapEdge", {
     from: req(str),
     to: req(str),
     kind: req(MapEdgeKind),
     weight: req(num),
+    kinds: req(arrayOf(MapEdgeKind)),
+    both_ways: req(bool),
   });
   const MapRoute = obj("MapRoute", {
     node: req(str),
@@ -697,6 +713,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     TechConfidence,
     TechEvidenceKind,
     MapNodeKind,
+    MapLayer,
     MapEdgeKind,
     ProfileWaitingFor,
   ];

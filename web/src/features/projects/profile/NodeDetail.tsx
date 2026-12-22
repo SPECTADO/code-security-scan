@@ -1,8 +1,9 @@
 import { ExternalLinkIcon } from "lucide-react";
-import type { ArchitectureMap, MapNode, ProfileModelLayer } from "@/api/types";
+import type { MapNode, ProfileModelLayer } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { type MessageKey, useI18n } from "@/i18n";
-import { neighbours, repoPathUrl, routesOf } from "./logic";
+import { repoPathUrl, routesOf } from "./logic";
+import { linksOf, type MapModel, totalsOf } from "./mapModel";
 
 function Stat({ label, value }: { label: string; value: number }) {
   const { formatNumber } = useI18n();
@@ -16,26 +17,28 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 /** Everything known about one box of the map: description, numbers, routes, neighbours. */
 export function NodeDetail({
-  map,
+  model,
   node,
   layer,
   repoUrl,
   commit,
   onSelect,
 }: {
-  map: ArchitectureMap;
+  model: MapModel;
   node: MapNode;
   layer: ProfileModelLayer | null;
   repoUrl: string;
   commit: string;
   onSelect: (id: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const desc = layer?.modules.find((m) => m.node_id === node.id);
-  const nb = neighbours(map, node.id);
-  const routes = routesOf(map, node.id);
-  const link = repoPathUrl(repoUrl, commit, node.path);
-  const showStats = node.kind === "module" || node.kind === "group";
+  const nb = linksOf(model, node.id);
+  const routes = routesOf(model.map, node.id);
+  const link = node.path === "." ? null : repoPathUrl(repoUrl, commit, node.path);
+  const container = model.containers.has(node.id);
+  const showStats = container || node.kind === "module" || node.kind === "group";
+  const stats = container ? totalsOf(model, node.id) : node;
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div>
@@ -74,10 +77,10 @@ export function NodeDetail({
 
       {showStats ? (
         <dl className="grid grid-cols-4 gap-2">
-          <Stat label={t("profile.node_files")} value={node.files} />
-          <Stat label={t("profile.node_units")} value={node.units} />
-          <Stat label={t("profile.node_entry_points")} value={node.entry_points} />
-          <Stat label={t("profile.node_sinks")} value={node.sinks} />
+          <Stat label={t("profile.node_files")} value={stats.files} />
+          <Stat label={t("profile.node_units")} value={stats.units} />
+          <Stat label={t("profile.node_entry_points")} value={stats.entry_points} />
+          <Stat label={t("profile.node_sinks")} value={stats.sinks} />
         </dl>
       ) : null}
 
@@ -122,6 +125,12 @@ export function NodeDetail({
         </div>
       ) : null}
 
+      {node.hub ? (
+        <p className="rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2 text-[0.8125rem] leading-5">
+          {t("profile.node_hub_text", { n: formatNumber(node.used_by) })}
+        </p>
+      ) : null}
+
       {(["uses", "usedBy"] as const).map((dir) =>
         nb[dir].length > 0 ? (
           <div key={dir}>
@@ -130,7 +139,7 @@ export function NodeDetail({
             </h4>
             <ul className="mt-1.5 flex flex-wrap gap-1.5">
               {nb[dir].map((x) => (
-                <li key={`${x.node.id}-${x.kind}`}>
+                <li key={x.node.id}>
                   <button
                     type="button"
                     onClick={() => onSelect(x.node.id)}
@@ -138,7 +147,9 @@ export function NodeDetail({
                   >
                     <span className="min-w-0 break-words">{x.node.label}</span>
                     <span className="shrink-0 text-[0.6875rem] text-subtle-foreground">
-                      {t(`profile.edge_${x.kind}` as MessageKey)}
+                      {x.kinds.map((k) => t(`profile.edge_${k}` as MessageKey)).join(", ")}
+                      {x.weight > 1 ? ` · ${formatNumber(x.weight)}` : ""}
+                      {x.bothWays ? " ⇄" : ""}
                     </span>
                   </button>
                 </li>

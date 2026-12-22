@@ -82,6 +82,7 @@ const project: Project = {
   repo_visibility: "private_or_missing",
   repo_visibility_checked_at: "2026-12-01T00:00:00Z",
   scan_ready: true,
+  repo_access: null,
   my_access: "admin",
   created_at: "2026-12-01T00:00:00Z",
   updated_at: "2026-12-01T00:00:00Z",

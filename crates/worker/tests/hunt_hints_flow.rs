@@ -46,6 +46,9 @@ fn node(id: &str, path: &str) -> MapNode {
         entry_points: 0,
         sinks: 0,
         tech: Vec::new(),
+        layer: None,
+        hub: false,
+        used_by: 0,
     }
 }
 

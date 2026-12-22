@@ -78,6 +78,14 @@ export interface Stage2Methods {
     result: S.ThreatModelChangeRequest;
   };
   "verdict_cache.invalidate": { params: T.ProjectIdParams; result: S.VerdictCacheInvalidated };
+  // Archived projects and the repository access check (docs/design/stage2.md § 35.5)
+  "projects.archived.list": {
+    params: T.ArchivedProjectListQuery;
+    result: T.Page<T.ArchivedProject>;
+  };
+  "projects.restore": { params: T.IdParams; result: T.Project };
+  "projects.delete": { params: T.DeleteProjectParams; result: T.ProjectDeleted };
+  "projects.repo_access.check": { params: T.ProjectIdParams; result: T.RepoAccessCheckAccepted };
 }
 
 export const STAGE2_METHOD_NAMES = [
@@ -141,4 +149,8 @@ export const STAGE2_METHOD_NAMES = [
   "threat_models.change_requests.create",
   "threat_models.change_requests.decide",
   "verdict_cache.invalidate",
+  "projects.archived.list",
+  "projects.restore",
+  "projects.delete",
+  "projects.repo_access.check",
 ] as const;

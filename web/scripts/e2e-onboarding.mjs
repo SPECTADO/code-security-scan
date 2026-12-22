@@ -100,6 +100,14 @@ export async function runProfile(h, projectPath) {
   await step("profile: click a node of the map for its panel", async () => {
     await evaluate("document.querySelector('[data-testid=tech-evidence] button')?.click()");
     await evaluate("document.querySelector('[data-testid=architecture-map]').scrollIntoView()");
+    // A map with more than 12 code nodes opens with its top-level boxes only (§ 35.3).
+    await evaluate(
+      "[...document.querySelectorAll('[data-testid=architecture-map] button')].find((b) => /Expand all|Rozbalit vše/.test(b.textContent))?.click()",
+    );
+    await waitFor(
+      "module box",
+      async () => await evaluate("!!document.querySelector(\"[data-node='m-api-routes']\")"),
+    );
     await clickSelector("[data-node='m-api-routes']");
     await waitFor("panel", async () =>
       (

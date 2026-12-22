@@ -247,6 +247,19 @@ pub const SPECS: &[EventSpec] = &[
         project_scoped: true,
         fields: &[("profile_id", F::Uuid, true)],
     },
+    // Repository access check (§ 35.1)
+    EventSpec {
+        name: names::PROJECT_REPO_ACCESS_UPDATED,
+        audience: Project,
+        project_scoped: true,
+        fields: &[],
+    },
+    EventSpec {
+        name: names::GITHUB_CREDENTIAL_ACCESS_UPDATED,
+        audience: Admins,
+        project_scoped: false,
+        fields: &[("credential_id", F::Uuid, true)],
+    },
 ];
 
 /// The schema of `name`; `None` for a name that is not a stage-2 event.

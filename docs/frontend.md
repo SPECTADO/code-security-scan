@@ -114,7 +114,9 @@ web/
                                 places of the assignment, apply request); `GroupEditor`, `ModelDialog`
                                 and `ConnectorDialog` are reused (project overrides, manual add, edit)
       projects/profile/         project Profile tab: technologies, key numbers, SVG architecture map
-                                (layout, pan and zoom in logic.ts; list on a phone), focus areas, model state
+                                (mapModel.ts: v1 maps grouped like v2, containers opened in place,
+                                one line per pair, hubs, layered layout, search; pan and zoom in
+                                logic.ts; list on a phone), focus areas, model state
       admin/scan-settings/      global scan settings (budget, daily limits, sandbox, decision layer,
                                 debug log)
       projects/scanning/        project Settings > Scanning (configuration, Submodules, private
@@ -408,3 +410,20 @@ gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_
   `MOCK_EVAL_TICK_MS=0` freezes it, proposals, decision model) hooks into `stage2-admin.mjs`;
   `scripts/e2e-llm-settings.mjs` walks the page (one fresh mock per run, see its header); unit tests in
   `tests/llm-settings-logic.test.ts` and `tests/llm-scan-models.test.tsx`.
+
+## Repository access, archived projects and the model swap (ADR 0052, ADR 0051, `docs/design/stage2.md` § 35.12)
+
+- `features/projects/repoAccess.ts` holds the pure rules (failing states, plain-reason key,
+  countdown); `RepoAccessCard.tsx` the overview card and the "Check again" button (`RepoAccessCheck`,
+  reused in the scan start dialog). The button follows the server's limit: disabled with a
+  countdown from `next_manual_check_at` or `retry_after_seconds`. Token name, HTTP status and the
+  expiry warning come only in `repo_access.admin` (instance admins); members never see them.
+- The project list has an admin-only "Archived" tab (`ArchivedProjects.tsx`, helpers in
+  `archived.ts`). Deleting for good needs the typed name; the step-up prompt is the app's own
+  (`ReauthDialog`), triggered by the WebSocket client, not by this feature.
+- The assignment table swaps two models of one row by native drag and drop and by move buttons
+  (`moveSeat`). It never changes another row, and the primary place is never left empty. While a
+  model is dragged, the other places of its row show the drop label in their top row, where it
+  covers nothing.
+- Texts: namespace `access` (`i18n/messages/{en,cs}/access.ts`). E2E: `pnpm e2e`-style script
+  `scripts/e2e-access-archive.mjs` (header lists the usage).

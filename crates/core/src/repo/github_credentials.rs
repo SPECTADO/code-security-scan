@@ -19,6 +19,8 @@ pub struct GithubCredentialRow {
     pub expires_at: Option<OffsetDateTime>,
     pub check_status: String,
     pub last_checked_at: Option<OffsetDateTime>,
+    /// The expiry GitHub reported at the last check (§ 35.1).
+    pub reported_expires_at: Option<OffsetDateTime>,
     pub created_by: Option<Uuid>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -30,6 +32,20 @@ pub struct GithubCredentialView {
     pub project_count: u32,
     pub created_by_username: Option<String>,
     pub created_by_display_name: Option<String>,
+    /// Active projects of the credential whose access check fails (§ 35.1), by name.
+    pub failing_projects: Vec<FailingProject>,
+}
+
+/// A project whose access check with the credential fails (`token_invalid` or
+/// `repo_not_visible`).
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct FailingProject {
+    pub credential_id: Uuid,
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub state: String,
+    pub reason: Option<String>,
+    pub checked_at: Option<OffsetDateTime>,
 }
 
 /// Days before `expires_at` when `expiry_warning` turns on.
@@ -42,10 +58,11 @@ pub fn token_hint(token: &str) -> String {
 }
 
 const ROW_COLUMNS: &str = "id, name, description, token_secret_id, token_hint, expires_at, \
-    check_status, last_checked_at, created_by, created_at, updated_at";
+    check_status, last_checked_at, reported_expires_at, created_by, created_at, updated_at";
 
 const VIEW_SELECT: &str = "SELECT g.id, g.name, g.description, g.token_secret_id, g.token_hint,
-        g.expires_at, g.check_status, g.last_checked_at, g.created_by, g.created_at, g.updated_at,
+        g.expires_at, g.check_status, g.last_checked_at, g.reported_expires_at, g.created_by,
+        g.created_at, g.updated_at,
         (SELECT count(*) FROM projects p
           WHERE p.github_credential_id = g.id AND p.archived_at IS NULL) AS project_count,
         u.username AS created_by_username, u.display_name AS created_by_display_name
@@ -68,6 +85,7 @@ impl From<ViewRow> for GithubCredentialView {
             project_count: u32::try_from(v.project_count).unwrap_or(u32::MAX),
             created_by_username: v.created_by_username,
             created_by_display_name: v.created_by_display_name,
+            failing_projects: Vec::new(),
         }
     }
 }
@@ -78,7 +96,9 @@ pub async fn list(pool: &PgPool) -> AppResult<Vec<GithubCredentialView>> {
     let rows: Vec<ViewRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().map(Into::into).collect())
+    let mut views: Vec<GithubCredentialView> = rows.into_iter().map(Into::into).collect();
+    attach_failing(pool, &mut views).await?;
+    Ok(views)
 }
 
 pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Option<GithubCredentialView>> {
@@ -87,7 +107,122 @@ pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Option<GithubCredentialVi
         .bind(id)
         .fetch_optional(pool)
         .await?;
-    Ok(row.map(Into::into))
+    let mut views: Vec<GithubCredentialView> = row.into_iter().map(Into::into).collect();
+    attach_failing(pool, &mut views).await?;
+    Ok(views.pop())
+}
+
+/// Fills `failing_projects` of `views` with one query (index `projects_credential_access_idx`).
+async fn attach_failing(pool: &PgPool, views: &mut [GithubCredentialView]) -> AppResult<()> {
+    if views.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = views.iter().map(|v| v.row.id).collect();
+    let rows: Vec<FailingProject> = sqlx::query_as(
+        "SELECT github_credential_id AS credential_id, id AS project_id, name AS project_name,
+                repo_access_state AS state, repo_access_reason AS reason,
+                repo_access_checked_at AS checked_at
+           FROM projects
+          WHERE github_credential_id = ANY($1) AND archived_at IS NULL
+            AND source_kind = 'github'
+            AND repo_access_state IN ('token_invalid', 'repo_not_visible')
+          ORDER BY lower(name), id",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    for r in rows {
+        if let Some(v) = views.iter_mut().find(|v| v.row.id == r.credential_id) {
+            v.failing_projects.push(r);
+        }
+    }
+    Ok(())
+}
+
+/// What the worker's credential check stores (`GET /user`, § 35.1): the token-level status and
+/// details, the check time and the expiry GitHub reported (kept when the answer reported none,
+/// cleared only when the token is replaced). Returns the status before, or `None` when the
+/// credential is gone or its token was replaced since `token_secret_id` was read.
+pub async fn record_check(
+    conn: &mut PgConnection,
+    id: Uuid,
+    token_secret_id: Uuid,
+    status: &str,
+    details: &serde_json::Value,
+    reported_expires_at: Option<OffsetDateTime>,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "UPDATE github_credentials g SET check_status = $3, check_details = $4,
+                last_checked_at = now(),
+                reported_expires_at = COALESCE($5, g.reported_expires_at)
+           FROM (SELECT id, check_status FROM github_credentials
+                  WHERE id = $1 AND token_secret_id = $2 FOR UPDATE) old
+          WHERE g.id = old.id
+          RETURNING old.check_status",
+    )
+    .bind(id)
+    .bind(token_secret_id)
+    .bind(status)
+    .bind(details)
+    .bind(reported_expires_at)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Stores a reported expiry seen on a repository check (the token is unchanged).
+pub async fn record_reported_expiry(
+    conn: &mut PgConnection,
+    id: Uuid,
+    token_secret_id: Uuid,
+    reported_expires_at: OffsetDateTime,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE github_credentials SET reported_expires_at = $3
+          WHERE id = $1 AND token_secret_id = $2
+            AND reported_expires_at IS DISTINCT FROM $3",
+    )
+    .bind(id)
+    .bind(token_secret_id)
+    .bind(reported_expires_at)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// What the credential check needs: the token's secret id and the entered and reported expiry.
+pub async fn check_target(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> AppResult<Option<(Uuid, Option<OffsetDateTime>, Option<OffsetDateTime>)>> {
+    Ok(sqlx::query_as(
+        "SELECT token_secret_id, expires_at, reported_expires_at FROM github_credentials WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Credentials used by at least one active GitHub project (the daily round checks those).
+pub async fn ids_in_use(conn: &mut PgConnection) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT github_credential_id FROM projects
+          WHERE github_credential_id IS NOT NULL AND archived_at IS NULL AND source_kind = 'github'
+          ORDER BY 1",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Decrypts the token whose secret is `token_secret_id` (the worker's checks: the token read is
+/// exactly the one the stored result is tied to). Never expose through the API.
+pub async fn reveal_token_by_secret(
+    conn: &mut PgConnection,
+    keyring: &Keyring,
+    token_secret_id: Uuid,
+) -> AppResult<String> {
+    let plain = secrets::read(conn, keyring, SecretPurpose::GithubToken, token_secret_id).await?;
+    String::from_utf8(plain)
+        .map_err(|_| AppError::Internal("stored GitHub token is not valid UTF-8".into()))
 }
 
 fn map_write_error(err: sqlx::Error) -> AppError {

@@ -8,6 +8,7 @@ use api_types::github::{
 };
 use api_types::{IdParams, NoParams, OkResponse};
 use app_core::audit::{self, AuditEvent};
+use app_core::domain::jobs::credential_check_job;
 use app_core::repo::github_credentials::{self, GithubCredentialPatch};
 use app_core::{AppError, AppResult, RequestContext};
 use sqlx::PgConnection;
@@ -133,6 +134,8 @@ pub async fn create(
     )
     .await?;
     let checked = store_check(&mut tx, row.id, check.as_ref()).await?;
+    // ADR 0052 (§ 35.1): the worker checks the token (`GET /user`) and every project using it.
+    app_core::jobs::enqueue(&mut *tx, &credential_check_job(row.id)).await?;
     audit::record(
         &mut *tx,
         ctx,
@@ -235,6 +238,9 @@ pub async fn update(
     }
     if token_sent {
         let checked = store_check(&mut tx, id, check.as_ref()).await?;
+        // ADR 0052 (§ 35.1): the old access results were about another token.
+        app_core::repo_access::token_replaced(&mut tx, id).await?;
+        app_core::jobs::enqueue(&mut *tx, &credential_check_job(id)).await?;
         audit::record(
             &mut *tx,
             ctx,

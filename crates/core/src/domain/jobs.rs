@@ -77,6 +77,36 @@ pub const AUTO_SCAN_MAX_ATTEMPTS: i32 = 20;
 /// Most automatic scans queued or running at once, over all projects (no storm, § 31.10).
 pub const AUTO_SCAN_GLOBAL_ACTIVE: i64 = 2;
 
+// --- Repository access check and archived projects (§ 35.1, § 35.2) --------------------------
+
+/// Access check of a project's repository with its assigned GitHub token (ADR 0052, § 35.1),
+/// payload [`ProjectJob`]; queue `default`, `dedupe_key = github.repo_access:<project_id>`.
+/// Enqueued when a project gets a repository or credential, by [`GITHUB_CREDENTIAL_CHECK`] for
+/// every project of the credential, by `scans.start` when the stored failure is older than
+/// [`REPO_ACCESS_RECHECK_SECS`], and by `projects.repo_access.check`. GitHub unreachable fails
+/// the attempt so the queue retries with backoff; every other answer is stored and ends the job.
+pub const GITHUB_REPO_ACCESS: &str = "github.repo_access";
+/// Attempts of a [`GITHUB_REPO_ACCESS`] job (backoff 30 s doubling: about 7 minutes in all).
+pub const REPO_ACCESS_MAX_ATTEMPTS: i32 = 4;
+/// A stored failing access state older than this is checked again when `scans.start` refuses
+/// on it (§ 35.1).
+pub const REPO_ACCESS_RECHECK_SECS: i64 = 600;
+/// Token-level check of a GitHub credential (`GET /user`, § 35.1), payload [`CredentialJob`];
+/// queue `default`, `dedupe_key = github.credential_check:<credential_id>`. Enqueued when a
+/// credential is created or its token replaced, and daily; it then enqueues
+/// [`GITHUB_REPO_ACCESS`] for every active GitHub project that uses the credential.
+pub const GITHUB_CREDENTIAL_CHECK: &str = "github.credential_check";
+/// The daily round (§ 35.1), payload `{}`, `dedupe_key = github.repo_access_daily:<UTC day>`
+/// (enqueued by the scheduler with the maintenance jobs): one [`GITHUB_CREDENTIAL_CHECK`] per
+/// credential.
+pub const GITHUB_REPO_ACCESS_DAILY: &str = "github.repo_access_daily";
+/// Removal of sandbox leftovers of a permanently deleted project (§ 35.2), payload
+/// [`CleanupSandboxesJob`]; queue `default`, `dedupe_key = project.cleanup_sandboxes:<project_id>`.
+pub const PROJECT_CLEANUP_SANDBOXES: &str = "project.cleanup_sandboxes";
+/// Most scan ids one [`PROJECT_CLEANUP_SANDBOXES`] job carries (the scans that ended in the last
+/// 48 hours; older sandboxes are gone through `scan.cleanup` or the broker's 24-hour sweep).
+pub const CLEANUP_SANDBOXES_MAX_SCANS: usize = 200;
+
 /// Job kind of a scan phase: `scan.<phase>` (`scan.source` ... `scan.cleanup`); `None` for the
 /// pseudo phases `queued` and `done`, which have no job.
 pub fn phase_job_kind(phase: ScanPhase) -> Option<String> {
@@ -112,6 +142,23 @@ pub struct TaskJob {
 #[serde(deny_unknown_fields)]
 pub struct ProjectJob {
     pub project_id: Uuid,
+}
+
+/// Payload of `github.credential_check` (§ 35.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialJob {
+    pub credential_id: Uuid,
+}
+
+/// Payload of `project.cleanup_sandboxes` (§ 35.2): the deleted project (for the audit entry)
+/// and at most [`CLEANUP_SANDBOXES_MAX_SCANS`] scan ids, whose sandboxes and source copies are
+/// removed. The project row no longer exists when the job runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupSandboxesJob {
+    pub project_id: Uuid,
+    pub scan_ids: Vec<Uuid>,
 }
 
 /// Payload of `llm.connector_test` and `llm.import_prices`.
@@ -237,6 +284,41 @@ pub fn auto_scan_job(project_id: Uuid, readiness_seq: i32) -> NewJob {
     job
 }
 
+/// The `github.repo_access` job of a project (§ 35.1). The handler always checks the project's
+/// *current* repository and credential, so a skipped duplicate loses nothing.
+pub fn repo_access_job(project_id: Uuid) -> NewJob {
+    let mut job = NewJob::new(GITHUB_REPO_ACCESS, payload(&ProjectJob { project_id }));
+    job.max_attempts = REPO_ACCESS_MAX_ATTEMPTS;
+    job.dedupe_key = Some(format!("{GITHUB_REPO_ACCESS}:{project_id}"));
+    job
+}
+
+/// The `github.credential_check` job of a credential (§ 35.1).
+pub fn credential_check_job(credential_id: Uuid) -> NewJob {
+    let mut job = NewJob::new(
+        GITHUB_CREDENTIAL_CHECK,
+        payload(&CredentialJob { credential_id }),
+    );
+    job.max_attempts = REPO_ACCESS_MAX_ATTEMPTS;
+    job.dedupe_key = Some(format!("{GITHUB_CREDENTIAL_CHECK}:{credential_id}"));
+    job
+}
+
+/// The `project.cleanup_sandboxes` job of a deleted project (§ 35.2); `scan_ids` is cut to
+/// [`CLEANUP_SANDBOXES_MAX_SCANS`].
+pub fn cleanup_sandboxes_job(project_id: Uuid, mut scan_ids: Vec<Uuid>) -> NewJob {
+    scan_ids.truncate(CLEANUP_SANDBOXES_MAX_SCANS);
+    let mut job = NewJob::new(
+        PROJECT_CLEANUP_SANDBOXES,
+        payload(&CleanupSandboxesJob {
+            project_id,
+            scan_ids,
+        }),
+    );
+    job.dedupe_key = Some(format!("{PROJECT_CLEANUP_SANDBOXES}:{project_id}"));
+    job
+}
+
 fn payload<T: Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).expect("job payloads serialise")
 }
@@ -296,6 +378,37 @@ mod tests {
             serde_json::from_value::<ProjectJob>(v.payload).unwrap(),
             ProjectJob { project_id: id }
         );
+    }
+
+    #[test]
+    fn access_check_and_cleanup_jobs_use_the_design_queues_and_keys() {
+        let id = Uuid::nil();
+        let a = repo_access_job(id);
+        assert_eq!(
+            (a.kind.as_str(), a.queue.as_str(), a.max_attempts),
+            (GITHUB_REPO_ACCESS, QUEUE_DEFAULT, REPO_ACCESS_MAX_ATTEMPTS)
+        );
+        assert_eq!(
+            a.dedupe_key.as_deref(),
+            Some(format!("github.repo_access:{id}").as_str())
+        );
+        let c = credential_check_job(id);
+        assert_eq!(
+            (c.kind.as_str(), c.queue.as_str()),
+            (GITHUB_CREDENTIAL_CHECK, QUEUE_DEFAULT)
+        );
+        assert_eq!(
+            serde_json::from_value::<CredentialJob>(c.payload).unwrap(),
+            CredentialJob { credential_id: id }
+        );
+        let many = vec![Uuid::new_v4(); CLEANUP_SANDBOXES_MAX_SCANS + 5];
+        let s = cleanup_sandboxes_job(id, many);
+        assert_eq!(
+            s.dedupe_key.as_deref(),
+            Some(format!("project.cleanup_sandboxes:{id}").as_str())
+        );
+        let p: CleanupSandboxesJob = serde_json::from_value(s.payload).unwrap();
+        assert_eq!(p.scan_ids.len(), CLEANUP_SANDBOXES_MAX_SCANS);
     }
 
     #[test]

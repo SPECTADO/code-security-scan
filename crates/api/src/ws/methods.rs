@@ -192,19 +192,27 @@ ws_methods! {
         "projects.profile.versions" => ops::profile::versions, "member";
         "projects.profile.refresh" => ops::profile::refresh, "project-admin";
         "projects.profile.cancel" => ops::profile::cancel, "project-admin";
+        // Archived projects and the repository access check (§ 35.5)
+        "projects.archived.list" => ops::projects::archived_list, "admin";
+        "projects.restore" => ops::projects::restore, "admin";
+        "projects.delete" => ops::projects::delete, "admin+reauth";
+        "projects.repo_access.check" => ops::repo_access::check, "resolver";
     }
 }
 
 /// Whether `method`'s guards are final but its body still answers `501 not_implemented`
-/// (`docs/design/stage2.md` § 29.2, § 32.13). Each package keeps its own list in its operation
-/// module ([`ops::llm_setup::PENDING`], [`ops::llm_health::PENDING`], [`ops::profile::PENDING`],
-/// [`ops::scans::PENDING`]) and removes a name when the body lands; `tests/stage2_authz.rs` then
-/// requires the method to pass.
+/// (`docs/design/stage2.md` § 29.2, § 32.13, § 35.6). Each package keeps its own list in its
+/// operation module ([`ops::llm_setup::PENDING`], [`ops::llm_health::PENDING`],
+/// [`ops::profile::PENDING`], [`ops::scans::PENDING`], [`ops::projects::PENDING`],
+/// [`ops::repo_access::PENDING`]) and removes a name when the body lands;
+/// `tests/stage2_authz.rs` then requires the method to pass.
 pub fn is_pending(method: &str) -> bool {
     ops::llm_setup::PENDING.contains(&method)
         || ops::llm_health::PENDING.contains(&method)
         || ops::profile::PENDING.contains(&method)
         || ops::scans::PENDING.contains(&method)
+        || ops::projects::PENDING.contains(&method)
+        || ops::repo_access::PENDING.contains(&method)
 }
 
 /// Every method of the catalogue: connection methods first, then [`OPERATIONS`].

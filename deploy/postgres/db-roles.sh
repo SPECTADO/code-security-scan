@@ -21,7 +21,7 @@
 #                   sessions or credentials.
 #
 # Every table gets its privileges by name, here AND in a migration (ADR 0017; since stage 2
-# the latest migration with a GRANT list, migrations/20261221000016_model_failover_and_llm_settings.sql,
+# the latest migration with a GRANT list, migrations/20261222000018_repo_access_and_archived_projects.sql,
 # holds the same list, and
 # crates/core/tests/privileges.rs checks that both copies are identical). There are no default
 # privileges: a table added by a later migration is inaccessible until both name it.
@@ -133,7 +133,7 @@ SELECT format('REVOKE ALL ON %s FROM PUBLIC, scanner_app, scanner_worker', c.oid
 -- The grants of docs/design/stage2.md § 3.9, by table name. Tables that do not exist yet (first
 -- run, before the migrations) are skipped; db-grants applies them after the migrations.
 CREATE TEMP TABLE css_grants (tbl text, role text, privileges text) ON COMMIT DROP;
--- BEGIN GRANTS (identical in migrations/20261221000016_model_failover_and_llm_settings.sql)
+-- BEGIN GRANTS (identical in migrations/20261222000018_repo_access_and_archived_projects.sql)
 INSERT INTO css_grants (tbl, role, privileges) VALUES
   -- scanner_app: api and scanctl --------------------------------------------------
   ('users',                        'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
@@ -165,7 +165,7 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('scan_tasks',                   'scanner_app', 'SELECT'),
   ('scan_submodules',              'scanner_app', 'SELECT'),
   ('llm_calls',                    'scanner_app', 'SELECT, INSERT'),
-  ('llm_call_payloads',            'scanner_app', 'SELECT'),
+  ('llm_call_payloads',            'scanner_app', 'SELECT, DELETE'),
   ('index_snapshots',              'scanner_app', 'SELECT'),
   ('code_files',                   'scanner_app', 'SELECT'),
   ('code_units',                   'scanner_app', 'SELECT'),
@@ -200,13 +200,14 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('project_auto_scans',           'scanner_app', 'SELECT'),
   ('project_profiles',             'scanner_app', 'SELECT'),
   ('project_profile_runs',         'scanner_app', 'SELECT, UPDATE (cancel_requested_at, cancel_requested_by)'),
+  ('repo_access_manual_checks',    'scanner_app', 'SELECT, INSERT'),
   -- scanner_worker: the worker ----------------------------------------------------
   ('jobs',                         'scanner_worker', 'SELECT, INSERT, UPDATE'),
   ('audit_log',                    'scanner_worker', 'INSERT, SELECT (id)'),
   ('master_key_checks',            'scanner_worker', 'SELECT'),
   ('secrets',                      'scanner_worker', 'SELECT'),
-  ('projects',                     'scanner_worker', 'SELECT, UPDATE (repo_visibility, repo_visibility_checked_at, readiness_seq)'),
-  ('github_credentials',           'scanner_worker', 'SELECT'),
+  ('projects',                     'scanner_worker', 'SELECT, UPDATE (repo_visibility, repo_visibility_checked_at, readiness_seq, repo_access_state, repo_access_reason, repo_access_http_status, repo_access_checked_at, repo_access_changed_at)'),
+  ('github_credentials',           'scanner_worker', 'SELECT, UPDATE (check_status, check_details, last_checked_at, reported_expires_at)'),
   ('llm_connectors',               'scanner_worker', 'SELECT, UPDATE (last_test_status, last_test_details, last_tested_at, models_list_status, models_list_error, models_listed_at)'),
   ('llm_models',                   'scanner_worker', 'SELECT, UPDATE (price_input, price_output, price_cache_read, price_cache_write, price_source, price_updated_at, price_as_of, param_sources, evaluation_status, evaluation_reason, evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id, evaluation_version, evaluation_decision_version, evaluated_at)'),
   ('agent_group_configs',          'scanner_worker', 'SELECT'),
@@ -252,7 +253,8 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('scan_model_events',            'scanner_worker', 'SELECT, INSERT'),
   ('project_auto_scans',           'scanner_worker', 'SELECT, INSERT'),
   ('project_profiles',             'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
-  ('project_profile_runs',         'scanner_worker', 'SELECT, INSERT, UPDATE');
+  ('project_profile_runs',         'scanner_worker', 'SELECT, INSERT, UPDATE'),
+  ('repo_access_manual_checks',    'scanner_worker', 'SELECT, DELETE');
 -- END GRANTS
 SELECT format('GRANT %s ON %I TO %I', g.privileges, g.tbl, g.role)
   FROM css_grants g

@@ -20,6 +20,7 @@ import { StartScanDialog } from "@/features/scans/ScansTab";
 import { type MessageKey, useI18n } from "@/i18n";
 import { errorText } from "@/lib/errors";
 import { cn, repoShortName } from "@/lib/utils";
+import { RepoAccessCard } from "./RepoAccessCard";
 import { readinessSteps } from "./readiness";
 
 /**
@@ -537,6 +538,7 @@ export function OverviewTab({
         <LastScanCard project={project} scans={scans} onStart={() => setStarting(true)} />
         {me.user.role === "admin" ? <ApprovalsCard project={project} /> : null}
         <ReadinessCard project={project} memberCount={members.data?.length} />
+        <RepoAccessCard project={project} />
         <TeamCard project={project} members={members} />
       </div>
       {project.my_access !== "reader" ? (

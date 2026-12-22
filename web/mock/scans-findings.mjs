@@ -1786,7 +1786,10 @@ test("quote in customer breaks out of the string", async () => {
     };
     const no = (reason, extra = {}) => ({ ...out, available: false, reason, ...extra });
     if (access(u, project) === "reader") return no("not_allowed");
-    if (!projectView(u, project).scan_ready) return no("project_not_ready");
+    const view = projectView(u, project);
+    if (["token_invalid", "repo_not_visible"].includes(view.repo_access?.state))
+      return no("repository_not_accessible");
+    if (!view.scan_ready) return no("project_not_ready");
     if (cap !== null && used >= cap)
       return no("cap_reached", { retry_after_seconds: secondsToUtcMidnight() });
     if (groups.length > 0) {
@@ -1912,6 +1915,10 @@ test("quote in customer breaks out of the string", async () => {
         throw err(400, "validation_failed", { fields: [{ field: "kind", reason: "not_allowed" }] });
       const a = availabilityOf(u, project, kind);
       if (!a.available) {
+        if (a.reason === "repository_not_accessible")
+          throw err(400, "validation_failed", {
+            fields: [{ field: "repository", reason: "repository_not_accessible" }],
+          });
         if (a.reason === "project_not_ready")
           throw err(400, "validation_failed", {
             fields: [{ field: "credential_required", reason: "required" }],

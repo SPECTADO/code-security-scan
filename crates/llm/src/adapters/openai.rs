@@ -6,7 +6,8 @@
 //!   `max_tokens` from then on (one automatic resend, remembered per connector).
 //! - Tools as `function` tools with `tool_choice: auto`.
 //! - `response_format`: `json_schema` (strict) when the model supports it, else `json_object`;
-//!   the layer validates locally either way.
+//!   the layer validates locally either way. Plain mode (§ 35.5, after a provider refused the
+//!   strict schema as too large) always sends `json_object`. Tools are never sent `strict`.
 //! - `temperature: 0` / `seed` only when the model's flags allow (recorded per call).
 //! - OpenRouter: `usage.cost` (credits, 1 credit = 1 USD) is the provider cost; a 200 answer
 //!   carrying an `error` object, or a choice with `finish_reason: "error"`, is an error.
@@ -17,7 +18,8 @@ use std::sync::atomic::Ordering;
 use serde_json::{Map, Value, json};
 
 use super::{
-    cancellable, error_message, mentions_context_overflow, status_error, transport_error, u64_at,
+    cancellable, error_message, mentions_context_overflow, status_error, strict_refused,
+    transport_error, u64_at,
 };
 use crate::connector::{Connector, ModelSpec, SEED};
 use crate::cost::parse_decimal_scaled;
@@ -37,11 +39,13 @@ impl OpenAiModel {
     }
 }
 
-/// The request body; returns it with whether temperature 0 and the seed were sent.
+/// The request body; returns it with whether temperature 0 and the seed were sent. `plain`:
+/// no strict `json_schema` (plain mode, § 35.5).
 pub(crate) fn build_request(
     spec: &ModelSpec,
     req: &ChatRequest,
     legacy_max_tokens: bool,
+    plain: bool,
 ) -> (Value, bool, bool) {
     let mut messages = Vec::new();
     if !req.system.is_empty() {
@@ -134,7 +138,7 @@ pub(crate) fn build_request(
         body.insert("tool_choice".into(), json!("auto"));
     }
     if let Some(schema) = &req.output_schema {
-        if caps.json_schema {
+        if caps.json_schema && !plain {
             body.insert(
                 "response_format".into(),
                 json!({"type": "json_schema", "json_schema": {"name": "output", "schema": schema, "strict": true}}),
@@ -180,6 +184,20 @@ pub(crate) fn parse_usage(v: &Value) -> Option<Usage> {
 
 fn embedded_error(err: &Value, connector: &Connector) -> LlmError {
     let message = connector.clean(&error_message(Some(&json!({"error": err}))));
+    // § 35.5: a refused strict schema embedded in a success answer (an OpenRouter-style error
+    // object; the provider's text may sit in `metadata.raw`).
+    if matches!(
+        err.get("code").and_then(Value::as_u64),
+        None | Some(400 | 422)
+    ) && crate::strict_schema::mentions_schema_too_large(&err.to_string())
+    {
+        let status = err
+            .get("code")
+            .and_then(Value::as_u64)
+            .and_then(|c| u16::try_from(c).ok())
+            .unwrap_or(400);
+        return strict_refused(status, &message);
+    }
     let code = err.get("code").and_then(Value::as_u64).unwrap_or(502);
     // § 33.2: OpenRouter embeds a 402 (credit exhausted) in a success answer; string codes
     // (`insufficient_quota`, moderation, `model_not_found`) name the class directly.
@@ -317,13 +335,32 @@ impl ChatModel for OpenAiModel {
         req: &ChatRequest,
         cx: &CallContext,
     ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, false).await
+    }
+
+    async fn complete_plain(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+    ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, true).await
+    }
+}
+
+impl OpenAiModel {
+    async fn send(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+        plain: bool,
+    ) -> Result<ChatResponse, LlmError> {
         let c = &self.connector;
         cancellable(cx, async {
             let _permit = c.permits.acquire().await.map_err(|_| LlmError::Cancelled)?;
             let url = c.url("/chat/completions")?;
             let mut legacy = c.legacy_max_tokens.load(Ordering::Relaxed);
             loop {
-                let (body, temperature, seed) = build_request(&self.spec, req, legacy);
+                let (body, temperature, seed) = build_request(&self.spec, req, legacy, plain);
                 let reply = c
                     .http
                     .post_json(&url, c.bearer(), &body)

@@ -1,5 +1,6 @@
 // Pure logic of the project profile tab (docs/design/stage2.md § 31): grouping and ordering of
-// what was detected, the layered layout of the architecture map and its pan/zoom maths, the state
+// what was detected, the pan/zoom maths of the architecture map (its model and layout are in
+// mapModel.ts), the state
 // of the model layer and the cost against the ceiling. Repository text (paths, package names,
 // routes) and model output are untrusted: this file only measures and orders them, it never
 // interprets them.
@@ -8,10 +9,6 @@ import type {
   ArchitectureMap,
   FocusArea,
   LanguageStat,
-  MapEdge,
-  MapEdgeKind,
-  MapNode,
-  MapNodeKind,
   MapRoute,
   ProfileModelStatus,
   ProfileResponse,
@@ -196,68 +193,11 @@ export function repoPathUrl(repoUrl: string, sha: string, path: string | null): 
   return `https://github.com/${m[1]}/${m[2]}/tree/${sha}/${segs.join("/")}`;
 }
 
-// --- map: neighbours, routes, grouping ---------------------------------------------------------
-
-export function nodeById(map: ArchitectureMap): Map<string, MapNode> {
-  return new Map(map.nodes.map((n) => [n.id, n]));
-}
-
-export interface Neighbours {
-  uses: { node: MapNode; kind: MapEdgeKind; weight: number }[];
-  usedBy: { node: MapNode; kind: MapEdgeKind; weight: number }[];
-}
-
-export function neighbours(map: ArchitectureMap, id: string): Neighbours {
-  const by = nodeById(map);
-  const out: Neighbours = { uses: [], usedBy: [] };
-  for (const e of map.edges) {
-    if (e.from === id) {
-      const node = by.get(e.to);
-      if (node) out.uses.push({ node, kind: e.kind, weight: e.weight });
-    } else if (e.to === id) {
-      const node = by.get(e.from);
-      if (node) out.usedBy.push({ node, kind: e.kind, weight: e.weight });
-    }
-  }
-  return out;
-}
+// --- map: routes ------------------------------------------------------------------------------
+// The grouping, edges and layout of the map live in `mapModel.ts`.
 
 export function routesOf(map: ArchitectureMap, id: string): MapRoute[] {
   return map.routes.filter((r) => r.node === id);
-}
-
-/** Nearest ancestor that is a `group` node (a module's component); `null` when it has none. */
-export function groupOf(by: ReadonlyMap<string, MapNode>, n: MapNode): MapNode | null {
-  let cur: MapNode | undefined = n.parent ? by.get(n.parent) : undefined;
-  for (let i = 0; cur && i < 8; i++) {
-    if (cur.kind === "group") return cur;
-    cur = cur.parent ? by.get(cur.parent) : undefined;
-  }
-  return null;
-}
-
-export interface ModuleGroup {
-  group: MapNode | null;
-  modules: MapNode[];
-}
-
-/** Modules by component, for the list view (phones) and the diagram's frames. */
-export function moduleGroups(map: ArchitectureMap): ModuleGroup[] {
-  const by = nodeById(map);
-  const groups = map.nodes.filter((n) => n.kind === "group" && !n.parent);
-  const out: ModuleGroup[] = groups.map((g) => ({ group: g, modules: [] }));
-  const other: ModuleGroup = { group: null, modules: [] };
-  for (const n of map.nodes) {
-    if (n.kind !== "module") continue;
-    const g = groupOf(by, n);
-    const slot = g ? out.find((x) => x.group?.id === g.id) : undefined;
-    (slot ?? other).modules.push(n);
-  }
-  return [...out.filter((g) => g.modules.length > 0), ...(other.modules.length ? [other] : [])];
-}
-
-export function outsideNodes(map: ArchitectureMap, kind: MapNodeKind): MapNode[] {
-  return map.nodes.filter((n) => n.kind === kind);
 }
 
 // --- map: text fitting ------------------------------------------------------------------------
@@ -305,195 +245,6 @@ export function shortPath(path: string, maxChars: number): string {
   return out.length + 2 > maxChars ? `…${out.slice(-(maxChars - 1))}` : `…/${out}`;
 }
 
-// --- map: layered layout -----------------------------------------------------------------------
-
-export const NODE_W = 200;
-export const NODE_H = 64;
-const GAP_X = 28;
-const GAP_Y = 14;
-const PAD = 16;
-const HEADER = 34;
-const ROW_GAP = 92;
-const MAX_ROW_W = 860;
-
-export interface PlacedNode {
-  node: MapNode;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  layer: "clients" | "modules" | "data";
-}
-export interface PlacedFrame {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-export interface PlacedEdge {
-  edge: MapEdge;
-  d: string;
-}
-export interface MapLayout {
-  width: number;
-  height: number;
-  nodes: PlacedNode[];
-  frames: PlacedFrame[];
-  edges: PlacedEdge[];
-  /** Left edge and top of each layer, for the layer captions. */
-  layers: { id: PlacedNode["layer"]; y: number }[];
-}
-
-function edgePath(a: PlacedNode, b: PlacedNode): string {
-  const ax = a.x + a.w / 2;
-  const ay = a.y + a.h / 2;
-  const bx = b.x + b.w / 2;
-  const by = b.y + b.h / 2;
-  const dy = by - ay;
-  if (Math.abs(dy) >= NODE_H * 0.7) {
-    const down = dy > 0;
-    const x1 = ax;
-    const y1 = down ? a.y + a.h : a.y;
-    const x2 = bx;
-    const y2 = down ? b.y : b.y + b.h;
-    const d = Math.max(24, Math.abs(y2 - y1) / 2);
-    const s = down ? 1 : -1;
-    return `M${r(x1)} ${r(y1)} C${r(x1)} ${r(y1 + s * d)} ${r(x2)} ${r(y2 - s * d)} ${r(x2)} ${r(y2)}`;
-  }
-  const right = bx > ax;
-  const x1 = right ? a.x + a.w : a.x;
-  const x2 = right ? b.x : b.x + b.w;
-  const y1 = ay;
-  const y2 = by;
-  const d = Math.max(28, Math.abs(x2 - x1) / 2);
-  const s = right ? 1 : -1;
-  return `M${r(x1)} ${r(y1)} C${r(x1 + s * d)} ${r(y1)} ${r(x2 - s * d)} ${r(y2)} ${r(x2)} ${r(y2)}`;
-}
-const r = (n: number) => Math.round(n * 10) / 10;
-
-/**
- * Layers, top to bottom: clients, the application's modules inside their component frames, then
- * data stores and outside services. Rows of clients and data are ordered by the position of the
- * modules they connect to, so edges stay short. Pure and deterministic.
- */
-export function layoutMap(map: ArchitectureMap): MapLayout {
-  const by = nodeById(map);
-  const placed = new Map<string, PlacedNode>();
-  const frames: PlacedFrame[] = [];
-
-  // --- middle row: components with their modules, wrapped when too wide
-  const groups = moduleGroups(map);
-  const boxes = groups.map((g) => {
-    const n = g.modules.length;
-    const w = NODE_W + PAD * 2;
-    const head = g.group ? HEADER : 0;
-    const h = head + PAD * 2 + n * NODE_H + Math.max(0, n - 1) * GAP_Y;
-    return { g, w, h, head };
-  });
-  let x = 0;
-  let y = 0;
-  let rowH = 0;
-  let midW = 0;
-  const rows: { y: number; h: number }[] = [];
-  for (const b of boxes) {
-    if (x > 0 && x + b.w > MAX_ROW_W) {
-      rows.push({ y, h: rowH });
-      y += rowH + GAP_X;
-      x = 0;
-      rowH = 0;
-    }
-    if (b.g.group) frames.push({ id: b.g.group.id, label: b.g.group.label, x, y, w: b.w, h: b.h });
-    b.g.modules.forEach((m, i) => {
-      placed.set(m.id, {
-        node: m,
-        x: x + PAD,
-        y: y + b.head + PAD + i * (NODE_H + GAP_Y),
-        w: NODE_W,
-        h: NODE_H,
-        layer: "modules",
-      });
-    });
-    x += b.w + GAP_X;
-    rowH = Math.max(rowH, b.h);
-    midW = Math.max(midW, x - GAP_X);
-  }
-  rows.push({ y, h: rowH });
-  const midH = y + rowH;
-
-  // --- top and bottom rows ordered by the centre of what they connect to
-  const centreX = (id: string) => {
-    const p = placed.get(id);
-    return p ? p.x + p.w / 2 : null;
-  };
-  const bary = (n: MapNode): number => {
-    const xs: number[] = [];
-    for (const e of map.edges) {
-      const other = e.from === n.id ? e.to : e.to === n.id ? e.from : null;
-      const cx = other ? centreX(other) : null;
-      if (cx !== null) xs.push(cx);
-    }
-    return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : midW / 2;
-  };
-  const clients = map.nodes.filter((n) => n.kind === "client").sort((a, b) => bary(a) - bary(b));
-  const data = map.nodes
-    .filter((n) => n.kind === "datastore" || n.kind === "external_service")
-    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "datastore" ? -1 : 1) || bary(a) - bary(b));
-  const rowWidth = (k: number) => (k === 0 ? 0 : k * NODE_W + (k - 1) * GAP_X);
-  const width = Math.max(midW, rowWidth(clients.length), rowWidth(data.length), NODE_W);
-
-  const topH = clients.length ? NODE_H : 0;
-  const midY = clients.length ? topH + ROW_GAP : 0;
-  const dataY = midY + midH + (data.length ? ROW_GAP : 0);
-  // shift the middle row to the centre of the widest row
-  const midShift = (width - midW) / 2;
-  for (const f of frames) {
-    f.x += midShift;
-    f.y += midY;
-  }
-  for (const p of placed.values()) {
-    p.x += midShift;
-    p.y += midY;
-  }
-  const place = (list: MapNode[], rowY: number, layer: PlacedNode["layer"]) => {
-    const start = (width - rowWidth(list.length)) / 2;
-    for (const [i, n] of list.entries()) {
-      placed.set(n.id, {
-        node: n,
-        x: start + i * (NODE_W + GAP_X),
-        y: rowY,
-        w: NODE_W,
-        h: NODE_H,
-        layer,
-      });
-    }
-  };
-  place(clients, 0, "clients");
-  place(data, dataY, "data");
-
-  const edges: PlacedEdge[] = [];
-  for (const e of map.edges) {
-    const a = placed.get(e.from);
-    const b = placed.get(e.to);
-    if (a && b) edges.push({ edge: e, d: edgePath(a, b) });
-  }
-  const height = data.length ? dataY + NODE_H : midY + midH;
-  void by;
-  return {
-    width,
-    height,
-    nodes: [...placed.values()],
-    frames,
-    edges,
-    layers: [
-      ...(clients.length ? [{ id: "clients" as const, y: 0 }] : []),
-      { id: "modules" as const, y: midY },
-      ...(data.length ? [{ id: "data" as const, y: dataY }] : []),
-    ],
-  };
-}
-
 // --- pan and zoom ------------------------------------------------------------------------------
 
 export interface View {
@@ -517,7 +268,7 @@ export function zoomAt(v: View, factor: number, cx: number, cy: number): View {
 
 /** The view that shows the whole layout, centred, never magnified past 1:1. */
 export function fitView(
-  layout: Pick<MapLayout, "width" | "height">,
+  layout: { width: number; height: number },
   size: { w: number; h: number },
   margin = 24,
   bottom = margin,
@@ -533,7 +284,7 @@ export function fitView(
 
 /** The view that centres a node (when it is chosen from outside the diagram). */
 export function centreOn(
-  p: Pick<PlacedNode, "x" | "y" | "w" | "h">,
+  p: { x: number; y: number; w: number; h: number },
   v: View,
   size: { w: number; h: number },
 ): View {
@@ -542,9 +293,4 @@ export function centreOn(
     x: size.w / 2 - (p.x + p.w / 2) * v.k,
     y: size.h / 2 - (p.y + p.h / 2) * v.k,
   };
-}
-
-/** Ids of the edges that touch a node, to highlight them. */
-export function touching(edges: readonly PlacedEdge[], id: string): Set<PlacedEdge> {
-  return new Set(edges.filter((e) => e.edge.from === id || e.edge.to === id));
 }

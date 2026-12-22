@@ -264,6 +264,12 @@ export const AUDIT_ACTIONS = [
   "project.profile_model_run",
   "scan.auto_start",
   "scan.auto_skipped",
+  // archived projects and the repository access check (docs/design/stage2.md § 35)
+  "project.restored",
+  "project.deleted",
+  "project.repo_access_check",
+  "project.repo_access_change",
+  "github_credential.check",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

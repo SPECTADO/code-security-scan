@@ -207,6 +207,45 @@ function seed() {
     projects.push(p);
     members.set(p.id, []);
   }
+  const accessSeed = {
+    "payments-api": { state: "ok", reason: null, http_status: 200 },
+    "web-shop": { state: "ok", reason: null, http_status: 200 },
+    "mobile-backend": {
+      state: "repo_not_visible",
+      reason: "missing_permission_or_approval",
+      http_status: 404,
+    },
+    "infra-terraform": { state: "ok", reason: null, http_status: 200 },
+  };
+  for (const p of projects) {
+    const a = accessSeed[p.slug];
+    if (a) p.access = { ...a, checked_at: ago(0.02) };
+  }
+  // Archived projects (administrators only, ADR 0051); the counts are what a delete would remove.
+  const archivedDefs = [
+    ["legacy-portal", "Legacy Portal", "acme/legacy-portal", 41, 212, 0, 0],
+    ["old-mobile-app", "Old Mobile App", "acme/old-mobile-app", 120, 640, 0, 0],
+    ["batch-jobs", "Batch Jobs", "acme/batch-jobs", 9, 31, 1, 0],
+  ];
+  for (const [slug, name, repo, scans, found, active, runs] of archivedDefs) {
+    projects.push({
+      id: randomUUID(),
+      slug,
+      name,
+      description: "",
+      repo_url: `https://github.com/${repo}`,
+      default_branch: "main",
+      stage_url: null,
+      output_language: "en",
+      credential_id: null,
+      archived: true,
+      archived_at: ago(slug === "batch-jobs" ? 1 : 12),
+      counts: { scans, findings: found, active_scans: active, active_profile_runs: runs },
+      created_at: ago(300),
+      updated_at: ago(12),
+    });
+    members.set(projects.at(-1).id, []);
+  }
   const put = (pi, u, level, days) =>
     members
       .get(projects[pi].id)
@@ -347,7 +386,7 @@ function access(u, p) {
 function projectView(u, p) {
   const cred = credentials.find((c) => c.id === p.credential_id);
   // The mock treats acme/* repositories as public (ADR 0039: no token needed).
-  const isPublic = /^https:\/\/github\.com\/acme\//.test(p.repo_url);
+  const isPublic = /^https:\/\/github\.com\/acme\//.test(p.repo_url) && !repoAccessFails(p);
   return {
     id: p.id,
     slug: p.slug,
@@ -360,16 +399,81 @@ function projectView(u, p) {
     github_credential: u.role === "admin" && cred ? { id: cred.id, name: cred.name } : null,
     repo_visibility: isPublic ? "public" : "unknown",
     repo_visibility_checked_at: isPublic ? p.updated_at : null,
-    scan_ready: !!cred || isPublic,
+    scan_ready: cred ? !repoAccessFails(p) : isPublic,
+    repo_access: cred ? repoAccessView(u, p, cred) : null,
     my_access: access(u, p),
     created_at: p.created_at,
     updated_at: p.updated_at,
   };
 }
+// Repository access check (ADR 0052, design § 35.1). `p.access` is the stored result; the mock
+// never calls GitHub: a manual check re-publishes the stored (or `POST /mock/repo-access`) state.
+const MANUAL_PER_MINUTE = 1;
+const MANUAL_PER_HOUR = 10;
+const FAILING_STATES = ["token_invalid", "repo_not_visible"];
+function archivedView(x) {
+  const c = x.counts ?? { scans: 0, findings: 0, active_scans: 0, active_profile_runs: 0 };
+  return {
+    id: x.id,
+    slug: x.slug,
+    name: x.name,
+    repo_url: x.repo_url,
+    archived_at: x.archived_at ?? x.updated_at,
+    scans: c.scans,
+    findings: c.findings,
+    active_scans: c.active_scans,
+    active_profile_runs: c.active_profile_runs,
+    created_at: x.created_at,
+  };
+}
+function repoAccessFails(p) {
+  return FAILING_STATES.includes(p.access?.state);
+}
+function nextManualCheckAt(p) {
+  const checks = p.manual_checks ?? [];
+  const t = Date.now();
+  const lastMinute = checks.filter((x) => t - x < 60000);
+  const lastHour = checks.filter((x) => t - x < 3600000);
+  let at = 0;
+  if (lastMinute.length >= MANUAL_PER_MINUTE) at = Math.max(at, Math.min(...lastMinute) + 60000);
+  if (lastHour.length >= MANUAL_PER_HOUR) at = Math.max(at, Math.min(...lastHour) + 3600000);
+  return at > t ? new Date(at).toISOString() : null;
+}
+function repoAccessView(u, p, cred) {
+  const a = p.access ?? { state: "unchecked", reason: null, checked_at: null, http_status: null };
+  const level = access(u, p);
+  const next = nextManualCheckAt(p);
+  const expiry = cred.reported_expires_at ?? cred.expires_at ?? null;
+  return {
+    state: a.state,
+    reason: a.reason,
+    checked_at: a.checked_at,
+    may_check: level === "resolver" || level === "admin",
+    next_manual_check_at: next,
+    admin:
+      u.role === "admin"
+        ? {
+            credential: { id: cred.id, name: cred.name },
+            http_status: a.http_status,
+            token_expires_at: expiry,
+            expiry_warning: !!expiry && Date.parse(expiry) - Date.now() < 14 * 86400000,
+          }
+        : null,
+  };
+}
 function credentialView(c) {
+  const mine = projects.filter((p) => !p.archived && p.credential_id === c.id);
   return {
     ...c,
-    project_count: projects.filter((p) => !p.archived && p.credential_id === c.id).length,
+    reported_expires_at: c.reported_expires_at ?? null,
+    project_count: mine.length,
+    failing_projects: mine.filter(repoAccessFails).map((p) => ({
+      project_id: p.id,
+      project_name: p.name,
+      state: p.access.state,
+      reason: p.access.reason,
+      checked_at: p.access.checked_at,
+    })),
   };
 }
 
@@ -715,6 +819,22 @@ const REST = {
   },
   // MOCK ONLY (no such endpoint in the product): closes the caller's step-up window, so the
   // headless walk can exercise the re-authentication dialog.
+  // MOCK ONLY: sets the stored access state of a project by slug (and reported token expiry of
+  // its credential), so a walk can show a failing token turning healthy.
+  "POST /mock/repo-access": (req, _res, b) => {
+    requireSession(req, ["full"]);
+    const x = projects.find((y) => y.slug === b.slug);
+    if (!x) throw err(404, "not_found");
+    x.access = {
+      state: b.state,
+      reason: b.reason ?? null,
+      http_status: b.http_status ?? null,
+      checked_at: now(),
+    };
+    x.manual_checks = b.reset_limits ? [] : x.manual_checks;
+    publishProject("project.repo_access.updated", x, { project_id: x.id });
+    return { ok: true };
+  },
   "POST /mock/expire-reauth": (req) => {
     const s = requireSession(req, ["full"]);
     s.reauth_at = 0;
@@ -1831,7 +1951,87 @@ const METHODS = {
     const x = projectFor(u, p.id, "admin");
     publishProject("project.archived", x, { project_id: x.id });
     x.archived = true;
+    x.archived_at = now();
+    x.counts = { scans: 0, findings: 0, active_scans: 0, active_profile_runs: 0 };
     return { ok: true };
+  },
+  "projects.archived.list": ({ u, p }) => {
+    requireAdmin(u);
+    const q = String(p.q ?? "").toLowerCase();
+    const list = projects
+      .filter((x) => x.archived)
+      .filter(
+        (x) =>
+          !q ||
+          x.name.toLowerCase().includes(q) ||
+          x.slug.includes(q) ||
+          x.repo_url.toLowerCase().includes(q),
+      )
+      .sort((a, b) => b.archived_at.localeCompare(a.archived_at))
+      .map((x) => archivedView(x));
+    return page(list, p);
+  },
+  "projects.restore": ({ u, p }) => {
+    requireAdmin(u);
+    const x = projects.find((y) => y.id === p.id && y.archived);
+    if (!x) throw err(404, "not_found");
+    x.archived = false;
+    x.archived_at = null;
+    x.updated_at = now();
+    x.access = undefined; // visibility and access are checked again after a restore
+    publishProject("project.restored", x, { project_id: x.id });
+    return projectView(u, x);
+  },
+  "projects.delete": ({ s, u, p }) => {
+    requireAdmin(u);
+    requireReauth(s);
+    const i = projects.findIndex((y) => y.id === p.id && y.archived);
+    if (i < 0) throw err(404, "not_found");
+    const x = projects[i];
+    const c = x.counts ?? { scans: 0, findings: 0, active_scans: 0, active_profile_runs: 0 };
+    if (c.active_scans > 0)
+      throw err(400, "validation_failed", {
+        fields: [{ field: "project", reason: "scan_active" }],
+      });
+    if (c.active_profile_runs > 0)
+      throw err(400, "validation_failed", {
+        fields: [{ field: "project", reason: "profile_run_active" }],
+      });
+    if (String(p.confirm_name ?? "").trim() !== x.name)
+      throw err(400, "validation_failed", {
+        fields: [{ field: "confirm_name", reason: "mismatch" }],
+      });
+    projects.splice(i, 1);
+    members.delete(x.id);
+    publishAdmin("project.deleted", { project_id: x.id });
+    return { project_id: x.id, scans: c.scans, findings: c.findings };
+  },
+  "projects.repo_access.check": ({ u, p }) => {
+    const x = projectFor(u, p.project_id);
+    const level = access(u, x);
+    if (level === "reader") throw err(403, "forbidden");
+    if (!x.credential_id)
+      throw err(400, "validation_failed", {
+        fields: [{ field: "github_credential", reason: "required" }],
+      });
+    const next = nextManualCheckAt(x);
+    if (next) {
+      const secs = Math.max(1, Math.ceil((Date.parse(next) - Date.now()) / 1000));
+      throw err(429, "too_many_requests", { retry_after_seconds: secs });
+    }
+    x.manual_checks = [...(x.manual_checks ?? []), Date.now()];
+    // The worker answers a little later; the mock keeps the stored result (or the one a test set).
+    setTimeout(() => {
+      x.access = { ...(x.access ?? { state: "unchecked", reason: null, http_status: null }) };
+      x.access.checked_at = now();
+      if (x.access.state === "unchecked") x.access.state = "ok";
+      publishProject("project.repo_access.updated", x, { project_id: x.id });
+    }, 700);
+    return {
+      project_id: x.id,
+      job_id: randomUUID(),
+      next_manual_check_at: new Date(Date.now() + 60000).toISOString(),
+    };
   },
   "projects.members.list": ({ u, p }) =>
     (members.get(projectFor(u, p.project_id).id) ?? []).map(memberView),

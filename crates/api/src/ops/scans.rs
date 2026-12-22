@@ -325,17 +325,28 @@ pub async fn get(
     scan_view_as(state, &row, caller_of(access)).await
 }
 
-/// ADR 0039 (§ 6.1): a project can be scanned when it has a GitHub credential or its repository
-/// was verified public (`bench_local` needs neither). Otherwise the call is refused with
-/// `validation_failed` (`repository`, `credential_required`); when the visibility is `unknown`
-/// a fresh check is queued first (committed on its own, so the refusal does not roll it back)
-/// and the UI updates through `project.repo_visibility.updated`.
+/// ADR 0039, ADR 0052 (§ 6.1, § 35.1): a project can be scanned when it has a GitHub credential
+/// whose access check does not fail, or no credential and a repository verified public
+/// (`bench_local` needs neither). A failing access check (`token_invalid`, `repo_not_visible`)
+/// is refused with `validation_failed` (`repository`, `repository_not_accessible`); when that
+/// result is older than `REPO_ACCESS_RECHECK_SECS` a fresh check is queued first. Otherwise the
+/// call is refused with (`repository`, `credential_required`); when the visibility is `unknown`
+/// a fresh check is queued first. Queued checks are committed on their own, so the refusal does
+/// not roll them back, and the UI updates through the `project.repo_*.updated` events.
 pub(crate) async fn require_repository_access(state: &AppState, project_id: Uuid) -> AppResult<()> {
     let project = repo::projects::find_active(&state.pool, project_id)
         .await?
         .ok_or_else(AppError::not_found)?;
     if project.scan_ready() {
         return Ok(());
+    }
+    if project.access_blocks() {
+        let mut conn = state.pool.acquire().await?;
+        app_core::repo_access::recheck_if_stale(&mut conn, &project).await?;
+        return Err(AppError::invalid_field(
+            "repository",
+            ScanUnavailableReason::RepositoryNotAccessible.as_str(),
+        ));
     }
     if project.source_kind == "github"
         && project.visibility() == api_types::projects::RepoVisibility::Unknown
@@ -540,6 +551,8 @@ pub async fn availability(
         let cap_reached = cap.is_some_and(|c| used >= i64::from(c));
         let reason = if access == api_types::ProjectAccess::Reader {
             Some(ScanUnavailableReason::NotAllowed)
+        } else if project.access_blocks() {
+            Some(ScanUnavailableReason::RepositoryNotAccessible)
         } else if !project.scan_ready() {
             Some(ScanUnavailableReason::ProjectNotReady)
         } else if cap_reached {

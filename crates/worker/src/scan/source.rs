@@ -3,7 +3,9 @@
 //! - GitHub projects: a project **without** a credential re-runs the anonymous visibility check
 //!   first (ADR 0039; `private_or_missing` fails the scan with `repository_not_public`, `unknown`
 //!   with `repository_visibility_unknown`); with a credential the token goes into the clone's
-//!   `http.extraheader` only ([`super::git`]). The tree hash of the checked-out working tree is
+//!   `http.extraheader` only ([`super::git`]); before the clone the token's access to the
+//!   repository is checked fresh (ADR 0052: `token_invalid` or `repo_not_visible` fails the scan
+//!   with `repository_not_accessible`), and a clone GitHub refuses stores `repo_not_visible`. The tree hash of the checked-out working tree is
 //!   recorded in the phase detail; every other replica materialises the pinned commit itself and
 //!   verifies it against that hash before an agent reads a file.
 //! - Benchmark projects (`bench_local`) read `BENCH_APPS_DIR/<bench_app>` directly; the commit
@@ -17,8 +19,8 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use app_core::domain::{
-    AgentGroup, DecisionMode, ProjectSourceKind, RepoVisibility, ScanErrorCode, ScanKind,
-    ScanPhase, SubmoduleMode,
+    AgentGroup, DecisionMode, ProjectSourceKind, RepoAccessState, RepoVisibility, ScanErrorCode,
+    ScanKind, ScanPhase, SubmoduleMode,
 };
 use app_core::repo::projects::{self, ProjectRow};
 use app_core::repo::scans::{self, ScanRow, SubmoduleRow};
@@ -101,7 +103,9 @@ pub trait SourceProvider: Send + Sync {
     ) -> Result<(), SourceError>;
 }
 
-/// The anonymous visibility check of ADR 0039 (production: `RepoVisibilityJob::check_project`).
+/// The GitHub checks before a clone: the anonymous visibility check of ADR 0039 (production:
+/// `RepoVisibilityJob::check_project`) and the access check with the assigned token of ADR 0052
+/// (production: `RepoAccessJob::check_project`).
 #[async_trait::async_trait]
 pub trait VisibilityCheck: Send + Sync {
     /// Checks and stores the project's visibility; `None` when there is nothing to check.
@@ -110,6 +114,17 @@ pub trait VisibilityCheck: Send + Sync {
         pool: &PgPool,
         project_id: Uuid,
     ) -> anyhow::Result<Option<RepoVisibility>>;
+
+    /// Checks and stores the access with the project's assigned credential (§ 35.1); `None`
+    /// when there is nothing to check or no check is wired (the default, used by test fakes).
+    async fn check_access(
+        &self,
+        env: &ScanEnv,
+        project_id: Uuid,
+    ) -> anyhow::Result<Option<RepoAccessState>> {
+        let _ = (env, project_id);
+        Ok(None)
+    }
 }
 
 #[async_trait::async_trait]
@@ -123,6 +138,18 @@ impl VisibilityCheck for crate::repo_visibility::RepoVisibilityJob {
             .check_project(pool, project_id)
             .await?
             .map(|p| p.visibility()))
+    }
+
+    async fn check_access(
+        &self,
+        env: &ScanEnv,
+        project_id: Uuid,
+    ) -> anyhow::Result<Option<RepoAccessState>> {
+        let job = crate::repo_access::RepoAccessJob::github(env.keyring.clone());
+        Ok(job
+            .check_project(&env.pool, project_id)
+            .await?
+            .map(|(o, _)| o.state))
     }
 }
 
@@ -502,6 +529,23 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             }
         }
     }
+    // ADR 0052 (§ 35.1): with a credential, a fresh access check before the clone. Only a
+    // refused token or an invisible repository stops here; GitHub unreachable or rate limited
+    // leaves the decision to the clone.
+    if !anonymous {
+        match env.visibility.check_access(env, project.id).await {
+            Ok(Some(state)) if app_core::repo_access::state_blocks(state) => {
+                return Ok(Outcome::fail(
+                    ScanErrorCode::RepositoryNotAccessible,
+                    "the project's GitHub token cannot read the repository",
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(scan_id = %scan.id, error = %e, "repository access check failed");
+            }
+        }
+    }
     let req = match request_for(env, &project, scan).await {
         Ok(r) => r,
         Err(e) => return Ok(Outcome::fail(ScanErrorCode::CloneFailed, &e.to_string())),
@@ -526,6 +570,11 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     RepoVisibility::PrivateOrMissing,
                 )
                 .await;
+            } else if let Err(e) =
+                crate::repo_access::record_clone_refused(&env.pool, project.id).await
+            {
+                // § 35.1: the token passed the REST check but may not read Contents.
+                tracing::warn!(scan_id = %scan.id, error = %e, "access result not stored");
             }
             tracing::warn!(scan_id = %scan.id, reason = %m, "repository not accessible");
             return Ok(Outcome::fail(
@@ -636,6 +685,11 @@ async fn fetch_pinned_tree(
                     RepoVisibility::PrivateOrMissing,
                 )
                 .await;
+            } else if let Err(e) =
+                crate::repo_access::record_clone_refused(&env.pool, project.id).await
+            {
+                // § 35.1: the token passed the REST check but may not read Contents.
+                tracing::warn!(scan_id = %scan.id, error = %e, "access result not stored");
             }
             tracing::warn!(scan_id = %scan.id, reason = %m, "repository not accessible");
             return Ok(Outcome::fail(

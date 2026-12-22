@@ -57,5 +57,6 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0050](0050-preliminary-threat-model-from-the-profile.md) | Preliminary threat model built from the project profile after the first scan: rule-made skeleton, filled in by the cheap model, approved by the admin |
 | [0051](0051-restoring-and-permanently-deleting-archived-projects.md) | Admins can restore an archived project or delete it for good (step-up, name typed in); audit entries stay |
 | [0052](0052-checking-repository-access-with-the-token.md) | The worker checks that the assigned GitHub token can read the repository; state shown, manual re-check with limits for admin and resolver |
+| [0053](0053-plain-mode-when-a-provider-refuses-a-large-strict-schema.md) | When a provider refuses a large strict schema, the call is resent once on the same model in plain mode with local validation, remembered per connector, model and schema; no health penalty; the evaluation runs the real large schemas (Proposed) |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.

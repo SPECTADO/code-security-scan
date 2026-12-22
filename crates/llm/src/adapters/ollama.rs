@@ -40,7 +40,14 @@ fn tool_name_of<'a>(req: &'a ChatRequest, id: &str) -> Option<&'a str> {
         })
 }
 
-pub(crate) fn build_request(spec: &ModelSpec, req: &ChatRequest) -> (Value, bool, bool) {
+/// The request body; `plain`: `format: "json"` instead of the schema (plain mode, § 35.5).
+/// Ollama compiles the schema locally and has no known size refusal; plain mode is reached only
+/// if a server answers with one of [`crate::strict_schema`]'s phrases.
+pub(crate) fn build_request(
+    spec: &ModelSpec,
+    req: &ChatRequest,
+    plain: bool,
+) -> (Value, bool, bool) {
     let mut messages = Vec::new();
     if !req.system.is_empty() {
         messages.push(json!({"role": "system", "content": req.system}));
@@ -133,7 +140,7 @@ pub(crate) fn build_request(spec: &ModelSpec, req: &ChatRequest) -> (Value, bool
     if let Some(schema) = &req.output_schema {
         body.insert(
             "format".into(),
-            if caps.json_schema {
+            if caps.json_schema && !plain {
                 schema.clone()
             } else {
                 json!("json")
@@ -231,10 +238,29 @@ impl ChatModel for OllamaModel {
         req: &ChatRequest,
         cx: &CallContext,
     ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, false).await
+    }
+
+    async fn complete_plain(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+    ) -> Result<ChatResponse, LlmError> {
+        self.send(req, cx, true).await
+    }
+}
+
+impl OllamaModel {
+    async fn send(
+        &self,
+        req: &ChatRequest,
+        cx: &CallContext,
+        plain: bool,
+    ) -> Result<ChatResponse, LlmError> {
         let c = &self.connector;
         cancellable(cx, async {
             let _permit = c.permits.acquire().await.map_err(|_| LlmError::Cancelled)?;
-            let (body, temperature, seed) = build_request(&self.spec, req);
+            let (body, temperature, seed) = build_request(&self.spec, req, plain);
             let url = c.url("/api/chat")?;
             let reply = c
                 .http

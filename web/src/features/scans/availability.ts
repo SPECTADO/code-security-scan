@@ -3,7 +3,7 @@
 // plain words and, for an administrator, a link to the place that fixes it.
 
 import { useRpc } from "@/api/queries";
-import type { AgentGroup, Project, ScanKindAvailability } from "@/api/types";
+import type { AgentGroup, Project, RepoAccess, ScanKindAvailability } from "@/api/types";
 import type { MessageKey, Vars } from "@/i18n";
 import { formatDuration } from "./logic";
 
@@ -15,7 +15,7 @@ export function useScanAvailability(projectId: string, enabled = true) {
 /** The reason as a sentence, and where an administrator fixes it. */
 export function reasonView(
   a: ScanKindAvailability,
-  project: Pick<Project, "id">,
+  project: Pick<Project, "id"> & { repo_access?: RepoAccess | null },
   isAdmin: boolean,
   t: (k: MessageKey, v?: Vars) => string,
 ): { text: string; fix: { to: string; label: string } | null } | null {
@@ -28,6 +28,17 @@ export function reasonView(
     case "project_not_ready":
       return {
         text: t("scans.unavail.project_not_ready"),
+        fix: isAdmin
+          ? { to: `/projects/${project.id}/settings`, label: t("scans.unavail.fix_project") }
+          : null,
+      };
+    // § 35.1: the assigned token cannot read the repository. The plain reason sits in the
+    // start dialog and on the overview, next to the manual check.
+    case "repository_not_accessible":
+      return {
+        text: project.repo_access
+          ? t("scans.unavail.repository_not_accessible_short")
+          : t("scans.unavail.repository_not_accessible"),
         fix: isAdmin
           ? { to: `/projects/${project.id}/settings`, label: t("scans.unavail.fix_project") }
           : null,

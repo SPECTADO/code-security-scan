@@ -183,6 +183,7 @@ export type ScanUnavailableReason =
   | "no_usable_models"
   | "models_out_of_rotation"
   | "project_not_ready"
+  | "repository_not_accessible"
   | "cap_reached"
   | "scan_active"
   | "not_allowed";
@@ -191,6 +192,7 @@ export const SCAN_UNAVAILABLE_REASON_VALUES: readonly ScanUnavailableReason[] = 
   "no_usable_models",
   "models_out_of_rotation",
   "project_not_ready",
+  "repository_not_accessible",
   "cap_reached",
   "scan_active",
   "not_allowed",
@@ -209,6 +211,7 @@ export type ScanContinueReason =
   | "too_old"
   | "data_pruned"
   | "project_not_ready"
+  | "repository_not_accessible"
   | "cap_reached"
   | "no_connector"
   | "no_usable_models"
@@ -224,6 +227,7 @@ export const SCAN_CONTINUE_REASON_VALUES: readonly ScanContinueReason[] = [
   "too_old",
   "data_pruned",
   "project_not_ready",
+  "repository_not_accessible",
   "cap_reached",
   "no_connector",
   "no_usable_models",

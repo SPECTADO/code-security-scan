@@ -99,13 +99,33 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Kind of an architecture map node (§ 31.6).
+    /// Kind of an architecture map node (§ 31.6). `architecture_map.v2` (§ 35.3) adds `app`
+    /// (a deployable application of a monorepo, `app:<path>`) and `package` (a shared package
+    /// or library, `pkg:<path>`).
     pub enum MapNodeKind {
         Module => "module",
         Group => "group",
         ExternalService => "external_service",
         Datastore => "datastore",
         Client => "client",
+        App => "app",
+        Package => "package",
+    }
+}
+
+crate::wire_enum! {
+    /// Layer of a map node, top to bottom (`architecture_map.v2`, § 35.3): clients, entry
+    /// points (modules with routes or handlers), services (other application code), shared
+    /// code (packages used by several modules), data access (modules that talk to a
+    /// datastore), datastores, outside services.
+    pub enum MapLayer {
+        Client => "client",
+        Entry => "entry",
+        Service => "service",
+        Shared => "shared",
+        DataAccess => "data_access",
+        Datastore => "datastore",
+        External => "external",
     }
 }
 
@@ -205,15 +225,36 @@ pub struct MapNode {
     pub sinks: i32,
     /// Technology ids seen in this node.
     pub tech: Vec<String>,
+    /// `architecture_map.v2` (§ 35.3): the node's layer; absent in v1 maps.
+    #[serde(default)]
+    pub layer: Option<MapLayer>,
+    /// `architecture_map.v2`: a widely used module (at least 6 users through imports or calls,
+    /// and either more than 30 % of all modules or at least 40 % of the modules of its own
+    /// top-level container). Its incoming edges stay in `edges`; the web hides them until the
+    /// hub or the other end is selected.
+    #[serde(default)]
+    pub hub: bool,
+    /// `architecture_map.v2`: modules that use this node (all incoming module edges); 0 in v1
+    /// maps.
+    #[serde(default)]
+    pub used_by: i32,
 }
 
-/// An aggregated edge between two nodes.
+/// An aggregated edge between two nodes. In `architecture_map.v2` (§ 35.3) there is one edge
+/// per pair of nodes: `kind` is the heaviest kind, `kinds` every kind seen, `weight` the sum of
+/// both directions and `both_ways` whether the pair also depends the other way round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapEdge {
     pub from: String,
     pub to: String,
     pub kind: MapEdgeKind,
     pub weight: i32,
+    /// `architecture_map.v2`: every kind of the pair; empty in v1 maps.
+    #[serde(default)]
+    pub kinds: Vec<MapEdgeKind>,
+    /// `architecture_map.v2`: `to` also depends on `from`.
+    #[serde(default)]
+    pub both_ways: bool,
 }
 
 /// An HTTP route (or other entry point) attached to a node.
@@ -236,7 +277,9 @@ pub struct MapOmitted {
     pub routes: i32,
 }
 
-/// The architecture map (`architecture_map.v1`, § 31.6), drawn by the web.
+/// The architecture map (`architecture_map.v1`, § 31.6; `v2` from § 35.3 with layers,
+/// applications and packages, hubs and one edge per pair), drawn by the web. A stored v1 map
+/// still reads: the v2 fields take their defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchitectureMap {
     pub version: i16,

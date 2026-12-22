@@ -143,9 +143,54 @@ fn project() -> Project {
         repo_visibility: RepoVisibility::Public,
         repo_visibility_checked_at: Some(ts()),
         scan_ready: true,
+        repo_access: Some(repo_access()),
         my_access: ProjectAccess::Admin,
         created_at: ts(),
         updated_at: ts(),
+    }
+}
+fn repo_access_admin() -> RepoAccessAdminDetail {
+    RepoAccessAdminDetail {
+        credential: GithubCredentialRef {
+            id: id(4),
+            name: "ci".into(),
+        },
+        http_status: Some(404),
+        token_expires_at: Some(ts()),
+        expiry_warning: true,
+    }
+}
+fn repo_access() -> RepoAccess {
+    RepoAccess {
+        state: RepoAccessState::RepoNotVisible,
+        reason: Some(RepoAccessReason::MissingPermissionOrApproval),
+        checked_at: Some(ts()),
+        may_check: true,
+        next_manual_check_at: Some(ts()),
+        admin: Some(repo_access_admin()),
+    }
+}
+fn credential_project_access() -> CredentialProjectAccess {
+    CredentialProjectAccess {
+        project_id: id(3),
+        project_name: "Web shop".into(),
+        state: RepoAccessState::RepoNotVisible,
+        reason: Some(RepoAccessReason::SsoRequired),
+        checked_at: Some(ts()),
+    }
+}
+fn archived_project() -> ArchivedProject {
+    ArchivedProject {
+        id: id(3),
+        slug: "web-shop".into(),
+        name: "Web shop".into(),
+        repo_url: "https://github.com/example/web-shop".into(),
+        archived_at: ts(),
+        scans: 4,
+        findings: 7,
+        active_scans: 0,
+        active_profile_runs: 0,
+        created_at: ts(),
     }
 }
 fn credential() -> GithubCredential {
@@ -155,10 +200,12 @@ fn credential() -> GithubCredential {
         description: "CI token".into(),
         token_hint: "abcd".into(),
         expires_at: Some(ts()),
+        reported_expires_at: Some(ts()),
         expiry_warning: true,
         check_status: CredentialCheckStatus::Ok,
         last_checked_at: Some(ts()),
         project_count: 1,
+        failing_projects: vec![credential_project_access()],
         created_by: Some(user_ref()),
         created_at: ts(),
         updated_at: ts(),
@@ -362,6 +409,19 @@ fn enums() -> BTreeMap<String, Vec<Value>> {
         Public,
         PrivateOrMissing
     });
+    one!(RepoAccessState {
+        Unchecked,
+        Ok,
+        TokenInvalid,
+        RepoNotVisible,
+        RateLimited,
+        Unreachable
+    });
+    one!(RepoAccessReason {
+        MissingPermissionOrApproval,
+        SsoRequired,
+        TokenExpired
+    });
     one!(SessionState {
         PendingSecondFactor,
         PendingTotpEnrolment,
@@ -552,6 +612,10 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "projects.profile.versions" => ops::profile::versions: ProjectIdParams => Vec<ProfileVersionSummary>;
             "projects.profile.refresh" => ops::profile::refresh: RefreshProfileParams => JobAccepted;
             "projects.profile.cancel" => ops::profile::cancel: ProjectIdParams => OkResponse;
+            "projects.archived.list" => ops::projects::archived_list: ArchivedProjectListQuery => Page<ArchivedProject>;
+            "projects.restore" => ops::projects::restore: IdParams => Project;
+            "projects.delete" => ops::projects::delete: DeleteProjectParams => ProjectDeleted;
+            "projects.repo_access.check" => ops::repo_access::check: ProjectIdParams => RepoAccessCheckAccepted;
             "agent_configs.get" => ops::agent_configs::get: AgentConfigsQuery => AgentConfigsResponse;
             "agent_configs.put" => ops::agent_configs::put: PutAgentConfigParams => AgentGroupConfig;
             "agent_configs.delete_override" => ops::agent_configs::delete_override: DeleteAgentOverrideParams => OkResponse;
@@ -902,6 +966,54 @@ fn types() -> BTreeMap<String, Value> {
         },
     );
     c.add("Project", Rs, project());
+    c.add("RepoAccess", Rs, repo_access());
+    c.add("RepoAccessAdminDetail", Rs, repo_access_admin());
+    c.add("ArchivedProject", Rs, archived_project());
+    c.add(
+        "Page<ArchivedProject>",
+        Rs,
+        Page {
+            items: vec![archived_project()],
+            page: 1,
+            per_page: 50,
+            total: 1,
+        },
+    );
+    c.add(
+        "ArchivedProjectListQuery",
+        Rq,
+        ArchivedProjectListQuery {
+            q: Some("shop".into()),
+            page: Some(1),
+            per_page: Some(50),
+        },
+    );
+    c.add(
+        "DeleteProjectParams",
+        Rq,
+        DeleteProjectParams {
+            id: id(3),
+            confirm_name: "Web shop".into(),
+        },
+    );
+    c.add(
+        "ProjectDeleted",
+        Rs,
+        ProjectDeleted {
+            project_id: id(3),
+            scans: 4,
+            findings: 7,
+        },
+    );
+    c.add(
+        "RepoAccessCheckAccepted",
+        Rs,
+        RepoAccessCheckAccepted {
+            project_id: id(3),
+            job_id: Some(id(9)),
+            next_manual_check_at: ts(),
+        },
+    );
     c.add(
         "Page<Project>",
         Rs,
@@ -965,6 +1077,7 @@ fn types() -> BTreeMap<String, Value> {
     );
     // github credentials
     c.add("GithubCredential", Rs, credential());
+    c.add("CredentialProjectAccess", Rs, credential_project_access());
     c.add(
         "CreateGithubCredentialRequest",
         Rq,

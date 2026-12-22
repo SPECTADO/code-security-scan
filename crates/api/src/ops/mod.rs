@@ -37,6 +37,9 @@ pub mod profile;
 // Model failover (docs/design/stage2.md § 34): put back into rotation.
 pub mod llm_health;
 
+// Repository access check (docs/design/stage2.md § 35.1): the manual check.
+pub mod repo_access;
+
 /// Helpers shared by the stage-2 operations.
 pub(crate) mod common {
     use std::collections::HashMap;

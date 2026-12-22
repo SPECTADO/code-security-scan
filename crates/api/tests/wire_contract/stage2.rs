@@ -1515,6 +1515,7 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         NoUsableModels,
         ModelsOutOfRotation,
         ProjectNotReady,
+        RepositoryNotAccessible,
         CapReached,
         ScanActive,
         NotAllowed
@@ -1529,6 +1530,7 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         TooOld,
         DataPruned,
         ProjectNotReady,
+        RepositoryNotAccessible,
         CapReached,
         NoConnector,
         NoUsableModels,

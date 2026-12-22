@@ -97,10 +97,14 @@ schedules,scans,findings,threat_models}.rs`.
   ceiling 0); everything else comes from the admin's configuration. In order:
   0. **type**: `reverify` is refused with `validation_failed` field `kind` reason `not_allowed`
      (an unknown value is `bad_request`);
-  1. **repository access** (ADR 0039): a GitHub credential or a repository verified public
-     (`bench_local` needs neither), else `validation_failed` field `repository` reason
-     `credential_required`; when the visibility is `unknown`, a fresh check is queued first and
-     committed even though the call is refused;
+  1. **repository access** (ADR 0039, ADR 0052): a GitHub credential whose access check does
+     not fail, or no credential and a repository verified public (`bench_local` needs neither).
+     A failing access check (`token_invalid`, `repo_not_visible`) is refused with
+     `validation_failed` field `repository` reason `repository_not_accessible`; when that result
+     is older than 600 s a fresh `github.repo_access` check is queued first. Without a
+     credential: `validation_failed` field `repository` reason `credential_required`; when the
+     visibility is `unknown`, a fresh check is queued first. Queued checks are committed even
+     though the call is refused;
   2. **daily cap** (D10): at most `manual_scans_per_day` user-started manual scans per project
      per UTC calendar day, full and quick together; tools-only scans have their own
      `tools_only_scans_per_day` (default 24) and do not count toward the first (admins' scans
@@ -118,8 +122,9 @@ schedules,scans,findings,threat_models}.rs`.
 - `scans.availability {project_id}` (member; non-members `not_found`): for each startable type
   (`full`, `quick`, `tools_only`) `{kind, available, reason, group, retry_after_seconds,
   used_today, daily_cap, needs_model}`. `reason` is the first that applies, in this order:
-  `not_allowed` (reader), `project_not_ready` (the repository-access rule of step 1; nothing is
-  queued), `cap_reached` (with `retry_after_seconds`), `no_connector`, `no_usable_models` (with
+  `not_allowed` (reader), `repository_not_accessible` (the access check with the credential
+  fails, § 35.1), `project_not_ready` (the rest of the repository-access rule of step 1; nothing
+  is queued), `cap_reached` (with `retry_after_seconds`), `no_connector`, `no_usable_models` (with
   `group`, the first group without a usable model), `scan_active`; `null` when available.
   `daily_cap` is `null` for administrators (never capped); `used_today` counts the project's
   user-started manual scans under the type's cap since UTC midnight (full and quick share one
@@ -415,3 +420,81 @@ Built (package B2, § 31.15):
 - Catalogue prices: the model catalogue (`2026-12-21`) carries dated list prices for Claude, GPT
   and Gemini models from the vendors' own price pages; `llm_models.import` uses them only when the
   provider's list has no price (`price_source = catalogue`, `price_as_of`).
+
+## Repository access check (`docs/design/stage2.md` § 35.1, ADR 0052)
+
+Built (builder A, § 35.8). Code: `crates/core/src/repo_access.rs`,
+`crates/api/src/ops/repo_access.rs`, `crates/worker/src/repo_access.rs`.
+
+- `Project.repo_access` is `null` without a credential (and for benchmark projects). Every
+  member sees `state` (`unchecked`, `ok`, `token_invalid`, `repo_not_visible`, `rate_limited`,
+  `unreachable`), `reason` (`missing_permission_or_approval`, `sso_required`, `token_expired`),
+  `checked_at`, `may_check` (admin or resolver) and `next_manual_check_at`. Only instance admins
+  get `admin`: the credential, GitHub's HTTP status, the token's expiry (as GitHub reported it,
+  else as entered) and `expiry_warning` (14 days). `scan_ready` is false while the state is
+  `token_invalid` or `repo_not_visible`; the other states do not block (the worker checks again
+  before the clone).
+- `projects.repo_access.check {project_id}` (resolver; readers `forbidden`, non-members
+  `not_found`): queues `github.repo_access`. A project without a credential gives
+  `validation_failed` field `github_credential` reason `required`. At most 1 accepted request a
+  minute and 10 an hour per project, counted in `repo_access_manual_checks` under the project's
+  row lock; beyond that `too_many_requests` with `retry_after_seconds`. A refused request does
+  not count. Answer `RepoAccessCheckAccepted` (`job_id` is `null` when a check was already
+  queued); audit `project.repo_access_check`. The result arrives with the event
+  `project.repo_access.updated`.
+- `GithubCredential` (admins) carries `reported_expires_at` (from the
+  `github-authentication-token-expiration` header), `expiry_warning` on the effective expiry and
+  `failing_projects` (active projects whose state is `token_invalid` or `repo_not_visible`).
+- Resets: a new repository link or credential on a project, and a new token on a credential,
+  put the affected projects back to `unchecked` and queue new checks (`github.repo_access`,
+  `github.credential_check`). Creating a credential queues `github.credential_check`.
+- The worker stores each result only while the project still has the checked repository,
+  credential and token. A changed state or reason writes the system audit entry
+  `project.repo_access_change` and publishes `github_credential.access_updated`. A change of the
+  token's status (`GET /user`) writes `github_credential.check`. No entry, event, log line or
+  answer carries the token.
+
+## Archived projects (`docs/design/stage2.md` § 35.2, ADR 0051)
+
+Built (builder B, § 35.9). Code: `crates/api/src/ops/projects.rs`,
+`crates/core/src/repo/project_archive.rs`, `crates/worker/src/project_cleanup.rs`.
+
+- `projects.archived.list` (instance admin; members and other users get `forbidden`): archived
+  projects, newest `archived_at` first, 50 per page by default (at most 200). `q` is a
+  case-insensitive substring of the name, slug or repository link (`%` and `_` match
+  literally). Each item carries the counts a decision needs: `scans`, `findings`,
+  `active_scans` (queued or running) and `active_profile_runs`.
+- `projects.restore` (instance admin): `not_found` for a missing or live project. Members,
+  scans, findings, threat models and the profile come back unchanged. Every schedule of the
+  project is turned off (`enabled = false`, no next run) until an admin turns it on. The
+  repository visibility and the access check run again (`github.repo_visibility`,
+  `github.repo_access`). A restore starts no scan and is no readiness transition (no automatic
+  first scan). Audit `project.restored` (slug, name, `schedules_disabled`); event
+  `project.restored` `{project_id}` to the project's members and admins.
+- `projects.delete` (instance admin, re-authentication within 10 minutes): checks in this
+  order, with the project row locked:
+  - missing or live project: `not_found`;
+  - a queued or running scan: `validation_failed`, field `project`, reason `scan_active`;
+  - a queued or running profile run: reason `profile_run_active`;
+  - `confirm_name` (trimmed) not exactly the stored name: field `confirm_name`, reason
+    `mismatch`.
+  Then, in one transaction:
+  - the audit entry `project.deleted` (slug, name, repository link, counts of scans and
+    findings) is written; the audit log keeps it and every older entry of the project;
+  - the debug payloads of the project's LLM calls are deleted, and so are the jobs that are not
+    running and name the project, one of its scans or one of its profile runs;
+  - the project row is deleted, and the foreign keys remove every row that belongs to it (scans
+    with their phases, tasks and index data, findings with events, comments, evidence and
+    override requests, threat models and change requests, profile versions and runs, members,
+    schedules, scan configuration, model assignments, private registries with their tokens, and
+    manual access checks);
+  - the LLM calls stay without their link to the scan or the project, so instance spend totals do
+    not change.
+  After the commit the event `project.deleted` `{project_id}` goes to admins. The answer is
+  `ProjectDeleted` (`project_id`, `scans`, `findings`). The slug, name and repository link can be
+  used again at once.
+- Sandboxes and source copies: the scans that ended in the last 48 hours (at most 200) go to one
+  `project.cleanup_sandboxes` job. The worker destroys each sandbox through the broker (a sandbox
+  that is already gone counts as done), removes its own source copy and audits
+  `sandbox.destroy` with `reason` `project_deleted`. Copies on other worker replicas go with their
+  periodic sweep, and the broker removes any sandbox older than 24 hours.

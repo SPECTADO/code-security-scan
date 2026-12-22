@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import type { Project, ScanKindAvailability } from "@/api/types";
+import type { Project, RepoAccess, ScanKindAvailability } from "@/api/types";
 import { useMe } from "@/app/session";
 import { useI18n } from "@/i18n";
 import { reasonView } from "./availability";
@@ -10,7 +10,7 @@ export function UnavailableReason({
   project,
 }: {
   availability: ScanKindAvailability;
-  project: Pick<Project, "id">;
+  project: Pick<Project, "id"> & { repo_access?: RepoAccess | null };
 }) {
   const { t } = useI18n();
   const me = useMe();

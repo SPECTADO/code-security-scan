@@ -113,6 +113,9 @@ pub fn stage2_registry(
     // docs/design/stage2.md § 30.12 and § 31.12
     crate::llm_setup::register(&mut m, &env, &stack);
     crate::profile::register(&mut m, &env, &stack);
+    // docs/design/stage2.md § 35.1 and § 35.2
+    crate::repo_access::register(&mut m, &env);
+    crate::project_cleanup::register(&mut m, &env);
     m
 }
 

@@ -155,7 +155,10 @@ impl Topic {
                 "project.created"
                     | "project.updated"
                     | "project.archived"
+                    | "project.restored"
+                    | "project.deleted"
                     | "project.repo_visibility.updated"
+                    | "project.repo_access.updated"
             ),
             // Stage-2 events (`docs/design/stage2.md` § 21.2) follow their closed schema in
             // `app_core::events`: project events on `project:<id>`, admin events and the
@@ -166,6 +169,7 @@ impl Topic {
                         name,
                         "project.updated"
                             | "project.archived"
+                            | "project.restored"
                             | "project.member.set"
                             | "project.member.removed"
                     ) || app_core::events::spec(name).is_some_and(|s| s.project_scoped))
@@ -1057,5 +1061,40 @@ impl Connection {
             return self.recheck_subscriptions(socket, Some(pid)).await;
         }
         Flow::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(name: &str, audience: Audience, project_id: Option<Uuid>) -> BroadcastEvent {
+        BroadcastEvent {
+            audience,
+            name: name.into(),
+            project_id,
+            data: serde_json::json!({ "project_id": project_id }),
+            occurred_at: time::OffsetDateTime::now_utc(),
+        }
+    }
+
+    /// § 35.2 / `docs/api/ws-protocol.md`: `project.restored` and `project.deleted` reach the
+    /// `projects` topic, `project.restored` also `project:<id>`; the access events of § 35.1
+    /// reach theirs. Without a topic an event is dropped silently.
+    #[test]
+    fn archive_and_access_events_have_a_topic() {
+        let p = Uuid::new_v4();
+        let restored = event("project.restored", Audience::Project(p), Some(p));
+        let deleted = event("project.deleted", Audience::Admins, Some(p));
+        let access = event("project.repo_access.updated", Audience::Project(p), Some(p));
+        let cred = event("github_credential.access_updated", Audience::Admins, None);
+        assert!(Topic::Projects.covers(&restored));
+        assert!(Topic::Projects.covers(&deleted));
+        assert!(Topic::Project(p).covers(&restored));
+        assert!(!Topic::Project(Uuid::new_v4()).covers(&restored));
+        assert!(Topic::Projects.covers(&access));
+        assert!(Topic::Project(p).covers(&access));
+        assert!(Topic::Admin.covers(&cred));
+        assert!(!Topic::Projects.covers(&cred));
     }
 }

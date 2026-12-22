@@ -22,6 +22,9 @@ export function startErrorText(
       return t(kind === "scan" ? "scans.err.cap" : "scans.err.cap_reverify");
     }
     if (e.code === "validation_failed") {
+      if (e.fieldReason("repository") === "repository_not_accessible") {
+        return t("scans.err.repository_not_accessible");
+      }
       const repo = e.fieldReason("repository") ?? e.fieldReason("credential_required");
       if (repo || e.fields.some((f) => f.field === "credential_required")) {
         return t("scans.err.no_access");

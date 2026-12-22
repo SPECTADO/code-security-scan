@@ -176,7 +176,23 @@ export type TechEvidenceKind =
   | "marker"
   | "config_file"
   | "language";
-export type MapNodeKind = "module" | "group" | "external_service" | "datastore" | "client";
+export type MapNodeKind =
+  | "module"
+  | "group"
+  | "external_service"
+  | "datastore"
+  | "client"
+  | "app"
+  | "package";
+/** Layer of a map node, top to bottom (`architecture_map.v2`, § 35.3). */
+export type MapLayer =
+  | "client"
+  | "entry"
+  | "service"
+  | "shared"
+  | "data_access"
+  | "datastore"
+  | "external";
 export type MapEdgeKind = "import" | "call" | "uses_service" | "uses_datastore" | "serves";
 export type ProfileWaitingFor = "project_not_ready" | "first_scan" | "no_scan";
 
@@ -594,13 +610,22 @@ export interface MapNode {
   entry_points: number;
   sinks: number;
   tech: string[];
+  /** `architecture_map.v2` (§ 35.3); `null` in v1 maps. */
+  layer: MapLayer | null;
+  /** v2: a widely used module (rule in § 35.3); its incoming edges stay in `edges`, counted in `used_by`, and the map hides them until the hub or the other end is selected. */
+  hub: boolean;
+  /** v2: modules that use this node; 0 in v1 maps. */
+  used_by: number;
 }
 
+/** v2 (§ 35.3): one edge per pair; `kinds` every kind seen, `both_ways` mutual dependency. */
 export interface MapEdge {
   from: string;
   to: string;
   kind: MapEdgeKind;
   weight: number;
+  kinds: MapEdgeKind[];
+  both_ways: boolean;
 }
 
 export interface MapRoute {
