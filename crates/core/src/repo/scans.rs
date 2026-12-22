@@ -45,6 +45,8 @@ pub struct ScanConfig {
     pub carry_over_first: bool,
     pub llm_debug_log_days: i16,
     pub submodules: SubmoduleMode,
+    /// The targeted-scan ceiling at creation (§ 36.9); 0 in snapshots made before it existed.
+    pub targeted_cost_ceiling_micros: Micros,
 }
 
 impl Default for ScanConfig {
@@ -64,6 +66,7 @@ impl Default for ScanConfig {
             carry_over_first: true,
             llm_debug_log_days: 0,
             submodules: SubmoduleMode::List,
+            targeted_cost_ceiling_micros: 0,
         }
     }
 }
@@ -85,6 +88,7 @@ impl ScanConfig {
             carry_over_first: s.carry_over_first,
             llm_debug_log_days: s.llm_debug_log_days,
             submodules: s.submodules,
+            targeted_cost_ceiling_micros: s.targeted_cost_ceiling_micros,
         }
     }
 
@@ -249,12 +253,18 @@ impl NewScan {
     /// The same scan as another kind: `ScanKind::Quick` for a quick scan (ADR 0040, § 6.8),
     /// which shares the full scan's ceilings, branch and settings. A tools-only scan (ADR 0042,
     /// § 6.9) calls no model, so its cost ceiling is 0 and it has no token ceiling: any
-    /// reservation it attempted would be refused.
+    /// reservation it attempted would be refused. A targeted scan (ADR 0048, § 36.9) has its own
+    /// cost ceiling, `targeted_cost_ceiling_micros` of the settings snapshot (by default half of
+    /// the full-scan ceiling).
     pub fn with_kind(mut self, kind: ScanKind) -> Self {
         self.kind = kind;
         if kind == ScanKind::ToolsOnly {
             self.cost_ceiling_micros = 0;
             self.token_ceiling = None;
+        }
+        if kind == ScanKind::Targeted {
+            self.cost_ceiling_micros =
+                ScanConfig::of(&self.config_snapshot).targeted_cost_ceiling_micros;
         }
         self
     }
@@ -629,10 +639,12 @@ pub async fn count_user_started_since(
     kind: ScanKind,
     since: OffsetDateTime,
 ) -> AppResult<i64> {
-    // Quick and full scans share the manual-scan cap (ADR 0040, § 6.8): both count. Tools-only
-    // scans have their own cap (D10, ADR 0043): they cost no model money.
+    // Quick, targeted and full scans share the manual-scan cap (ADR 0040, § 6.8; D25): all
+    // count. Tools-only scans have their own cap (D10, ADR 0043): they cost no model money.
     let (trigger, kinds): (ScanTrigger, &[&str]) = match kind {
-        ScanKind::Full | ScanKind::Quick => (ScanTrigger::Manual, &["full", "quick"]),
+        ScanKind::Full | ScanKind::Quick | ScanKind::Targeted => {
+            (ScanTrigger::Manual, &["full", "quick", "targeted"])
+        }
         ScanKind::ToolsOnly => (ScanTrigger::Manual, &["tools_only"]),
         ScanKind::Reverify => (ScanTrigger::Reverify, &["reverify"]),
     };

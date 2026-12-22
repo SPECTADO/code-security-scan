@@ -398,9 +398,10 @@ async fn resolve_models(
     // Decision layer (§ 18): with mode `off` the `decision` group is not used at all, so no
     // question is asked (and paid for). `active` runs as `shadow`: the worker records the
     // answers in the first-pass task results but does not reorder yet (§ 29.1 item 26).
-    // A quick scan has no Planner or first pass, so it never asks the decision layer.
+    // A quick or targeted scan has no Planner or first pass, so it never asks the decision
+    // layer (§ 36.1: decision layer off).
     let decision_mode = match scan.config().decision_mode {
-        _ if scan.kind == ScanKind::Quick => {
+        _ if matches!(scan.kind, ScanKind::Quick | ScanKind::Targeted) => {
             snapshot.groups.retain(|g| g.group != AgentGroup::Decision);
             DecisionMode::Off
         }
@@ -416,6 +417,12 @@ async fn resolve_models(
         ScanKind::Reverify => &[AgentGroup::Critic],
         // A quick scan verifies analyser hits and reports (§ 6.8): no hunters.
         ScanKind::Quick => &[AgentGroup::Critic, AgentGroup::Reporter],
+        // A targeted scan adds the pack questions, asked by the hunters (§ 36.1).
+        ScanKind::Targeted => &[
+            AgentGroup::Critic,
+            AgentGroup::Reporter,
+            AgentGroup::Hunters,
+        ],
         ScanKind::ToolsOnly => &[],
     };
     if let Some(g) = needed.iter().find(|g| !snapshot.has(**g)) {

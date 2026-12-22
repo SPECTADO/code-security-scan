@@ -370,6 +370,11 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
     let input: HuntTaskInput =
         serde_json::from_value(task.input.clone()).context("invalid hunt task input")?;
     let class = input.hunt.class;
+    // A question task of a targeted scan (§ 36.9.2 step 5): its check is running now.
+    let check_id = input.hunt.pack_check.as_ref().map(|q| q.check_id.clone());
+    if let Some(id) = &check_id {
+        super::targeted::batch_started(env, scan.id, id).await?;
+    }
     let call = agent_call(env, scan, task.id).await?;
     let out = match call
         .agents
@@ -402,6 +407,17 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
             skipped += 1;
             continue;
         };
+        // § 36.2: a question task proposes flaws of its check only (the agent drops others
+        // too; this holds for every agent implementation).
+        if let Some(q) = &input.hunt.pack_check
+            && !q
+                .cwe
+                .iter()
+                .any(|w| cwe::normalise(w).is_ok_and(|w| w == cwe_id))
+        {
+            skipped += 1;
+            continue;
+        }
         let mut claim = claim.clone();
         claim.cwe = cwe_id;
         claim.title = m.mask(&claim.title).chars().take(300).collect();
@@ -425,10 +441,23 @@ async fn hunt(env: &Arc<ScanEnv>, scan: &ScanRow, task: &TaskRow) -> anyhow::Res
         )
         .await?
         {
-            Registered::Critic(_) => new_critic += 1,
-            Registered::Merged(_) => merged += 1,
+            Registered::Critic(cid) => {
+                new_critic += 1;
+                if let Some(id) = &check_id {
+                    super::targeted::tag_candidate(env, cid, id).await?;
+                }
+            }
+            Registered::Merged(cid) => {
+                merged += 1;
+                if let Some(id) = &check_id {
+                    super::targeted::tag_candidate(env, cid, id).await?;
+                }
+            }
             Registered::Skipped => skipped += 1,
         }
+    }
+    if let Some(id) = &check_id {
+        super::targeted::batch_done(env, scan.id, id, input.hunt.target_units.len()).await?;
     }
     let mut conn = env.pool.acquire().await?;
     let dismissed: Vec<i64> = out.dismissed_hits.iter().map(|d| d.hit_id).collect();

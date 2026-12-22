@@ -4,6 +4,7 @@
 //! - [`build`]: `profile.build`, the model-free layer (detection, map, statistics, fingerprint)
 //!   and the model-layer decision;
 //! - [`describe`]: `profile.describe`, the model layer within the run's ceiling;
+//! - [`prelim`]: the preliminary threat model made from the profile (ADR 0050);
 //! - [`auto_scan`]: `project.auto_scan`, the automatic tools-only scan when a project becomes
 //!   ready.
 //!
@@ -13,6 +14,7 @@ pub mod auto_scan;
 pub mod build;
 pub mod collect;
 pub mod describe;
+pub mod prelim;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

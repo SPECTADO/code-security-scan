@@ -107,6 +107,28 @@ export const threatModel: Record<keyof typeof en, string> = {
   "threat_model.origin_mapping": "Navržena skenem",
   "threat_model.origin_admin_edit": "Upravil administrátor",
   "threat_model.origin_change_request": "Z žádosti o změnu",
+  "threat_model.origin_profile": "Předběžný, z profilu",
+  "threat_model.prelim_title": "Předběžný model hrozeb",
+  "threat_model.prelim_label": "Předběžný, z profilu",
+  "threat_model.prelim_text":
+    "Vytvořeno z profilu projektu (technologie a vstupní body) bez čtení kódu. Není schválený, skeny ho nepovažují za schválený model a žádný prompt pro model ho neobsahuje. Cílený sken podle jeho seznamu hrozeb jen určuje, které kontroly poběží dřív.",
+  "threat_model.prelim_fill_rules": "Vytvořeno pevnými pravidly.",
+  "threat_model.prelim_fill_rules_and_model":
+    "Vytvořeno pevnými pravidly a seřazeno modelem z profilu.",
+  "threat_model.prelim_threats_title": "Pravděpodobné hrozby, nejpravděpodobnější první",
+  "threat_model.prelim_threats_note":
+    "Hrozby označené Model navrhl model. Berte je jako text, ne jako fakt.",
+  "threat_model.prelim_threat_origin_rule": "Pravidlo",
+  "threat_model.prelim_threat_origin_model": "Model",
+  "threat_model.prelim_threat_cwe": "CWE: {cwe}",
+  "threat_model.prelim_no_threats": "Koncept nemá žádné hrozby.",
+  "threat_model.prelim_approve_title": "Schválit předběžný model",
+  "threat_model.prelim_approve_text":
+    "Stane se schváleným modelem hrozeb a skeny podle něj posuzují nálezy. Nejdřív si ho přečtěte, nevznikl z kódu.",
+  "threat_model.prelim_reject_title": "Zamítnout předběžný model",
+  "threat_model.prelim_reject_text":
+    "Pro tuto verzi profilu se znovu nevytvoří. Další plný sken stále navrhne model z kódu.",
+  "threat_model.prelim_content_title": "Co koncept říká",
 
   "threat_model.cr_open": "Navrhnout změnu",
   "threat_model.cr_title": "Navrhnout změnu modelu hrozeb",

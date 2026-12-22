@@ -451,6 +451,7 @@ function settings(extra: Partial<ScanSettings> = {}): ScanSettings {
     reverify_per_day: 20,
     tools_only_scans_per_day: 24,
     profile_ceiling_micros: 2_000_000,
+    targeted_cost_ceiling_micros: null,
     auto_first_scan: true,
     updated_by: null,
     updated_at: "2026-12-01T00:00:00Z",
@@ -528,6 +529,7 @@ function scanConfig(extra: Partial<ProjectScanConfig> = {}): ProjectScanConfig {
     reverify_per_day: null,
     tools_only_scans_per_day: null,
     profile_ceiling_micros: null,
+    targeted_cost_ceiling_micros: null,
     submodules: "list",
     admin: { install_command: null, build_command: null, extra_egress_hosts: [] },
     effective: {
@@ -541,6 +543,7 @@ function scanConfig(extra: Partial<ProjectScanConfig> = {}): ProjectScanConfig {
       reverify_per_day: 20,
       tools_only_scans_per_day: 24,
       profile_ceiling_micros: 2_000_000,
+      targeted_cost_ceiling_micros: 10_000_000,
     },
     decision_gate_passed: false,
     updated_by: null,

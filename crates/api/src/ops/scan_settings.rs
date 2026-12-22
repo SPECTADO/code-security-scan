@@ -96,6 +96,7 @@ fn dto(
         reverify_per_day: row.reverify_per_day,
         tools_only_scans_per_day: row.tools_only_scans_per_day,
         profile_ceiling_micros: row.profile_ceiling_micros,
+        targeted_cost_ceiling_micros: row.targeted_cost_ceiling_micros,
         auto_first_scan: row.auto_first_scan,
         updated_by: user_ref(users, row.updated_by),
         updated_at: row.updated_at,
@@ -125,6 +126,7 @@ fn settings_fields(r: &ScanSettingsRow) -> Map<String, Value> {
         "reverify_per_day": r.reverify_per_day,
         "tools_only_scans_per_day": r.tools_only_scans_per_day,
         "profile_ceiling_micros": r.profile_ceiling_micros,
+        "targeted_cost_ceiling_micros": r.targeted_cost_ceiling_micros,
         "auto_first_scan": r.auto_first_scan,
     });
     match v {
@@ -199,6 +201,13 @@ fn validate_settings(p: &UpdateScanSettingsRequest) -> AppResult<()> {
             .is_none_or(|c| (0..=PROFILE_CEILING_MAX).contains(&c)),
         "profile_ceiling_micros",
         "out_of_range",
+    )
+    .check(
+        p.targeted_cost_ceiling_micros
+            .flatten()
+            .is_none_or(|c| c >= 0),
+        "targeted_cost_ceiling_micros",
+        "out_of_range",
     );
     if let Some(h) = &p.egress_hosts {
         check_hosts(&mut v, "egress_hosts", h, MAX_GLOBAL_EGRESS);
@@ -239,6 +248,7 @@ pub async fn put(
         reverify_per_day: p.reverify_per_day,
         tools_only_scans_per_day: p.tools_only_scans_per_day,
         profile_ceiling_micros: p.profile_ceiling_micros,
+        targeted_cost_ceiling_micros: p.targeted_cost_ceiling_micros,
         auto_first_scan: p.auto_first_scan,
     };
     let mut tx = state.pool.begin().await?;
@@ -349,6 +359,7 @@ async fn project_dto(
         reverify_per_day: eff.reverify_per_day,
         tools_only_scans_per_day: eff.tools_only_scans_per_day,
         profile_ceiling_micros: eff.profile_ceiling_micros,
+        targeted_cost_ceiling_micros: eff.targeted_cost_ceiling_micros,
     };
     let admin_part = |r: Option<&ProjectScanConfigRow>| {
         admin.then(|| ProjectScanConfigAdmin {
@@ -374,6 +385,7 @@ async fn project_dto(
             reverify_per_day: r.reverify_per_day,
             tools_only_scans_per_day: r.tools_only_scans_per_day,
             profile_ceiling_micros: r.profile_ceiling_micros,
+            targeted_cost_ceiling_micros: r.targeted_cost_ceiling_micros,
             submodules: r.submodules,
             admin: admin_part(Some(r)),
             effective,
@@ -397,6 +409,7 @@ async fn project_dto(
             reverify_per_day: None,
             tools_only_scans_per_day: None,
             profile_ceiling_micros: None,
+            targeted_cost_ceiling_micros: None,
             submodules: api_types::settings::SubmoduleMode::List,
             admin: admin_part(None),
             effective,
@@ -496,6 +509,13 @@ fn validate_project(p: &UpdateProjectScanConfigRequest) -> AppResult<()> {
             .is_none_or(|c| (0..=PROFILE_CEILING_MAX).contains(&c)),
         "profile_ceiling_micros",
         "out_of_range",
+    )
+    .check(
+        p.targeted_cost_ceiling_micros
+            .flatten()
+            .is_none_or(|c| c >= 0),
+        "targeted_cost_ceiling_micros",
+        "out_of_range",
     );
     if let Some(h) = &p.extra_egress_hosts {
         check_hosts(&mut v, "extra_egress_hosts", h, MAX_PROJECT_EGRESS);
@@ -543,6 +563,7 @@ fn project_fields(r: Option<&ProjectScanConfigRow>) -> Map<String, Value> {
         "reverify_per_day": r.reverify_per_day,
         "tools_only_scans_per_day": r.tools_only_scans_per_day,
         "profile_ceiling_micros": r.profile_ceiling_micros,
+        "targeted_cost_ceiling_micros": r.targeted_cost_ceiling_micros,
         "submodules": r.submodules,
     });
     match v {
@@ -593,6 +614,7 @@ pub async fn project_put(
         reverify_per_day: req.reverify_per_day,
         tools_only_scans_per_day: req.tools_only_scans_per_day,
         profile_ceiling_micros: req.profile_ceiling_micros,
+        targeted_cost_ceiling_micros: req.targeted_cost_ceiling_micros,
         submodules: req.submodules,
     };
     let mut tx = state.pool.begin().await?;

@@ -52,6 +52,7 @@ export function createStage2AdminMock(ctx) {
   const changeRequests = [];
   let settings = {
     cost_ceiling_micros: 20_000_000,
+    targeted_cost_ceiling_micros: null, // null = half of the full-scan ceiling (§ 36.9)
     token_ceiling: null,
     wall_clock_limit_secs: 21600,
     critic_reserve_pct: 25,
@@ -603,6 +604,7 @@ export function createStage2AdminMock(ctx) {
       row = {
         branch: null,
         cost_ceiling_micros: null,
+        targeted_cost_ceiling_micros: null,
         token_ceiling: null,
         wall_clock_limit_secs: null,
         isolated_tests: null,
@@ -633,6 +635,7 @@ export function createStage2AdminMock(ctx) {
       project_id: p.id,
       branch: r.branch,
       cost_ceiling_micros: r.cost_ceiling_micros,
+      targeted_cost_ceiling_micros: r.targeted_cost_ceiling_micros,
       token_ceiling: r.token_ceiling,
       wall_clock_limit_secs: r.wall_clock_limit_secs,
       isolated_tests: r.isolated_tests,
@@ -655,6 +658,10 @@ export function createStage2AdminMock(ctx) {
       effective: {
         branch: r.branch ?? p.default_branch,
         cost_ceiling_micros: r.cost_ceiling_micros ?? settings.cost_ceiling_micros,
+        targeted_cost_ceiling_micros:
+          r.targeted_cost_ceiling_micros ??
+          settings.targeted_cost_ceiling_micros ??
+          Math.floor((r.cost_ceiling_micros ?? settings.cost_ceiling_micros) / 2),
         token_ceiling: r.token_ceiling ?? settings.token_ceiling,
         wall_clock_limit_secs: r.wall_clock_limit_secs ?? settings.wall_clock_limit_secs,
         isolated_tests: r.isolated_tests ?? settings.isolated_tests_default,
@@ -1297,6 +1304,16 @@ export function createStage2AdminMock(ctx) {
       };
       int("cost_ceiling_micros", 0, 1_000_000_000_000);
       int("reverify_ceiling_micros", 0, 1_000_000_000_000);
+      if ("targeted_cost_ceiling_micros" in p)
+        next.targeted_cost_ceiling_micros =
+          p.targeted_cost_ceiling_micros === null
+            ? null
+            : intIn(
+                p.targeted_cost_ceiling_micros,
+                0,
+                1_000_000_000_000,
+                "targeted_cost_ceiling_micros",
+              );
       if ("token_ceiling" in p)
         next.token_ceiling =
           p.token_ceiling === null ? null : intIn(p.token_ceiling, 1, 1e13, "token_ceiling");
@@ -1356,6 +1373,11 @@ export function createStage2AdminMock(ctx) {
           patch.cost_ceiling_micros === null
             ? null
             : intIn(patch.cost_ceiling_micros, 0, 1e12, "cost_ceiling_micros");
+      if ("targeted_cost_ceiling_micros" in patch)
+        next.targeted_cost_ceiling_micros =
+          patch.targeted_cost_ceiling_micros === null
+            ? null
+            : intIn(patch.targeted_cost_ceiling_micros, 0, 1e12, "targeted_cost_ceiling_micros");
       if ("token_ceiling" in patch)
         next.token_ceiling =
           patch.token_ceiling === null

@@ -56,6 +56,9 @@ import {
   ScanKindChoice,
   ScanStatusBadge,
 } from "./parts";
+import { useStartTargeted, useTargetedPreview } from "./targeted/api";
+import { ScanLadder, TargetedPreviewCard } from "./targeted/Ladder";
+import { type LadderKind, targetedEstimateText } from "./targeted/ladderLogic";
 
 const PAGE = 20;
 const GRID =
@@ -89,33 +92,45 @@ export function StartScanDialog({
   const recent = useRpc("scans.list", { project_id: project.id, limit: 50 }, { enabled: open });
   const availability = useScanAvailability(project.id, open);
   const continuable = availability.data?.continuable ?? null;
-  const [picked, setPicked] = useState<ChoosableKind | null>(null);
+  const [picked, setPicked] = useState<LadderKind | null>(null);
+  // Resolvers get the preview and so the four-step ladder (stage2.md section 36). A reader is
+  // refused the preview and keeps the three plain types.
+  const preview = useTargetedPreview(project.id, open);
+  const ladder = preview.data ?? null;
   // Until the person chooses, the first type that can be started is selected.
-  const kind = picked ?? firstAvailable(availability.data?.kinds, "full");
-  const here = availabilityOf(availability.data?.kinds, kind);
-  const toolsOnly = kind === "tools_only";
+  const base = firstAvailable(availability.data?.kinds, "full");
+  const wanted = picked ?? base;
+  const targeted = ladder !== null && wanted === "targeted";
+  const kind: ChoosableKind = wanted === "targeted" ? base : wanted;
+  // The daily cap of a targeted scan is the one of the quick scan (the two share the daily cap).
+  const here = availabilityOf(availability.data?.kinds, targeted ? "quick" : kind);
+  const blocked = targeted ? ladder?.available === false : here?.available === false;
+  const toolsOnly = !targeted && kind === "tools_only";
   // The estimate is the cost of the last scan of the chosen type: a quick scan costs far less.
   const lastFull = recent.data?.items.find((s) => s.kind === kind && s.status !== "queued");
   const lastScan = useRpc("scans.get", { id: lastFull?.id ?? "" }, { enabled: open && !!lastFull });
   const estimate = readEstimate(lastScan.data?.estimate ?? null);
-  const start = useRpcMutation("scans.start", {
-    onSuccess: (scan) => {
-      toast(t("scans.started"));
-      onOpenChange(false);
-      navigate(`/projects/${project.id}/scans/${scan.id}`);
-    },
-  });
+  const started = (scan: { id: string }) => {
+    toast(t("scans.started"));
+    onOpenChange(false);
+    navigate(`/projects/${project.id}/scans/${scan.id}`);
+  };
+  const start = useRpcMutation("scans.start", { onSuccess: started });
+  const startTargeted = useStartTargeted(started);
+  const busy = start.isPending || startTargeted.isPending;
   const eff = config.data?.effective;
   const close = (o: boolean) => {
     if (!o) {
       start.reset();
+      startTargeted.reset();
       setPicked(null);
     }
     onOpenChange(o);
   };
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    start.mutate({ project_id: project.id, kind });
+    if (targeted) startTargeted.mutate({ project_id: project.id });
+    else start.mutate({ project_id: project.id, kind });
   };
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -146,15 +161,27 @@ export function StartScanDialog({
                 <RepoAccessSummary project={project} compact />
               </Alert>
             ) : null}
-            <ScanKindChoice
-              name="scan-kind"
-              value={kind}
-              onChange={setPicked}
-              project={project}
-              availability={availability.data?.kinds}
-              loading={availability.isPending}
-              failed={availability.isError}
-            />
+            {ladder ? (
+              <ScanLadder
+                name="scan-kind"
+                value={wanted}
+                onChange={setPicked}
+                project={project}
+                availability={availability.data?.kinds}
+                preview={ladder}
+              />
+            ) : (
+              <ScanKindChoice
+                name="scan-kind"
+                value={kind}
+                onChange={setPicked}
+                project={project}
+                availability={availability.data?.kinds}
+                loading={availability.isPending}
+                failed={availability.isError}
+              />
+            )}
+            {targeted && ladder ? <TargetedPreviewCard preview={ladder} /> : null}
             <dl className="divide-y divide-border rounded-lg border border-border text-sm">
               <div className="flex items-start justify-between gap-4 px-3 py-2.5">
                 <dt className="text-muted-foreground">{t("scans.start_branch")}</dt>
@@ -172,17 +199,25 @@ export function StartScanDialog({
                   <div className="flex items-start justify-between gap-4 px-3 py-2.5">
                     <dt className="text-muted-foreground">{t("scans.start_ceiling")}</dt>
                     <dd className="tabular-nums">
-                      {eff ? formatUsd(eff.cost_ceiling_micros, locale) : "…"}
+                      {targeted && ladder
+                        ? formatUsd(ladder.ceiling_micros, locale)
+                        : eff
+                          ? formatUsd(eff.cost_ceiling_micros, locale)
+                          : "…"}
                     </dd>
                   </div>
                   <div className="flex items-start justify-between gap-4 px-3 py-2.5">
-                    <dt className="text-muted-foreground">{t("scans.start_estimate")}</dt>
+                    <dt className="text-muted-foreground">
+                      {t(targeted ? "targeted.start_estimate_basis" : "scans.start_estimate")}
+                    </dt>
                     <dd className="text-right tabular-nums">
-                      {estimate?.costMicros != null
-                        ? formatUsd(estimate.costMicros, locale)
-                        : lastFull && lastScan.isPending
-                          ? "…"
-                          : t("scans.start_no_estimate")}
+                      {targeted && ladder
+                        ? (targetedEstimateText(ladder, t, locale) ?? t("scans.start_no_estimate"))
+                        : estimate?.costMicros != null
+                          ? formatUsd(estimate.costMicros, locale)
+                          : lastFull && lastScan.isPending
+                            ? "…"
+                            : t("scans.start_no_estimate")}
                     </dd>
                   </div>
                 </>
@@ -202,17 +237,18 @@ export function StartScanDialog({
             {start.error ? (
               <Alert tone="error">{startErrorText(t, start.error, "scan", kind)}</Alert>
             ) : null}
+            {startTargeted.error ? (
+              <Alert tone="error">
+                {startErrorText(t, startTargeted.error, "scan", "targeted")}
+              </Alert>
+            ) : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="secondary" type="button" onClick={() => close(false)}>
               {t("common.cancel")}
             </Button>
-            <Button
-              type="submit"
-              disabled={start.isPending || here?.available === false}
-              aria-busy={start.isPending}
-            >
-              {start.isPending ? <Spinner /> : <PlayIcon />} {t("scans.start")}
+            <Button type="submit" disabled={busy || blocked} aria-busy={busy}>
+              {busy ? <Spinner /> : <PlayIcon />} {t("scans.start")}
             </Button>
           </DialogFooter>
         </form>

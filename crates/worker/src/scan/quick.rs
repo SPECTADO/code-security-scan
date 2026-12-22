@@ -129,22 +129,42 @@ pub fn rules_of_class(hits: &[AnalyserHitRow], cwe_class: &str, file_path: &str)
     set.into_iter().collect()
 }
 
-/// Whether a finding with `rules` is covered by tools that completed (`done_tools`).
+/// Whether a finding with `rules` is covered by tools that completed (`done_tools`). A pack
+/// rule (`semgrep:css.pack.*`, § 36.9) covers only when that exact rule ran in the scan: its
+/// hits are kept only by a targeted scan whose pack applies, so semgrep completing is not
+/// enough.
 pub fn covered_by(rules: &[String], done_tools: &BTreeSet<String>) -> bool {
     rules.iter().any(|r| {
-        r.split_once(':')
-            .is_some_and(|(tool, _)| done_tools.contains(tool))
+        r.split_once(':').is_some_and(|(tool, rule)| {
+            if super::targeted::is_pack_rule(rule) {
+                done_tools.contains(r)
+            } else {
+                done_tools.contains(tool)
+            }
+        })
     })
 }
 
-/// The tools whose run completed in `scan`.
+/// The tools whose run completed in `scan`, plus `semgrep:<rule>` for every pack rule whose
+/// hits the scan kept (a targeted scan's checks whose rule part ran, § 36.9).
 pub async fn done_tools(env: &ScanEnv, scan_id: uuid::Uuid) -> anyhow::Result<BTreeSet<String>> {
-    Ok(hits_repo::runs(&env.pool, scan_id)
+    let mut done: BTreeSet<String> = hits_repo::runs(&env.pool, scan_id)
         .await?
         .into_iter()
         .filter(|r| r.status == AnalyserRunStatus::Done)
         .map(|r| r.tool.as_str().to_owned())
-        .collect())
+        .collect();
+    if done.contains(AnalyserTool::Semgrep.as_str()) {
+        let pack_rules: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r FROM scan_checks, unnest(rule_ids) AS r \
+             WHERE scan_id = $1 AND rule_hits IS NOT NULL AND starts_with(r, 'css.pack.')",
+        )
+        .bind(scan_id)
+        .fetch_all(&env.pool)
+        .await?;
+        done.extend(pack_rules.into_iter().map(|r| format!("semgrep:{r}")));
+    }
+    Ok(done)
 }
 
 /// D6 for a quick scan: may it change `f`? Only when an analyser that completed in this scan
@@ -620,6 +640,24 @@ mod tests {
         assert!(!covered_by(&["gosec:G101".into()], &done));
         assert!(!covered_by(&[], &done));
         assert!(!covered_by(&["semgrep".into()], &done));
+        // A pack rule needs that rule to have run, not just semgrep.
+        assert!(!covered_by(
+            &["semgrep:css.pack.express.static-root".into()],
+            &done
+        ));
+        let with_pack: BTreeSet<String> = [
+            "semgrep".to_owned(),
+            "semgrep:css.pack.express.static-root".to_owned(),
+        ]
+        .into();
+        assert!(covered_by(
+            &["semgrep:css.pack.express.static-root".into()],
+            &with_pack
+        ));
+        assert!(!covered_by(
+            &["semgrep:css.pack.express.trust-proxy-any".into()],
+            &with_pack
+        ));
     }
 
     #[test]

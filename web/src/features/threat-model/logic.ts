@@ -277,3 +277,18 @@ export function describeOp(
   } else title = op.item_id ?? "";
   return { op: op.op, section: op.section, title };
 }
+
+/** The preliminary draft made from the profile (ADR 0050), when it is the version to show. */
+export function isPreliminary(v: {
+  status: ThreatModelVersionSummary["status"];
+  origin: ThreatModelVersionSummary["origin"];
+}): boolean {
+  return v.status === "draft" && v.origin === "profile";
+}
+
+/** The newest preliminary draft of a version list. */
+export function preliminaryDraft(
+  versions: readonly ThreatModelVersionSummary[],
+): ThreatModelVersionSummary | undefined {
+  return [...versions].filter(isPreliminary).sort((a, b) => b.version_no - a.version_no)[0];
+}

@@ -79,6 +79,9 @@ export function reasonView(
         ),
         fix: isAdmin ? { to: "/admin/llm", label: t("scans.unavail.fix_rotation") } : null,
       };
+    // § 36.4: targeted scans only (the preview carries it); settings cannot fix it.
+    case "no_pack_applies":
+      return { text: t("targeted.unavail.no_pack_applies"), fix: null };
   }
 }
 

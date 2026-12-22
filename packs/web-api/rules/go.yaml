@@ -1,0 +1,58 @@
+# Go rules of the web-api pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048). Framework
+# neutral; the go-http pack has the net/http, chi and gin specifics. Same conventions as
+# analysers/semgrep. Test cases are in go.go.
+rules:
+  - id: css.pack.web-api.cors-credentials-any-origin-go
+    languages: [go]
+    severity: ERROR
+    message: CORS lets any origin read responses together with credentials (a wildcard origin or an origin function that always allows, with credentials on). The library then echoes the caller's origin, so any website can read the signed-in user's data. Check that the origin comes from a fixed allow list.
+    metadata:
+      cwe: ["CWE-942"]
+      category: configuration
+    pattern-either:
+      - pattern: 'cors.Options{..., AllowedOrigins: []string{..., "*", ...}, AllowCredentials: true, ...}'
+      - pattern: 'cors.Options{..., AllowCredentials: true, AllowedOrigins: []string{..., "*", ...}, ...}'
+      - pattern: 'cors.Options{..., AllowCredentials: true, AllowOriginFunc: func($O string) bool { return true }, ...}'
+      - pattern: 'cors.Options{..., AllowOriginFunc: func($O string) bool { return true }, AllowCredentials: true, ...}'
+
+  - id: css.pack.web-api.body-read-without-limit
+    languages: [go]
+    severity: INFO
+    message: The whole request body is read into memory without a size limit, so one large request can use all the memory. Wrap the body with http.MaxBytesReader first.
+    metadata:
+      cwe: ["CWE-770"]
+      category: availability
+    patterns:
+      - pattern-either:
+          - pattern: io.ReadAll($R.Body)
+          - pattern: ioutil.ReadAll($R.Body)
+      - pattern-not-inside: |
+          $R.Body = http.MaxBytesReader(...)
+          ...
+      - pattern-not-inside: |
+          $X := http.MaxBytesReader(...)
+          ...
+
+  - id: css.pack.web-api.error-text-to-client
+    languages: [go]
+    severity: WARNING
+    message: The text of an internal error is sent to the client. Database and system errors name tables, file paths and hosts. Send a generic message with a correlation id and log the details.
+    metadata:
+      cwe: ["CWE-209"]
+      category: information-exposure
+    pattern-either:
+      - pattern: http.Error($W, $E.Error(), $CODE)
+      - pattern: $W.Write([]byte($E.Error()))
+      - pattern: fmt.Fprint($W, $E)
+      - pattern: fmt.Fprintf($W, "...", ..., $E.Error(), ...)
+
+  - id: css.pack.web-api.debug-interface-on-go
+    languages: [go]
+    severity: INFO
+    message: A debugging aid is switched on in the code. The pprof package registers profiling routes on the default mux, and the Gin debug mode prints route and request details. Check that they are off, or bound to a private listener, in production.
+    metadata:
+      cwe: ["CWE-489"]
+      category: configuration
+    pattern-either:
+      - pattern-regex: '(?m)^\s*(import\s+)?_\s+"net/http/pprof"'
+      - pattern: gin.SetMode(gin.DebugMode)

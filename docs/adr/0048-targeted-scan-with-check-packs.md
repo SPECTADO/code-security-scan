@@ -46,3 +46,14 @@ Details decided by Claude, told to the owner without objection:
   only; nothing from that repository is installed or run.
 - A new scan kind touches the scan-kind enumeration, caps, availability, continuation and the
   scan detail.
+
+## Update 2026-12-22 (default cost ceiling, decided by Claude as lead, open to revision)
+
+- The default ceiling of a targeted scan is half of the full-scan ceiling (with the shipped
+  default of USD 20, that is USD 10). It follows the full-scan ceiling of the project until an
+  administrator sets its own value, globally or per project (`targeted_cost_ceiling_micros`,
+  `docs/design/stage2.md` § 36.9). The owner accepted this default for the first build; it can
+  be changed without a new decision.
+- Packs are embedded into the binaries at build time (`crates/core/build.rs`), like the profile
+  rules. Their semgrep rules ship as files next to the base rules for the sandbox; a scan keeps
+  only the hits of the packs that apply to it (§ 36.9).

@@ -9,6 +9,11 @@ The design of this project was informed by the open-source projects ARTEX (AGPL-
 OpenAnt by Knostic (Apache-2.0). No code or text from ARTEX has been copied. No code or text from
 OpenAnt has been copied so far.
 
+Some checks of the check packs in packs/ started as ideas in the checklists of
+SnailSploit/claude-red (MIT, https://github.com/SnailSploit/claude-red). They were rewritten in
+our own words; no text was copied. Each pack's NOTICE.md names the checks and carries that
+repository's copyright line and the MIT permission notice.
+
 Third-party tools
 
 The scan sandbox runs these tools unmodified from their official container images, pinned by

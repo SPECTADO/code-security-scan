@@ -433,9 +433,11 @@ export async function runScansAndFindings(h, projectPath) {
         throw new Error("the reason is missing");
       if (!text.includes("Set up LLM connectors")) throw new Error("the admin link is missing");
       const disabled = await evaluate(
-        "[...document.querySelectorAll(\"input[name='scan-kind']\")].map((r) => r.disabled).join()",
+        "[...document.querySelectorAll(\"input[name='scan-kind']\")].map((r) => r.value + ':' + r.disabled).sort().join()",
       );
-      if (disabled !== "true,true,false") throw new Error(`radios disabled: ${disabled}`);
+      // The ladder (section 36.1) has four kinds; without a provider only tools-only runs.
+      if (disabled !== "full:true,quick:true,targeted:true,tools_only:false")
+        throw new Error(`radios disabled: ${disabled}`);
       const checked = await evaluate(
         "document.querySelector(\"input[name='scan-kind']:checked\")?.value",
       );
@@ -457,9 +459,11 @@ export async function runScansAndFindings(h, projectPath) {
     await clickText("Start scan");
     await waitFor("dialog", has("Scans of this type"));
     const disabled = await evaluate(
-      "[...document.querySelectorAll(\"input[name='scan-kind']\")].map((r) => r.disabled).join()",
+      "[...document.querySelectorAll(\"input[name='scan-kind']\")].map((r) => r.value + ':' + r.disabled).sort().join()",
     );
-    if (disabled !== "false,false,false") throw new Error(`radios still disabled: ${disabled}`);
+    // Targeted also needs a pack that fits the project (no_pack_applies), so it is not asserted.
+    if (!["full:false", "quick:false", "tools_only:false"].every((x) => disabled.includes(x)))
+      throw new Error(`radios still disabled: ${disabled}`);
     await clickText("Cancel");
   });
 

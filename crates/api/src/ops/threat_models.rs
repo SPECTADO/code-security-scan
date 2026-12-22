@@ -201,6 +201,9 @@ fn version_dto(
         decided_by: user_ref(users, r.decided_by),
         decided_at: r.decided_at,
         decision_note: r.decision_note.clone(),
+        threats: r.threat_list(),
+        profile_version_id: r.profile_version_id,
+        preliminary_fill: r.preliminary_fill,
         created_at: r.created_at,
     })
 }
@@ -266,8 +269,9 @@ fn note(field: &str, n: Option<&str>) -> AppResult<Option<String>> {
     Ok(Some(n.to_owned()))
 }
 
-/// `threat_models.get` — member. The approved version by default (the newest proposal while
-/// none was ever approved); `version_id` must belong to the project.
+/// `threat_models.get` — member. The approved version by default (else the pending proposal,
+/// else the preliminary draft from the profile, § 36.5); `version_id` must belong to the
+/// project.
 pub async fn get(
     state: &AppState,
     who: &Authenticated,
@@ -281,9 +285,12 @@ pub async fn get(
         Some(id) => version_of(state, project_id, id).await?,
         None => match tm::approved(&state.pool, project_id).await? {
             Some(v) => v,
-            None => tm::proposed(&state.pool, project_id)
-                .await?
-                .ok_or_else(AppError::not_found)?,
+            None => match tm::proposed(&state.pool, project_id).await? {
+                Some(v) => v,
+                None => tm::preliminary(&state.pool, project_id)
+                    .await?
+                    .ok_or_else(AppError::not_found)?,
+            },
         },
     };
     version_view(state, &row).await

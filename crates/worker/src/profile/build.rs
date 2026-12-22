@@ -119,6 +119,10 @@ pub async fn build(
             (row, false)
         }
     };
+    // The preliminary threat model (ADR 0050): rules only, no cost. A failure never fails the job.
+    if let Err(e) = super::prelim::ensure(pool, &row).await {
+        tracing::warn!(error = %e, project_id = %p.project_id, "preliminary threat model not made");
+    }
     // A new version decides when `model_layer`; an unchanged one only on a manual refresh.
     let decide_now = p.model_layer && (was_created || p.trigger == ProfileRunTrigger::Manual);
     let status = if decide_now {

@@ -2,7 +2,8 @@
 //! reasons, or `cancelled`), the exact coverage gaps with their reasons, unverified candidates,
 //! analyser hits nobody reviewed, the summary, `scan.finished` and the `scan.finish` audit entry.
 //! A continuation's summary counts this link only and adds `continuation` (§ 32.9). Provider
-//! refusals give the partial reason `llm_refused` and `summary.llm_refused` (§ 33.6).
+//! refusals give the partial reason `llm_refused` and `summary.llm_refused` (§ 33.6). A targeted
+//! scan stores the final state of each check first and adds `quick` and `targeted` (§ 36.9.3).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,6 +39,13 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     let cancel = scan.cancel_requested_at.is_some();
     let all = tasks::list(&env.pool, scan.id).await?;
     let readme = profile_readme(env, scan).await;
+    // § 36.9.3: the final state of every check, before the cancelled tasks are written below
+    // (queued tasks of a cancelled scan count as cancelled there).
+    let targeted = if scan.kind == ScanKind::Targeted {
+        super::targeted::finalise_checks(env, scan, &all).await?
+    } else {
+        Value::Null
+    };
     let mut conn = env.pool.acquire().await?;
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     if cancel {
@@ -129,8 +137,11 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         ScanStatus::Partial
     };
     let mut summary = summary(env, scan, &all).await?;
-    if scan.kind == ScanKind::Quick {
+    if matches!(scan.kind, ScanKind::Quick | ScanKind::Targeted) {
         summary["quick"] = super::quick::summary(env, scan).await?;
+    }
+    if !targeted.is_null() {
+        summary["targeted"] = targeted;
     }
     if scan.kind == ScanKind::ToolsOnly {
         summary["tools_only"] = super::tools_only::summary(env, scan).await?;
@@ -189,11 +200,12 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             })),
     )
     .await?;
-    // § 31.3: every full, quick and tools-only scan with a usable snapshot refreshes the profile.
+    // § 31.3: every full, quick, targeted and tools-only scan with a usable snapshot refreshes
+    // the profile (a targeted scan that computed the layer at its start stores it here, § 36.9).
     if matches!(status, ScanStatus::Completed | ScanStatus::Partial)
         && matches!(
             scan.kind,
-            ScanKind::Full | ScanKind::Quick | ScanKind::ToolsOnly
+            ScanKind::Full | ScanKind::Quick | ScanKind::Targeted | ScanKind::ToolsOnly
         )
         && let Some(snapshot) = scan.index_snapshot_id
     {

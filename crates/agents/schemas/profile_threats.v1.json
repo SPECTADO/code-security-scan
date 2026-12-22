@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "properties": {
+    "threats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "cwe": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tech": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "cwe",
+          "tech"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "threats"
+  ],
+  "additionalProperties": false
+}

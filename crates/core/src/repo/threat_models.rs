@@ -4,14 +4,14 @@
 
 use std::collections::HashSet;
 
-use api_types::threat_models::{ThreatModelContent, TmSection};
+use api_types::threat_models::{ThreatModelContent, TmSection, TmThreat};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::findings::{advisory_lock, in_tx};
-use crate::domain::{ChangeRequestStatus, ThreatModelOrigin, ThreatModelStatus};
+use crate::domain::{ChangeRequestStatus, PreliminaryFill, ThreatModelOrigin, ThreatModelStatus};
 use crate::error::{self, AppError, AppResult};
 use crate::findings::canonical::json_hash;
 
@@ -31,7 +31,23 @@ pub struct ThreatModelVersionRow {
     pub decided_by: Option<Uuid>,
     pub decided_at: Option<OffsetDateTime>,
     pub decision_note: Option<String>,
+    /// `threat_list.v1`; set on a preliminary draft (origin `profile`), else `None`.
+    pub threats: Option<Value>,
+    /// The profile version a preliminary draft was built from.
+    pub profile_version_id: Option<Uuid>,
+    /// How a preliminary draft was made; set exactly for origin `profile`.
+    pub preliminary_fill: Option<PreliminaryFill>,
     pub created_at: OffsetDateTime,
+}
+
+impl ThreatModelVersionRow {
+    /// The threat list; empty when the version has none or the stored list does not parse.
+    pub fn threat_list(&self) -> Vec<TmThreat> {
+        self.threats
+            .clone()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +70,8 @@ pub struct ChangeRequestRow {
 macro_rules! version_cols {
     () => {
         "id, project_id, version_no, status, origin, content, content_hash, base_version_id, \
-         diff, generated_by_scan_id, decided_by, decided_at, decision_note, created_at"
+         diff, generated_by_scan_id, decided_by, decided_at, decision_note, threats, \
+         profile_version_id, preliminary_fill, created_at"
     };
 }
 
@@ -80,6 +97,9 @@ struct VersionDb {
     decided_by: Option<Uuid>,
     decided_at: Option<OffsetDateTime>,
     decision_note: Option<String>,
+    threats: Option<Value>,
+    profile_version_id: Option<Uuid>,
+    preliminary_fill: Option<String>,
     created_at: OffsetDateTime,
 }
 
@@ -105,6 +125,13 @@ impl VersionDb {
             decided_by: self.decided_by,
             decided_at: self.decided_at,
             decision_note: self.decision_note,
+            threats: self.threats,
+            profile_version_id: self.profile_version_id,
+            preliminary_fill: self
+                .preliminary_fill
+                .as_deref()
+                .map(|f| PreliminaryFill::parse(f).ok_or_else(|| unknown("preliminary fill", f)))
+                .transpose()?,
             created_at: self.created_at,
         })
     }
@@ -306,6 +333,184 @@ pub async fn proposed(pool: &PgPool, project_id: Uuid) -> AppResult<Option<Threa
     .transpose()
 }
 
+/// The newest preliminary draft of the project (origin `profile`, status `draft`), if any.
+pub async fn preliminary(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> AppResult<Option<ThreatModelVersionRow>> {
+    sqlx::query_as::<_, VersionDb>(concat!(
+        "SELECT ",
+        version_cols!(),
+        " FROM threat_model_versions \
+          WHERE project_id = $1 AND status = 'draft' AND origin = 'profile' \
+          ORDER BY version_no DESC LIMIT 1"
+    ))
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    .map(VersionDb::into_row)
+    .transpose()
+}
+
+/// The threats that order the questions of a targeted scan (§ 36.5) and where they come from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderingThreats {
+    /// `Approved` when the approved version has a threat list, else `Preliminary`.
+    pub source: crate::domain::TargetedThreatModel,
+    pub version_id: Uuid,
+    pub threats: Vec<TmThreat>,
+}
+
+/// The threat list a targeted scan orders its questions by: the approved version's, else the
+/// newest preliminary version that was not rejected (the draft, or one that an approved version
+/// replaced; a threat list from Mapping does not exist yet). `None` when there is neither. The
+/// list is used for ordering only; it never enters a prompt and never marks a scan.
+pub async fn ordering_threats(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> AppResult<Option<OrderingThreats>> {
+    use crate::domain::TargetedThreatModel as Src;
+    if let Some(a) = approved(pool, project_id).await? {
+        let threats = a.threat_list();
+        if !threats.is_empty() {
+            return Ok(Some(OrderingThreats {
+                source: Src::Approved,
+                version_id: a.id,
+                threats,
+            }));
+        }
+    }
+    let row = sqlx::query_as::<_, VersionDb>(concat!(
+        "SELECT ",
+        version_cols!(),
+        " FROM threat_model_versions \
+          WHERE project_id = $1 AND origin = 'profile' AND status IN ('draft', 'superseded') \
+          ORDER BY version_no DESC LIMIT 1"
+    ))
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    .map(VersionDb::into_row)
+    .transpose()?;
+    Ok(row.map(|r| OrderingThreats {
+        source: Src::Preliminary,
+        version_id: r.id,
+        threats: r.threat_list(),
+    }))
+}
+
+/// Whether a preliminary version (any status) was already built from this profile version, so a
+/// rejected draft is not made again for the same profile.
+pub async fn has_preliminary_for(
+    pool: &PgPool,
+    project_id: Uuid,
+    profile_version_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM threat_model_versions \
+          WHERE project_id = $1 AND origin = 'profile' AND profile_version_id = $2)",
+    )
+    .bind(project_id)
+    .bind(profile_version_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Most threats on a preliminary list.
+pub const MAX_PRELIMINARY_THREATS: usize = 40;
+
+/// Worker: stores a preliminary draft built from a profile version (ADR 0050). The older
+/// preliminary draft of the project, if any, becomes `superseded` in the same transaction.
+/// `None` (nothing written) when the project has an approved or proposed version, or when
+/// `replace` names a draft that is no longer the current one. `replace` is the draft this one
+/// refines (rules, then model fill-in); `None` means create only when there is no draft yet or
+/// the existing draft belongs to an older profile version.
+///
+/// Allowed for `scanner_worker` by the D2 trigger: only `draft` / `profile` rows without
+/// decision fields, and `draft -> superseded` of such a row.
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_preliminary(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    content: &Value,
+    content_hash: &str,
+    threats: &[TmThreat],
+    profile_version_id: Uuid,
+    fill: PreliminaryFill,
+    replace: Option<Uuid>,
+) -> AppResult<Option<ThreatModelVersionRow>> {
+    check_hash(content, content_hash)?;
+    if threats.len() > MAX_PRELIMINARY_THREATS {
+        return Err(AppError::Internal("too many preliminary threats".into()));
+    }
+    let list = serde_json::to_value(threats)
+        .map_err(|_| AppError::Internal("preliminary threats do not serialise".into()))?;
+    in_tx(conn, async |tx| {
+        let version_no = next_version_no(tx, project_id).await?;
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM threat_model_versions \
+              WHERE project_id = $1 AND status IN ('approved', 'proposed'))",
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if blocked {
+            return Ok(None);
+        }
+        let current: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT id, profile_version_id FROM threat_model_versions \
+              WHERE project_id = $1 AND status = 'draft' AND origin = 'profile'",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match (replace, current) {
+            (Some(r), Some((id, _))) if r != id => return Ok(None),
+            (Some(_), None) => return Ok(None),
+            (None, Some((_, p))) if p == Some(profile_version_id) => return Ok(None),
+            _ => {}
+        }
+        supersede_preliminary(tx, project_id, None).await?;
+        let row = sqlx::query_as::<_, VersionDb>(concat!(
+            "INSERT INTO threat_model_versions (project_id, version_no, status, origin, content, \
+               content_hash, threats, profile_version_id, preliminary_fill) \
+             VALUES ($1, $2, 'draft', 'profile', $3, $4, $5, $6, $7) RETURNING ",
+            version_cols!()
+        ))
+        .bind(project_id)
+        .bind(version_no)
+        .bind(content)
+        .bind(content_hash)
+        .bind(&list)
+        .bind(profile_version_id)
+        .bind(fill.as_str())
+        .fetch_one(&mut *tx)
+        .await?
+        .into_row()?;
+        Ok(Some(row))
+    })
+    .await
+}
+
+/// Moves the preliminary draft (if any, except `keep`) to `superseded`. Called whenever another
+/// version becomes the one under decision or the approved one, so at most one live model stays.
+async fn supersede_preliminary(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    keep: Option<Uuid>,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE threat_model_versions SET status = 'superseded' \
+          WHERE project_id = $1 AND status = 'draft' AND origin = 'profile' \
+            AND ($2::uuid IS NULL OR id <> $2)",
+    )
+    .bind(project_id)
+    .bind(keep)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Option<ThreatModelVersionRow>> {
     sqlx::query_as::<_, VersionDb>(concat!(
         "SELECT ",
@@ -358,6 +563,7 @@ pub async fn insert_proposal(
         .bind(project_id)
         .execute(&mut *tx)
         .await?;
+        supersede_preliminary(tx, project_id, None).await?;
         let row = sqlx::query_as::<_, VersionDb>(concat!(
             "INSERT INTO threat_model_versions (project_id, version_no, status, origin, content, \
            content_hash, base_version_id, diff, generated_by_scan_id) \
@@ -409,6 +615,7 @@ pub async fn approve(
     }
     let version_no = next_version_no(tx, proposal.project_id).await?;
     supersede_approved(tx, proposal.project_id).await?;
+    supersede_preliminary(tx, proposal.project_id, Some(id)).await?;
     let row = match edited {
         None => sqlx::query_as::<_, VersionDb>(concat!(
             "UPDATE threat_model_versions SET status = 'approved', decided_by = $2, \
@@ -514,6 +721,7 @@ pub async fn insert_approved(
     in_tx(conn, async |tx| {
         let version_no = next_version_no(tx, project_id).await?;
         let prev = supersede_approved(tx, project_id).await?;
+        supersede_preliminary(tx, project_id, None).await?;
         let row = sqlx::query_as::<_, VersionDb>(concat!(
             "INSERT INTO threat_model_versions (project_id, version_no, status, origin, content, \
            content_hash, base_version_id, decided_by, decided_at, decision_note) \

@@ -14,7 +14,7 @@ import { RUN_TONE, runStatusKey, toolKey } from "./toolRuns";
 export function QuickResultCard({ scan }: { scan: Scan }) {
   const { t, formatNumber } = useI18n();
   const quick = readSummary(scan.summary)?.quick;
-  if (scan.kind !== "quick" || !quick) return null;
+  if ((scan.kind !== "quick" && scan.kind !== "targeted") || !quick) return null;
   const n = (v: number | null) => (v === null ? "—" : formatNumber(v));
   const stats: [string, number | null][] = [
     [t("scans.quick.hits"), quick.hits],

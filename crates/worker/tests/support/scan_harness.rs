@@ -153,6 +153,20 @@ async fn start_quick_scan(db: &TempDb, project: Uuid) -> Uuid {
     scans::create(&mut c, &new).await.unwrap().id
 }
 
+/// Creates a targeted scan the way `scans.start {kind: "targeted"}` does (the ceiling is the
+/// targeted one of the settings snapshot, ADR 0048).
+#[allow(dead_code)]
+async fn start_targeted_scan(db: &TempDb, project: Uuid, ceiling: Option<i64>) -> Uuid {
+    let mut s = settings(db, project).await;
+    if let Some(c) = ceiling {
+        s.targeted_cost_ceiling_micros = c;
+    }
+    let new = NewScan::full(project, ScanTrigger::Manual, None, None, None, &s)
+        .with_kind(app_core::domain::ScanKind::Targeted);
+    let mut c = db.pool.acquire().await.unwrap();
+    scans::create(&mut c, &new).await.unwrap().id
+}
+
 /// Creates a tools-only scan the way `scans.start {kind: "tools_only"}` does.
 async fn start_tools_only_scan(db: &TempDb, project: Uuid) -> Uuid {
     let s = settings(db, project).await;
@@ -276,6 +290,8 @@ struct FakeSandbox {
     outputs: Mutex<HashMap<String, (Vec<u8>, i64)>>,
     /// Steps (by name) that exit with code 1.
     failing: Mutex<Vec<&'static str>>,
+    /// More semgrep results (targeted scan tests: pack rule hits).
+    semgrep_extra: Mutex<Vec<serde_json::Value>>,
 }
 
 impl FakeSandbox {
@@ -286,6 +302,7 @@ impl FakeSandbox {
             next: AtomicUsize::new(0),
             outputs: Mutex::default(),
             failing: Mutex::default(),
+            semgrep_extra: Mutex::default(),
         })
     }
 
@@ -296,18 +313,23 @@ impl FakeSandbox {
                 indexer::index_tree(&self.fixture, &mut out).expect("index fixture");
                 (out, 0)
             }
-            Step::Semgrep => (
-                json!({"version": "1.188.0", "results": [{
+            Step::Semgrep => {
+                let mut results = vec![json!({
                     "check_id": "css.js.sql-injection-template",
                     "path": "/work/src/src/controllers/users.ts",
                     "start": {"line": 10, "col": 3}, "end": {"line": 10, "col": 80},
                     "extra": {"message": "Query built from a template literal.", "severity": "ERROR",
                               "metadata": {"cwe": ["CWE-89: SQL Injection"], "confidence": "HIGH"}}
-                }], "errors": [], "paths": {"scanned": ["src/controllers/users.ts"]}})
-                .to_string()
-                .into_bytes(),
-                0,
-            ),
+                })];
+                results.extend(self.semgrep_extra.lock().unwrap().iter().cloned());
+                (
+                    json!({"version": "1.188.0", "results": results, "errors": [],
+                           "paths": {"scanned": ["src/controllers/users.ts"]}})
+                    .to_string()
+                    .into_bytes(),
+                    0,
+                )
+            }
             Step::Gitleaks => (
                 json!([{
                     "RuleID": "aws-access-token", "Description": "AWS key",
@@ -836,6 +858,11 @@ struct Script {
     reexamine_fixed: std::sync::atomic::AtomicBool,
     /// Every Critic call refutes (not a real flaw, nothing fixed).
     refute_all: std::sync::atomic::AtomicBool,
+    /// Targeted scans: the question tasks asked (check id, target units), in call order.
+    pack_hunts: Mutex<Vec<(String, Vec<String>)>>,
+    /// Targeted scans: check id -> the CWE the fake Hunter answers with (one candidate in
+    /// `src/controllers/users.ts` line 10); checks not listed get no candidate.
+    pack_answers: Mutex<HashMap<String, String>>,
 }
 
 struct FakeAgents {
@@ -969,6 +996,48 @@ impl Agents for FakeAgents {
                 _ = tokio::time::sleep(delay) => {}
                 _ = cx.cancel.cancelled() => return Err(AgentError::Cancelled),
             }
+        }
+        if let Some(q) = &input.pack_check {
+            self.call(
+                cx,
+                llm,
+                AgentGroup::Hunters,
+                &format!("pack:{}", q.check_id),
+            )
+            .await?;
+            self.script
+                .pack_hunts
+                .lock()
+                .unwrap()
+                .push((q.check_id.clone(), input.target_units.clone()));
+            let answer = self
+                .script
+                .pack_answers
+                .lock()
+                .unwrap()
+                .get(&q.check_id)
+                .cloned();
+            return Ok(HuntOutput {
+                candidates: answer
+                    .map(|cwe| CandidateClaim {
+                        cwe,
+                        title: format!("{} in show", q.title),
+                        location: CodeLocation {
+                            file_path: "src/controllers/users.ts".into(),
+                            start_line: Some(10),
+                            end_line: Some(10),
+                            unit_ref: None,
+                        },
+                        path: Vec::new(),
+                        claim: "req.params.id reaches the call".into(),
+                        preconditions: Vec::new(),
+                        confidence: Some(70),
+                        analyser_hit_ids: Vec::new(),
+                    })
+                    .into_iter()
+                    .collect(),
+                dismissed_hits: Vec::new(),
+            });
         }
         self.call(
             cx,

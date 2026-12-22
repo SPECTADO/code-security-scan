@@ -39,7 +39,30 @@ export function onboardingBaseSchemas() {
     supports_seed: req(ParamSource),
     prices: req(ParamSource),
   });
-  return { ParamSource, ModelTier, TierSource, ParamSources };
+  // Also used by the targeted scan's `UncoveredTech` (schema.stage2.ts).
+  const TechCategory = enumOf("TechCategory", [
+    "language",
+    "runtime",
+    "web_framework",
+    "frontend_framework",
+    "api_style",
+    "orm",
+    "database_driver",
+    "datastore",
+    "auth",
+    "validation",
+    "templating",
+    "queue",
+    "cloud_sdk",
+    "container",
+    "orchestration",
+    "ci",
+    "iac",
+    "test_framework",
+    "package_manager",
+    "build_tool",
+  ]);
+  return { ParamSource, ModelTier, TierSource, ParamSources, TechCategory };
 }
 export type OnboardingBase = ReturnType<typeof onboardingBaseSchemas>;
 
@@ -199,28 +222,6 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "cancelled",
   ]);
   const ProfileRunTrigger = enumOf("ProfileRunTrigger", ["auto", "manual"]);
-  const TechCategory = enumOf("TechCategory", [
-    "language",
-    "runtime",
-    "web_framework",
-    "frontend_framework",
-    "api_style",
-    "orm",
-    "database_driver",
-    "datastore",
-    "auth",
-    "validation",
-    "templating",
-    "queue",
-    "cloud_sdk",
-    "container",
-    "orchestration",
-    "ci",
-    "iac",
-    "test_framework",
-    "package_manager",
-    "build_tool",
-  ]);
   const TechConfidence = enumOf("TechConfidence", ["strong", "declared", "used"]);
   const TechEvidenceKind = enumOf("TechEvidenceKind", [
     "manifest_dependency",
@@ -548,7 +549,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   const Technology = obj("Technology", {
     id: req(str),
     name: req(str),
-    category: req(TechCategory),
+    category: req(b.TechCategory),
     confidence: req(TechConfidence),
     version: nul(str),
     evidence: req(arrayOf(TechEvidence)),
@@ -709,7 +710,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     ProfileModelStatus,
     ProfileRunStatus,
     ProfileRunTrigger,
-    TechCategory,
+    b.TechCategory,
     TechConfidence,
     TechEvidenceKind,
     MapNodeKind,

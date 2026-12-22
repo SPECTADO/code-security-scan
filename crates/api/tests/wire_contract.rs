@@ -641,6 +641,8 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "scans.usage" => ops::scans::usage: IdParams => ScanUsage;
             "scans.llm_calls" => ops::scans::llm_calls: LlmCallsQuery => LlmCallsResponse;
             "scans.llm_payload.get" => ops::scans::llm_payload_get: LlmPayloadParams => LlmPayload;
+            "scans.targeted_preview" => ops::targeted::targeted_preview: TargetedPreviewQuery => TargetedPreview;
+            "scans.checks" => ops::targeted::checks: ScanChecksQuery => ScanChecks;
             "findings.list" => ops::findings::list: FindingListQuery => Page<FindingListItem>;
             "findings.counts" => ops::findings::counts: FindingCountsQuery => FindingCounts;
             "findings.get" => ops::findings::get: FindingGetParams => Finding;

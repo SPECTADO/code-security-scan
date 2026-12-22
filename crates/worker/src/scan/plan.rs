@@ -152,6 +152,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     match scan.kind {
         app_core::domain::ScanKind::Quick => return super::quick::plan(env, scan).await,
         app_core::domain::ScanKind::ToolsOnly => return super::tools_only::plan(env, scan).await,
+        app_core::domain::ScanKind::Targeted => return super::targeted::plan(env, scan).await,
         _ => {}
     }
     if scan.continues_scan_id.is_some()
@@ -463,6 +464,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                         context_units: ctx.iter().map(|u| refs[u].clone()).collect(),
                         analyser_hit_ids: hit_list.clone(),
                         profile_hints: None,
+                        pack_check: None,
                     },
                     entry_points: ep.iter().cloned().collect(),
                 },
@@ -497,6 +499,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     context_units: Vec::new(),
                     analyser_hit_ids: ids.into_iter().take(50).collect(),
                     profile_hints: None,
+                    pack_check: None,
                 },
                 entry_points: Vec::new(),
             },
@@ -539,6 +542,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                         context_units: Vec::new(),
                         analyser_hit_ids: Vec::new(),
                         profile_hints: None,
+                        pack_check: None,
                     },
                     entry_points: Vec::new(),
                 },
@@ -576,6 +580,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     context_units: Vec::new(),
                     analyser_hit_ids: ids.into_iter().take(50).collect(),
                     profile_hints: None,
+                    pack_check: None,
                 },
                 entry_points: Vec::new(),
             },
@@ -607,6 +612,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     context_units: Vec::new(),
                     analyser_hit_ids: Vec::new(),
                     profile_hints: None,
+                    pack_check: None,
                 },
                 entry_points: Vec::new(),
             },

@@ -1,0 +1,139 @@
+# Rules of the node-sql pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048).
+# Same conventions as analysers/semgrep: signals for the agents, not verdicts. Ids are
+# css.pack.node-sql.<name>. The quick-scan rules css.js.sql-built-from-request and
+# css.js.sql-string-concatenation (query, execute, raw) are referenced by the pack, not copied;
+# these rules cover the calls they do not. Test cases are in js-ts.ts.
+rules:
+  - id: css.pack.node-sql.prisma-raw-unsafe
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A Prisma "unsafe" raw query is given a query text that is not a plain string. Values pasted into the text are not escaped. Pass the values as extra arguments ($1, $2) and keep the text constant.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: $P.$queryRawUnsafe($Q, ...)
+          - pattern: $P.$executeRawUnsafe($Q, ...)
+      - pattern-not: $P.$queryRawUnsafe("...", ...)
+      - pattern-not: $P.$executeRawUnsafe("...", ...)
+
+  - id: css.pack.node-sql.prisma-raw-helper
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Prisma.raw, Prisma.sql or a raw query is called with a text that is not a constant string. Text passed to Prisma.raw is pasted into the query as it is. Use the tagged template (prisma.$queryRaw`...${value}`) so values become parameters.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: Prisma.raw($Q)
+          - pattern: $P.$queryRaw($Q)
+          - pattern: $P.$executeRaw($Q)
+      - pattern-not: Prisma.raw("...")
+      - pattern-not: $P.$queryRaw("...")
+      - pattern-not: $P.$executeRaw("...")
+      # The tagged template prisma.$queryRaw`...${v}` is the safe form (values become parameters).
+      - pattern-not: $P.$queryRaw`...`
+      - pattern-not: $P.$executeRaw`...`
+      - pattern-not: $P.$queryRaw(Prisma.sql`...`)
+      - pattern-not: $P.$executeRaw(Prisma.sql`...`)
+
+  - id: css.pack.node-sql.orm-raw-fragment
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A raw SQL fragment of a query builder (whereRaw, orderByRaw, literal, where with a template) is built with concatenation or interpolation. Check that every inserted part is a constant or an allow-listed identifier; values belong in bound parameters.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $Q.$M(`...${$X}...`, ...)
+              - pattern: $Q.$M($A + $B, ...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(whereRaw|orWhereRaw|andWhereRaw|havingRaw|orderByRaw|groupByRaw|joinRaw|selectRaw|fromRaw|where|andWhere|orWhere|orderBy|groupBy|having|addSelect)$
+          - pattern-not: $Q.$M("..." + "...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: $S.literal(`...${$X}...`)
+              - pattern: $S.literal($A + $B)
+              - pattern: literal(`...${$X}...`)
+              - pattern: literal($A + $B)
+          - pattern-not: $S.literal("..." + "...")
+
+  - id: css.pack.node-sql.sql-interpolated-calls
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A query text with interpolated or concatenated parts is passed to a database call that the quick-scan rules do not cover (all, get, run, exec, prepare, each, queryRaw). Check that every inserted part is a constant; values belong in bound parameters.
+    metadata:
+      cwe: ["CWE-89"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$M(`...${$X}...`, ...)
+          - pattern: $DB.$M($A + $B, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(all|get|run|exec|prepare|each|queryRaw|executeRaw|unsafe)$
+      - metavariable-regex:
+          metavariable: $DB
+          regex: (?i)^(.*\.)?(db|database|conn|connection|client|pool|sqlite|sqlite3|knex|sequelize|prisma|tx|trx|sql|stmt)$
+
+  - id: css.pack.node-sql.mass-assignment-from-body
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: The whole request body becomes the data of a create or update call, so a caller can set fields such as role, isAdmin, ownerId or balance. Pick the allowed fields (or parse with a schema that lists them).
+    metadata:
+      cwe: ["CWE-915"]
+      category: mass-assignment
+    pattern-either:
+      - pattern: '$P.$MODEL.$OP({..., data: req.body, ...})'
+      - pattern: '$P.$MODEL.$OP({..., data: {...req.body}, ...})'
+      - pattern: '$P.$MODEL.$OP({..., data: {..., ...req.body, ...}, ...})'
+      - pattern: $MODEL.create(req.body)
+      - pattern: $MODEL.update(req.body, ...)
+      - pattern: $MODEL.bulkCreate(req.body, ...)
+      - pattern: $REPO.save(req.body)
+      - pattern: $REPO.insert(req.body)
+      - pattern: $REPO.update($W, req.body)
+      - pattern: $KNEX($T).insert(req.body)
+      - pattern: $KNEX($T).update(req.body)
+
+  - id: css.pack.node-sql.orm-filter-from-request
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A whole request object (body or query) is used as the filter of a database query. The caller then chooses the fields, operators and related records (include, select), and can read data that is not theirs. Build the filter from checked single values.
+    metadata:
+      cwe: ["CWE-943"]
+      category: injection
+    pattern-either:
+      - pattern: '$P.$MODEL.$OP({..., where: req.body, ...})'
+      - pattern: '$P.$MODEL.$OP({..., where: req.query, ...})'
+      - pattern: '$P.$MODEL.$OP({..., include: req.query.$X, ...})'
+      - pattern: '$P.$MODEL.$OP({..., include: req.body.$X, ...})'
+      - pattern: '$P.$MODEL.$OP({..., select: req.query.$X, ...})'
+      - pattern: '$P.$MODEL.$OP({..., select: req.body.$X, ...})'
+      - pattern: $P.$MODEL.findMany(req.query)
+      - pattern: $P.$MODEL.findMany(req.body)
+      - pattern: $P.$MODEL.findFirst(req.body)
+      - pattern: $P.$MODEL.findUnique(req.body)
+
+  - id: css.pack.node-sql.page-size-from-request
+    languages: [javascript, typescript]
+    severity: INFO
+    message: The number of rows a query returns is taken straight from the request, with no upper limit. A caller can ask for the whole table. Cap the value (for example Math.min(value, 100)).
+    metadata:
+      cwe: ["CWE-770"]
+      category: denial-of-service
+    patterns:
+      - pattern-either:
+          - pattern: '{..., take: Number(req.query.$X), ...}'
+          - pattern: '{..., take: parseInt(req.query.$X, ...), ...}'
+          - pattern: '{..., take: +req.query.$X, ...}'
+          - pattern: '{..., take: req.query.$X, ...}'
+          - pattern: '{..., limit: Number(req.query.$X), ...}'
+          - pattern: '{..., limit: parseInt(req.query.$X, ...), ...}'
+          - pattern: '{..., limit: req.query.$X, ...}'
+          - pattern: '{..., pageSize: Number(req.query.$X), ...}'

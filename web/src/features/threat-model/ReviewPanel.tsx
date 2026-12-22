@@ -116,7 +116,7 @@ export function EditDialog({
   );
 }
 
-function NoteDialog({
+export function NoteDialog({
   open,
   title,
   text,

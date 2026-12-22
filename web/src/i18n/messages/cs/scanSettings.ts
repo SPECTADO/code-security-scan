@@ -14,6 +14,9 @@ export const scanSettings: Record<keyof typeof en, string> = {
   "scan_settings.sec_budget_hint": "Kolik smí jeden sken utratit a jak dlouho smí trvat.",
   "scan_settings.cost_ceiling": "Strop nákladů na sken (USD)",
   "scan_settings.cost_ceiling_help": "Po dosažení se sken zastaví a ponechá si částečný výsledek.",
+  "scan_settings.targeted_cost_ceiling": "Strop nákladů cíleného skenu (USD)",
+  "scan_settings.targeted_cost_ceiling_help":
+    "Prázdné pole znamená polovinu stropu výše. Po dosažení se cílený sken zastaví a ponechá si částečný výsledek.",
   "scan_settings.token_ceiling": "Strop tokenů na sken",
   "scan_settings.token_ceiling_help": "Volitelné. Vstupní a výstupní tokeny dohromady.",
   "scan_settings.wall_clock": "Časový limit (minuty)",

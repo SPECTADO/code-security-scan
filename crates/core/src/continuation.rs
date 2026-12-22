@@ -34,9 +34,9 @@ pub struct Caller {
     pub may_resolve: bool,
 }
 
-/// Whether `kind` can ever be continued (full and quick only, D21).
+/// Whether `kind` can ever be continued (full, quick and targeted, D21 and D25).
 pub fn kind_continuable(kind: ScanKind) -> bool {
-    matches!(kind, ScanKind::Full | ScanKind::Quick)
+    matches!(kind, ScanKind::Full | ScanKind::Quick | ScanKind::Targeted)
 }
 
 /// The end of the 14-day window of a finished scan.

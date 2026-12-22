@@ -1,0 +1,169 @@
+# Rules of the Next.js pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048).
+# Same conventions as analysers/semgrep: signals for the agents, not verdicts. Ids are
+# css.pack.nextjs.<name>. Test cases are in js-ts.ts (the whole test file starts with the
+# "use client" directive, so the two rules that need that directive can be tested).
+rules:
+  - id: css.pack.nextjs.public-env-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A variable whose name starts with NEXT_PUBLIC_ is copied into the browser bundle, and its name says it holds a secret (secret, private key, password, token, service role). Check that the value is meant to be public; a server key must not use this prefix.
+    metadata:
+      cwe: ["CWE-200"]
+      category: exposure
+    pattern-either:
+      - patterns:
+          - pattern: process.env.$NAME
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i)^NEXT_PUBLIC_.*(SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|SERVICE_ROLE|DATABASE_URL|DB_URL|API_KEY|ACCESS_KEY)
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^(?!.*(PUBLISHABLE|ANON|PUBLIC_KEY|SITE_KEY)).*$
+      - patterns:
+          - pattern: process.env[$S]
+          - metavariable-regex:
+              metavariable: $S
+              regex: (?i)^["']NEXT_PUBLIC_.*(SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|SERVICE_ROLE|DATABASE_URL|DB_URL|API_KEY|ACCESS_KEY)
+
+  - id: css.pack.nextjs.config-env-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: The env block of the Next.js config copies a value whose name says it is a secret into the browser bundle (every use of it in client code is replaced by the value at build time). Check that the value is public; keep server secrets out of this block.
+    metadata:
+      cwe: ["CWE-200"]
+      category: exposure
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              module.exports = {..., env: {..., $K: $V, ...}, ...}
+          - pattern-inside: |
+              export default {..., env: {..., $K: $V, ...}, ...}
+          - pattern-inside: |
+              const nextConfig = {..., env: {..., $K: $V, ...}, ...}
+          - pattern-inside: |
+              const nextConfig: $T = {..., env: {..., $K: $V, ...}, ...}
+      - pattern-inside: 'env: {...}'
+      - pattern: '$K: $V'
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i).*(SECRET|PRIVATE|PASSWORD|PASSWD|TOKEN|SERVICE_ROLE|DATABASE_URL|DB_URL|API_KEY|ACCESS_KEY).*
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^process\.env\..*
+
+  - id: css.pack.nextjs.images-wildcard-host
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: The Next.js image optimiser may fetch images from any host ("**" or "*" in remotePatterns). The server then fetches attacker-chosen URLs. List the real hosts.
+    metadata:
+      cwe: ["CWE-918"]
+      category: ssrf
+    pattern-either:
+      - pattern: 'remotePatterns: [..., {..., hostname: "**", ...}, ...]'
+      - pattern: 'remotePatterns: [..., {..., hostname: "*", ...}, ...]'
+
+  - id: css.pack.nextjs.browser-source-maps
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Source maps are published to the browser in production, so anyone can read the original source, comments and paths. Check that this is wanted.
+    metadata:
+      cwe: ["CWE-540"]
+      category: exposure
+    pattern: '{..., productionBrowserSourceMaps: true, ...}'
+
+  - id: css.pack.nextjs.allow-svg-images
+    languages: [javascript, typescript]
+    severity: INFO
+    message: The image optimiser is told to serve SVG files. An SVG can carry script. Check that a Content-Security-Policy for images is set (contentSecurityPolicy in the images config) and that users cannot upload SVG files.
+    metadata:
+      cwe: ["CWE-79"]
+      category: xss
+    patterns:
+      - pattern: '{..., dangerouslyAllowSVG: true, ...}'
+      - pattern-not: '{..., dangerouslyAllowSVG: true, ..., contentSecurityPolicy: $CSP, ...}'
+      - pattern-not: '{..., contentSecurityPolicy: $CSP, ..., dangerouslyAllowSVG: true, ...}'
+
+  - id: css.pack.nextjs.client-server-module
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A file marked "use client" imports a module that only works on the server (database client, file system, child process). It is bundled for the browser or fails the build, and the code that wraps it may leak server logic. Move the call into a server file and mark that file with the server-only package.
+    metadata:
+      cwe: ["CWE-200"]
+      category: exposure
+    patterns:
+      - pattern-inside: |
+          "use client";
+          ...
+      - pattern-either:
+          - pattern: import {...} from "@prisma/client"
+          - pattern: import $X from "@prisma/client"
+          - pattern: import * as $X from "@prisma/client"
+          - pattern: import {...} from "pg"
+          - pattern: import $X from "pg"
+          - pattern: import * as $X from "pg"
+          - pattern: import {...} from "mysql2"
+          - pattern: import $X from "mysql2"
+          - pattern: import * as $X from "mysql2"
+          - pattern: import {...} from "mysql2/promise"
+          - pattern: import $X from "mysql2/promise"
+          - pattern: import * as $X from "mysql2/promise"
+          - pattern: import {...} from "fs"
+          - pattern: import $X from "fs"
+          - pattern: import * as $X from "fs"
+          - pattern: import {...} from "node:fs"
+          - pattern: import $X from "node:fs"
+          - pattern: import * as $X from "node:fs"
+          - pattern: import {...} from "fs/promises"
+          - pattern: import $X from "fs/promises"
+          - pattern: import * as $X from "fs/promises"
+          - pattern: import {...} from "child_process"
+          - pattern: import $X from "child_process"
+          - pattern: import * as $X from "child_process"
+          - pattern: import {...} from "node:child_process"
+          - pattern: import $X from "node:child_process"
+          - pattern: import * as $X from "node:child_process"
+
+  - id: css.pack.nextjs.client-server-env
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A file marked "use client" reads an environment variable that is not NEXT_PUBLIC_. In the browser it is empty, which shows that a server secret is being used where the client can reach; if a bundler setting inlines it, the secret is public. Pass only the result from a server file.
+    metadata:
+      cwe: ["CWE-200"]
+      category: exposure
+    patterns:
+      - pattern-inside: |
+          "use client";
+          ...
+      - pattern: process.env.$NAME
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: ^(?!NEXT_PUBLIC_|NODE_ENV$).*
+
+  - id: css.pack.nextjs.request-value-to-file
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A value from the request (search parameter, route parameter or form field of a Next.js handler) is used as a file path. Check that it is resolved against a base folder and that the result is verified to stay inside it.
+    metadata:
+      cwe: ["CWE-22"]
+      category: path-traversal
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $REQ.nextUrl.searchParams.get(...)
+          - pattern: $SP.searchParams.get(...)
+          - pattern: $CTX.params.$NAME
+          - pattern: $FD.get(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($SINK, ...)
+              - pattern: fs.readFileSync($SINK, ...)
+              - pattern: fs.createReadStream($SINK, ...)
+              - pattern: fs.writeFile($SINK, ...)
+              - pattern: fs.writeFileSync($SINK, ...)
+              - pattern: fs.unlink($SINK, ...)
+              - pattern: fsp.readFile($SINK, ...)
+              - pattern: fsp.writeFile($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: path.basename(...)

@@ -31,8 +31,13 @@ export function startErrorText(
       }
       if (e.fields.some((f) => f.reason === "no_connector")) return t("scans.err.no_connector");
       if (e.fields.some((f) => f.field === "models" || f.reason === "no_usable_models")) {
-        return t(scanKind === "quick" ? "scans.err.no_models_quick" : "scans.err.no_models");
+        return t(
+          scanKind === "quick" || scanKind === "targeted"
+            ? "scans.err.no_models_quick"
+            : "scans.err.no_models",
+        );
       }
+      if (e.fieldReason("kind") === "no_pack_applies") return t("targeted.unavail.no_pack_applies");
       if (e.fieldReason("kind")) return t("scans.err.kind");
     }
   }

@@ -6,7 +6,8 @@
 //! Gitleaks: hits are stored redacted; only the secret spans (file and line/column numbers) go
 //! into the run's stats, from which every replica rebuilds the masking set (§ 5.4 item 12). All
 //! hit text is masked with that set before it is stored. One tool failing is recorded and the scan
-//! continues; the phase fails only when every tool failed.
+//! continues; the phase fails only when every tool failed. Hits of pack rules (`css.pack.*`,
+//! shipped with the base semgrep rules) are stored only for a targeted scan (§ 36.9).
 
 use std::sync::Arc;
 
@@ -228,7 +229,14 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                 if t == Tool::Gitleaks {
                     st["secret_spans"] = serde_json::to_value(&spans)?;
                 }
-                let rows = hits.iter().map(|h| to_row(h, &masker)).collect();
+                // Pack rules (§ 36.9) run with the base rules; only a targeted scan keeps their
+                // hits (its plan then drops those of packs that do not apply).
+                let keep_pack = scan.kind == app_core::domain::ScanKind::Targeted;
+                let rows = hits
+                    .iter()
+                    .filter(|h| keep_pack || !super::targeted::is_pack_rule(&h.rule_id))
+                    .map(|h| to_row(h, &masker))
+                    .collect();
                 (
                     AnalyserRunStatus::Done,
                     sr.status.exit_code.and_then(|c| i32::try_from(c).ok()),

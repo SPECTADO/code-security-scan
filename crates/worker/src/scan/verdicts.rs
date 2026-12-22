@@ -340,19 +340,23 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
     let applied = match effect {
         VerdictEffect::Reject => Applied::Rejected,
         VerdictEffect::Fixed
-            if a.scan.kind == app_core::domain::ScanKind::Quick
-                && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
+            if matches!(
+                a.scan.kind,
+                app_core::domain::ScanKind::Quick | app_core::domain::ScanKind::Targeted
+            ) && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
         {
             let f = a.existing.as_ref().expect("fixed needs a finding");
-            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick scan kept an uncovered finding open");
+            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick or targeted scan kept an uncovered finding open");
             Applied::Kept(f.id)
         }
         VerdictEffect::Dismiss
-            if a.scan.kind == app_core::domain::ScanKind::Quick
-                && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
+            if matches!(
+                a.scan.kind,
+                app_core::domain::ScanKind::Quick | app_core::domain::ScanKind::Targeted
+            ) && !super::quick::covers(env, a.scan, a.existing.as_ref()).await? =>
         {
             let f = a.existing.as_ref().expect("dismiss needs a finding");
-            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick scan kept an uncovered unverified finding open");
+            tracing::info!(scan_id = %a.scan.id, finding_id = %f.id, "quick or targeted scan kept an uncovered unverified finding open");
             Applied::Kept(f.id)
         }
         VerdictEffect::Dismiss => {

@@ -18,6 +18,7 @@ pub mod mask;
 pub mod planner;
 pub mod probe;
 pub mod profile;
+pub mod profile_threats;
 pub mod prompts;
 pub mod report;
 pub mod runner;
@@ -150,6 +151,27 @@ pub struct HuntInput {
     /// `None` without a profile, for quick scans and for tasks planned before hints existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_hints: Option<HuntProfileHints>,
+    /// The question of a check pack when this hunt is a question task of a targeted scan
+    /// (`docs/design/stage2.md` § 36.2, § 36.9.2). `None` for every other hunt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_check: Option<PackCheckQuestion>,
+}
+
+/// The question of one pack check, asked of the target units (§ 36.2 "Question checks"). Pack
+/// files are our own, reviewed text; the code they are asked about is fenced as data, and the
+/// question itself ends with the sentence that says so ([`app_core::packs::DATA_SENTENCE`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackCheckQuestion {
+    /// `<pack-id>.<name>`.
+    pub check_id: String,
+    /// The English title of the check (it names the flaw).
+    pub title: String,
+    /// The check's CWE ids, main class first. A candidate with another CWE is dropped.
+    pub cwe: Vec<String>,
+    pub question: String,
+    /// What counts as a finding, and what does not.
+    pub finding: Vec<String>,
+    pub not_finding: Vec<String>,
 }
 
 /// Most technologies in one hunt's profile hints (§ 33.11).

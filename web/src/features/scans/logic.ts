@@ -72,6 +72,9 @@ export const STEPPER_PHASES: readonly ScanPhase[] = [
   "cleanup",
 ];
 
+/** Phases of the full scan that a targeted scan skips, as the quick scan does. */
+export const TARGETED_SKIPPED: readonly ScanPhase[] = ["prepare", "mapping", "isotest"];
+
 export interface StepperPhase {
   phase: ScanPhase;
   status: PhaseStatus;
@@ -94,10 +97,18 @@ export function readProgress(detail: unknown): { done: number; total: number } |
  * One entry per pipeline phase, in pipeline order. A phase the server did not list is `pending`;
  * a scan that has ended never shows a phase as still `running` (a cancelled or failed scan).
  */
-export function stepperPhases(scan: Pick<Scan, "phases" | "status" | "phase">): StepperPhase[] {
+export function stepperPhases(
+  scan: Pick<Scan, "phases" | "status" | "phase"> & { kind?: Scan["kind"] },
+): StepperPhase[] {
   const byPhase = new Map<ScanPhase, ScanPhaseInfo>(scan.phases.map((p) => [p.phase, p]));
   const ended = !isActive(scan.status);
-  return STEPPER_PHASES.map((phase) => {
+  // A targeted scan never runs these (§ 36.9.2): while the server lists them as waiting (or not
+  // at all) they are not shown. Once listed as anything else (skipped) they go to the "skipped" line.
+  const own = (phase: ScanPhase) =>
+    scan.kind !== "targeted" ||
+    !TARGETED_SKIPPED.includes(phase) ||
+    (byPhase.get(phase)?.status ?? "pending") !== "pending";
+  return STEPPER_PHASES.filter(own).map((phase) => {
     const info = byPhase.get(phase);
     let status: PhaseStatus = info?.status ?? "pending";
     if (ended && status === "running") status = scan.status === "failed" ? "failed" : "skipped";
@@ -417,7 +428,12 @@ export function isChoosableKind(k: ScanKind | string | null | undefined): k is C
 
 /** The kinds of a scan type that show a badge in lists (a full scan is the default). */
 export function hasKindBadge(kind: ScanKind): boolean {
-  return kind === "quick" || kind === "tools_only";
+  return kind === "quick" || kind === "tools_only" || isTargetedKind(kind);
+}
+
+/** A targeted scan is a quick scan with check packs added (stage2.md section 36). */
+export function isTargetedKind(kind: string): boolean {
+  return kind === "targeted";
 }
 
 /** The availability entry of one scan type (`scans.availability`), when the server sent one. */

@@ -63,6 +63,12 @@ schedules,scans,findings,threat_models}.rs`.
   § 18: a complete `bench_runs` row whose `models.decision` names the configured decision model
   (`model_name`) and its `weights_digest`, with a first-pass retention (summed over the run's
   apps) of at least 95 %; otherwise `validation_failed` reason `benchmark_gate`.
+- `targeted_cost_ceiling_micros` (global `scan_settings.put`, project `projects.scan_config.put`; both
+  admin): the cost ceiling of a targeted scan (design § 36.9). `null` means half of the effective
+  full-scan ceiling (project value, else global, else half of the full ceiling; `effective` in
+  `projects.scan_config.get` shows the value in force). A negative value is `validation_failed`
+  reason `out_of_range`. The value is copied into the scan's budget when it is created, so a later
+  change does not touch a running scan.
 - Egress hosts are lower-case DNS names (no IP literals, ports or wildcards); deprioritised paths
   are relative globs without `..`.
 
@@ -82,7 +88,7 @@ schedules,scans,findings,threat_models}.rs`.
   run per 15 minutes (field `cron` reason `too_frequent`), at most 20 per project
   (`schedules` / `too_many`). Updates are scoped to the project named in the call. Responses list
   the next five runs.
-- `kind`: `full`, `quick` (design § 6.8) or `tools_only` (§ 6.9); omitted means `full` for a new
+- `kind`: `full`, `quick` (design § 6.8), `targeted` (§ 36) or `tools_only` (§ 6.9); omitted means `full` for a new
   schedule and keeps the stored type on an update; `reverify` is `validation_failed` field `kind`
   reason `not_allowed`. The type is in the audit summary and in `ScanSchedule.kind`.
 - A due schedule whose type needs models that are not configured is skipped and audited as
@@ -93,8 +99,10 @@ schedules,scans,findings,threat_models}.rs`.
 ## Scans
 
 - `scans.start {project_id, kind?}` (resolver): `kind` is `full` (default), `quick`
-  (design § 6.8) or `tools_only` (§ 6.9: no model call, no connector or model needed, cost
-  ceiling 0); everything else comes from the admin's configuration. In order:
+  (design § 6.8), `targeted` (§ 36: a quick scan plus the checks of the packs that fit the
+  project; cost ceiling `targeted_cost_ceiling_micros`) or `tools_only` (§ 6.9: no model call, no
+  connector or model needed, cost ceiling 0); everything else comes from the admin's
+  configuration. In order:
   0. **type**: `reverify` is refused with `validation_failed` field `kind` reason `not_allowed`
      (an unknown value is `bad_request`);
   1. **repository access** (ADR 0039, ADR 0052): a GitHub credential whose access check does
@@ -106,7 +114,7 @@ schedules,scans,findings,threat_models}.rs`.
      visibility is `unknown`, a fresh check is queued first. Queued checks are committed even
      though the call is refused;
   2. **daily cap** (D10): at most `manual_scans_per_day` user-started manual scans per project
-     per UTC calendar day, full and quick together; tools-only scans have their own
+     per UTC calendar day, full, quick and targeted together; tools-only scans have their own
      `tools_only_scans_per_day` (default 24) and do not count toward the first (admins' scans
      count, but admins are never refused); beyond it `too_many_requests` with
      `retry_after_seconds` until the next UTC midnight;
@@ -115,8 +123,11 @@ schedules,scans,findings,threat_models}.rs`.
      a usable model, else reason `no_usable_models`, message `no usable model is configured for
      the <group> group`. Full: `mapping`, `planner`, `first_pass`, `hunters`, `critic`,
      `reporter` (and `test_writer` when isolated tests are on); quick: `critic` and `reporter`;
-     tools-only: none;
-  4. one active full, quick or tools-only scan per project and branch (`conflict`).
+     targeted: `critic`, `reporter` and `hunters`; tools-only: none;
+  4. **targeted only, packs**: when the project has a profile and no pack applies to it,
+     `validation_failed` field `kind` reason `no_pack_applies`. A project without a profile is
+     not refused: the worker computes the model-free profile layer when the scan plans;
+  5. one active full, quick, targeted or tools-only scan per project and branch (`conflict`).
   The scan, its phases and the first phase job are written in one transaction; audit
   `scan.start`, event `scan.created`.
 - `scans.availability {project_id}` (member; non-members `not_found`): for each startable type
@@ -131,6 +142,52 @@ schedules,scans,findings,threat_models}.rs`.
   count). The same rules as `scans.start`
   (`app_core::availability`); the UI disables a type and shows the reason (en/cs message keys are
   the UI's).
+- `scans.targeted_preview {project_id}` (resolver, so admins and resolver members; readers get
+  `forbidden`, non-members `not_found`): what a targeted scan would run now and whether the
+  caller can start it (design § 36.4). It only reads. Fields:
+  - `available`, `reason`, `group`, `retry_after_seconds`: as an entry of `scans.availability`
+    for the targeted kind. `reason` is the first that applies, in the order `scans.start`
+    refuses: `repository_not_accessible`, `project_not_ready`, `cap_reached`, `no_connector`,
+    `no_usable_models` / `models_out_of_rotation` (with `group`, the first of `critic`,
+    `reporter`, `hunters` without a usable model), `scan_active`, and last `no_pack_applies`.
+    Admins are never capped.
+  - `profile`: `state` `ready` (with `version_id` and `computed_at` of the newest profile
+    version) or `missing`. With `missing`, `packs` is empty, `estimate` is `null` and the start is
+    not blocked: the packs are chosen when the scan plans.
+  - `packs`: the packs whose `applies_when` matches the profile, in run order, each with
+    `because` (the matched signals, with the technology name and the first evidence path, which
+    is untrusted text), `checks`, `question_checks` (checks that ask the AI and are not already
+    not applicable), `not_applicable` (known before the run: condition, superseded, no file of
+    the rule language) and `units_selected`. `units_selected` is an upper bound: the check's
+    `max_units`, never more than the profile holds (entry points of the kinds it selects, else
+    all units). The exact selection needs the code index and is made when the scan plans.
+  - `not_covered`: detected technologies of the covered categories that no applying pack names;
+    with `no_pack_applies` it is the "Detected: ..." list of the reason.
+  - `checks_total` (all checks of the applying packs), `rule_checks` and `question_checks`
+    (runnable checks; a `both` check counts in each), `question_tasks` (Hunter tasks: per
+    question check, its unit bound in batches of 8).
+  - `estimate` `{low_micros, high_micros}`: a planning figure for the question tasks only, from
+    the first usable priced model of the `hunters` chain: 9,000 input and 1,000 output tokens per
+    task, between 40 % and 125 % of that. It is `null` when the profile is missing or no
+    hunters model is priced. The scan itself is bounded by `ceiling_micros`, not by this figure.
+  - `ceiling_micros`: the effective targeted ceiling. `threat_model`: `approved` (the approved
+    version has a threat list), `preliminary` (the newest preliminary list from the profile that
+    was not rejected; it only orders the questions) or `none`. The worker's plan uses the same
+    lookup, so the preview and the scan name the same model.
+  The UI invalidates it on the events that invalidate `scans.availability` and on the profile
+  and threat model events.
+- `scans.checks {scan_id}` (member; the project is found through the scan, non-members and
+  unknown ids get `not_found`): the packs and check states of a scan as the worker stored them
+  (`scan_packs`, `scan_checks`, `scan_check_findings`; never the live pack files, so an old scan
+  stays readable after a pack changes). Packs are in run order, checks in manifest order, each
+  check with `state` (`pending`, `running`, `passed`, `finding`, `not_applicable`, `not_run`),
+  `reason`, `superseded_by`, `incomplete`, unit and hit counts, `refuted`, linked `findings`
+  (`finding_id`, `number`, `title`, `severity`, `outcome`, `file`, `line`), `threat_ids` and
+  `cost_micros`. `totals` counts the states (`pending` includes `running`);
+  `threat_model` says which model ordered the questions; `statement` is an English sentence the UI
+  may show as is. It never claims that a passed check proves anything. A scan of any other kind,
+  and a targeted scan that has not planned yet, answers empty `packs` and totals with a
+  `statement` that says so. Invalidated by `scan.updated`, `scan.progress` and `scan.finished`.
 - **Continuing an unfinished scan** (design § 32, ADR 0046). `scans.get` and `scans.list`
   items carry `continues_scan_id`, `continued_by_scan_id` and `continuation` (`null` for
   `reverify` and `tools_only` scans; otherwise `{scan_id, kind, available, reason, group,
@@ -198,8 +255,23 @@ schedules,scans,findings,threat_models}.rs`.
 ## Threat model
 
 - Every version id in a call must belong to the project named in it (`not_found`).
-- `threat_models.get` returns the approved version, or the newest proposal while none was ever
-  approved.
+- `threat_models.get` returns the approved version, else the pending proposal, else the
+  preliminary draft from the profile (below).
+- **Preliminary threat model** (`docs/design/stage2.md` § 36.5, ADR 0050). A version with
+  `origin = profile` is built by the worker from the project profile, without reading source
+  code: fixed rules give the content and `threats` (`TmThreat`, ranked, with CWE ids,
+  `origin = rule`); when the profile's model layer runs, one cheap call may add and re-rank
+  threats (`origin = model`, shown as text only). `preliminary_fill` says which (`rules` or
+  `rules_and_model`), `profile_version_id` names the profile version. Its status is always
+  `draft` until a project admin decides: `threat_models.approve` makes it the approved model
+  (it then keeps its `threats`), `threat_models.reject` needs the usual note. It is made only
+  while the project has no approved and no proposed version, at most one draft exists per
+  project, a rejected draft is not made again for the same profile version, and a newer one
+  supersedes the older. When any other version is proposed or approved the draft becomes
+  `superseded`. It is never `approved` by itself, never makes a scan count as threat-modelled
+  (`threat_model_unapproved` is decided by the approved version only), is not passed to any
+  prompt, and the full scan's Mapping does not treat it as an existing model. A targeted scan
+  uses its `threats` only to order its questions.
 - Content written by `approve` (edited) and `edit` is validated against `threat_model.v1`: the
   typed schema, unique item ids per section (`[A-Za-z0-9._-]{1,64}`), at most 200 items per
   section, texts up to 2000 characters.

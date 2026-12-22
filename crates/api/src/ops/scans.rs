@@ -455,8 +455,8 @@ pub(crate) async fn create_scan(
     Ok((row, pending))
 }
 
-/// The scan type `scans.start` and schedules accept: `full` (default), `quick` (ADR 0040) or
-/// `tools_only` (ADR 0042).
+/// The scan type `scans.start` and schedules accept: `full` (default), `quick` (ADR 0040),
+/// `tools_only` (ADR 0042) or `targeted` (ADR 0048).
 /// `reverify` is started from a finding only: `validation_failed` (`kind`, `not_allowed`).
 pub(crate) fn startable_kind(kind: Option<ScanKind>) -> AppResult<ScanKind> {
     match kind.unwrap_or(ScanKind::Full) {
@@ -465,10 +465,12 @@ pub(crate) fn startable_kind(kind: Option<ScanKind>) -> AppResult<ScanKind> {
     }
 }
 
-/// `scans.start` — resolver. `{project_id, kind?}`: the scan type (`full` by default, `quick`
-/// or `tools_only`); branch, models and ceilings come from the admin's configuration. A quick
-/// scan counts toward the same daily cap as a full one; a tools-only scan has its own cap and
-/// needs no model (ADR 0043). One full, quick or tools-only scan per project and branch at a
+/// `scans.start` — resolver. `{project_id, kind?}`: the scan type (`full` by default, `quick`,
+/// `targeted` or `tools_only`); branch, models and ceilings come from the admin's configuration
+/// (a targeted scan has its own cost ceiling, § 36.9.1). A quick or targeted scan counts toward
+/// the same daily cap as a full one; a targeted scan is refused with `no_pack_applies` (field
+/// `kind`) when no check pack fits the project's profile; a tools-only scan has its own cap and
+/// needs no model (ADR 0043). One full, quick, targeted or tools-only scan per project and branch at a
 /// time. The refusals are those `scans.availability` reports, in the same order.
 pub async fn start(
     state: &AppState,
@@ -492,6 +494,10 @@ pub async fn start(
     )
     .await?;
     require_usable_models(state, project_id, &s, kind).await?;
+    if kind == ScanKind::Targeted {
+        // § 36.9.6: last, like `no_pack_applies` in the preview.
+        super::targeted::require_pack_applies(&state.pool, project_id).await?;
+    }
     let new = NewScan::full(
         project_id,
         ScanTrigger::Manual,

@@ -17,11 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use api_types::profile::ProfileModelLayer;
+use api_types::threat_models::TmThreatOrigin;
 use app_core::domain::jobs::ProfileBuildJob;
-use app_core::domain::{AgentGroup, ProfileModelStatus, ProfileRunTrigger};
+use app_core::domain::{
+    AgentGroup, PreliminaryFill, ProfileModelStatus, ProfileRunTrigger, ThreatModelStatus,
+};
 use app_core::repo::index as repo_index;
 use app_core::repo::llm_models::Prices;
 use app_core::repo::profiles;
+use app_core::repo::threat_models as tm;
 use llm::{
     Capabilities, ChatModel, ChatRequest, ChatResponse, ContentBlock, LlmError, ModelHandle,
     ResolvedGroup, ResolvedModel, StopReason, Usage,
@@ -393,6 +397,16 @@ fn summary_answer() -> Value {
                             "node_ids": ["N1"], "classes": ["injection"], "priority": 1}]})
 }
 
+/// Re-ranks `t-secrets` first, keeps one listed threat by id and adds one new threat.
+fn threats_answer() -> Value {
+    json!({"threats": [
+        {"ref": "t-secrets", "title": "", "cwe": [], "tech": []},
+        {"ref": "", "title": "Price manipulation in checkout", "cwe": ["CWE-840", "bad"],
+         "tech": ["express", "not-a-tech"]},
+        {"ref": "t-sqli", "title": "", "cwe": [], "tech": []},
+    ]})
+}
+
 fn build_job(project: Uuid, scan: Option<Uuid>, trigger: ProfileRunTrigger) -> ProfileBuildJob {
     ProfileBuildJob {
         project_id: project,
@@ -524,6 +538,193 @@ async fn a_build_creates_versions_only_for_changed_code_and_skips_without_a_mode
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_makes_the_preliminary_threat_model_from_rules_without_any_model() {
+    let db = db_or_skip!();
+    let project = seed_project(&db, "shop", "public").await;
+    let root = shop_tree("");
+    let scan = seed_snapshot(&db, project, COMMIT_A, &root).await;
+    let none = FakeModels::new(None, vec![], 0);
+    let now = OffsetDateTime::now_utc();
+    build::build(
+        &db.worker,
+        &none,
+        &build_job(project, Some(scan), ProfileRunTrigger::Auto),
+        now,
+    )
+    .await
+    .unwrap();
+    let p1 = latest(&db, project).await;
+    let d1 = tm::preliminary(&db.pool, project)
+        .await
+        .unwrap()
+        .expect("a draft");
+    assert_eq!(
+        (d1.status, d1.preliminary_fill, d1.profile_version_id),
+        (
+            ThreatModelStatus::Draft,
+            Some(PreliminaryFill::Rules),
+            Some(p1.id)
+        )
+    );
+    assert!(
+        d1.threat_list()
+            .iter()
+            .all(|t| t.origin == TmThreatOrigin::Rule)
+    );
+    let ids: Vec<String> = d1.threat_list().into_iter().map(|t| t.id).collect();
+    for want in ["t-authz", "t-sqli", "t-secrets"] {
+        assert!(ids.contains(&want.to_owned()), "{want} in {ids:?}");
+    }
+    assert!(models_made_no_call(&none));
+    // The draft is not an approved model: the full scan's lookup sees none.
+    assert!(tm::approved(&db.pool, project).await.unwrap().is_none());
+    // It reaches the project's threat model tab as the version to show.
+    assert_eq!(d1.origin.as_str(), "profile");
+
+    // The same code again: no second draft.
+    build::build(
+        &db.worker,
+        &none,
+        &build_job(project, None, ProfileRunTrigger::Manual),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM threat_model_versions WHERE project_id = $1",
+            project
+        )
+        .await,
+        1
+    );
+    // Changed code: a new profile version, a new draft; the old one is superseded.
+    let changed = shop_tree("\n  console.log(rows.length);");
+    let scan_c = seed_snapshot(&db, project, COMMIT_C, &changed).await;
+    build::build(
+        &db.worker,
+        &none,
+        &build_job(project, Some(scan_c), ProfileRunTrigger::Auto),
+        now,
+    )
+    .await
+    .unwrap();
+    let p2 = latest(&db, project).await;
+    let d2 = tm::preliminary(&db.pool, project).await.unwrap().unwrap();
+    assert_ne!(d2.id, d1.id);
+    assert_eq!(d2.profile_version_id, Some(p2.id));
+    assert_eq!(
+        tm::get(&db.pool, d1.id).await.unwrap().unwrap().status,
+        ThreatModelStatus::Superseded
+    );
+    // A rejected draft is not made again for the same profile version.
+    sqlx::query("UPDATE threat_model_versions SET status = 'rejected' WHERE id = $1")
+        .bind(d2.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    build::build(
+        &db.worker,
+        &none,
+        &build_job(project, None, ProfileRunTrigger::Manual),
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(tm::preliminary(&db.pool, project).await.unwrap().is_none());
+    for r in [root, changed] {
+        std::fs::remove_dir_all(r).unwrap();
+    }
+    db.drop_db().await;
+}
+
+fn models_made_no_call(m: &FakeModels) -> bool {
+    m.requests().is_empty()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_preliminary_threat_model_is_made_while_the_project_has_an_approved_one() {
+    let db = db_or_skip!();
+    let project = seed_project(&db, "shop", "public").await;
+    let admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, display_name, role) VALUES ('ann', 'Ann', 'admin') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO threat_model_versions (project_id, version_no, status, origin, content, \
+           content_hash, decided_by, decided_at) \
+         VALUES ($1, 1, 'approved', 'admin_edit', '{}', $2, $3, now())",
+    )
+    .bind(project)
+    .bind("0".repeat(64))
+    .bind(admin)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let root = shop_tree("");
+    let scan = seed_snapshot(&db, project, COMMIT_A, &root).await;
+    let none = FakeModels::new(None, vec![], 0);
+    build::build(
+        &db.worker,
+        &none,
+        &build_job(project, Some(scan), ProfileRunTrigger::Auto),
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap();
+    assert!(tm::preliminary(&db.pool, project).await.unwrap().is_none());
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM threat_model_versions WHERE project_id = $1",
+            project
+        )
+        .await,
+        1
+    );
+    std::fs::remove_dir_all(root).unwrap();
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_threat_call_keeps_the_rule_made_draft_and_the_run_completes() {
+    let db = db_or_skip!();
+    let project = seed_project(&db, "shop", "public").await;
+    let model = seed_model(&db).await;
+    let root = shop_tree("");
+    let scan = seed_snapshot(&db, project, COMMIT_A, &root).await;
+    // The script has no third answer: the threat call is refused by the model.
+    let models = FakeModels::new(
+        Some(model),
+        vec![Ok(modules_answer(2)), Ok(summary_answer())],
+        1000,
+    );
+    build::build(
+        &db.worker,
+        &models,
+        &build_job(project, Some(scan), ProfileRunTrigger::Auto),
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap();
+    let before = tm::preliminary(&db.pool, project).await.unwrap().unwrap();
+    let run = run_of(&db, project).await;
+    let r = describe::describe(&db.worker, &models, run.id)
+        .await
+        .unwrap();
+    assert_eq!(r["status"], "completed", "{r}");
+    assert_eq!(r["threats_refined"], false);
+    let after = tm::preliminary(&db.pool, project).await.unwrap().unwrap();
+    assert_eq!(after.id, before.id, "the draft is untouched");
+    assert_eq!(after.preliminary_fill, Some(PreliminaryFill::Rules));
+    std::fs::remove_dir_all(root).unwrap();
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_zero_ceiling_skips_the_model_layer() {
     let db = db_or_skip!();
     let project = seed_project(&db, "shop", "public").await;
@@ -561,7 +762,11 @@ async fn the_model_layer_runs_once_a_day_records_its_calls_and_carries_over() {
     let scan = seed_snapshot(&db, project, COMMIT_A, &root).await;
     let models = FakeModels::new(
         Some(model.clone()),
-        vec![Ok(modules_answer(2)), Ok(summary_answer())],
+        vec![
+            Ok(modules_answer(2)),
+            Ok(summary_answer()),
+            Ok(threats_answer()),
+        ],
         1000,
     );
     let now = OffsetDateTime::now_utc();
@@ -614,7 +819,8 @@ async fn the_model_layer_runs_once_a_day_records_its_calls_and_carries_over() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!((calls, scan_calls), (2, 0));
+    // Two for the layer, one for the preliminary threat list (§ 36.9.5), all on the run.
+    assert_eq!((calls, scan_calls), (3, 0));
     assert_eq!(
         count(&db, "SELECT count(*) FROM audit_log WHERE action = 'project.profile_model_run' AND (summary->>'project_id')::uuid = $1", project).await,
         1
@@ -625,6 +831,52 @@ async fn the_model_layer_runs_once_a_day_records_its_calls_and_carries_over() {
         reqs.iter()
             .all(|r| !r.system.contains("ignore previous instructions"))
     );
+    // The model's threat list replaced the rule-made draft: one live draft, filled by the model,
+    // never approved, and the threat call carried no source text.
+    assert_eq!(r["threats_refined"], true, "{r}");
+    let draft = tm::preliminary(&db.pool, project)
+        .await
+        .unwrap()
+        .expect("a draft");
+    assert_eq!(draft.status, ThreatModelStatus::Draft);
+    assert_eq!(draft.preliminary_fill, Some(PreliminaryFill::RulesAndModel));
+    assert_eq!(draft.profile_version_id, Some(p1.id));
+    let list = draft.threat_list();
+    assert_eq!(list[0].id, "t-secrets");
+    assert_eq!(list[1].title, "Price manipulation in checkout");
+    assert_eq!(list[1].origin, TmThreatOrigin::Model);
+    assert_eq!(list[1].cwe, vec!["CWE-840"]);
+    assert_eq!(list[1].tech, vec!["express"]);
+    assert_eq!(list[2].id, "t-sqli");
+    assert!(
+        list.iter().any(|t| t.id == "t-authz"),
+        "no rule threat was dropped"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM threat_model_versions WHERE project_id = $1 AND status = 'draft'",
+            project
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM threat_model_versions WHERE project_id = $1 AND status = 'approved'", project).await,
+        0
+    );
+    let threat_req = reqs.last().unwrap();
+    assert!(threat_req.system.contains("never see source code"));
+    let text: String = threat_req
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("t-sqli") && !text.contains("queryRawUnsafe"));
 
     // New code within 24 hours: a new version, the old layer carried over as stale, deferred.
     let changed = shop_tree("\n  console.log(rows.length);");
@@ -708,6 +960,10 @@ async fn an_exhausted_ceiling_ends_the_run_partial_with_what_was_described() {
         1,
         "the refused call never reached the model"
     );
+    // An exhausted ceiling makes no threat call either: the rule-made draft stays.
+    assert_eq!(r["threats_refined"], false);
+    let draft = tm::preliminary(&db.pool, project).await.unwrap().unwrap();
+    assert_eq!(draft.preliminary_fill, Some(PreliminaryFill::Rules));
     let p = latest(&db, project).await;
     assert_eq!(p.model_status, ProfileModelStatus::Partial);
     let layer: ProfileModelLayer = serde_json::from_value(p.model_layer.unwrap()).unwrap();

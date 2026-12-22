@@ -162,6 +162,21 @@ mod tests {
       "paths": {"scanned": ["a", "b"], "skipped": [{"path": "big.js", "reason": "too big"}]}
     }"#;
 
+    /// Pack rules ship one directory per pack below the rules directory
+    /// (`rules/semgrep/packs/<pack>/<lang>.yaml`, § 36.9); semgrep 1.188.0 prefixes the id with
+    /// that whole path (checked against the real engine at the step-2 gate).
+    #[test]
+    fn pack_rule_ids_from_a_sub_directory_keep_their_namespace() {
+        assert_eq!(
+            rule_id("work.rules.semgrep.packs.express.css.pack.express.trust-proxy-any"),
+            "css.pack.express.trust-proxy-any"
+        );
+        assert_eq!(
+            rule_id("work.rules.semgrep.css.go.request-url-fetched"),
+            "css.go.request-url-fetched"
+        );
+    }
+
     #[test]
     fn parses_a_recorded_shape_report() {
         let o = ParseOptions {

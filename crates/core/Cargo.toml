@@ -32,6 +32,8 @@ cvss = { workspace = true }
 croner = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
+# check packs (docs/design/stage2.md § 36.2): reuse of the workspace toml crate already used by broker
+toml = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

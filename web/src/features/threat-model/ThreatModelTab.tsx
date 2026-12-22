@@ -16,7 +16,8 @@ import { useTopic } from "@/features/admin/hooks";
 import { type MessageKey, useI18n } from "@/i18n";
 import { ChangeRequestDialog, ChangeRequestsCard } from "./ChangeRequests";
 import { ContentView, DiffView } from "./ContentView";
-import { currentApproved, pendingProposal } from "./logic";
+import { currentApproved, isPreliminary, pendingProposal } from "./logic";
+import { PreliminaryPanel } from "./PreliminaryPanel";
 import { EditDialog, ReviewPanel } from "./ReviewPanel";
 
 const STATUS_TONE: Record<ThreatModelStatus, "ok" | "warn" | "error" | "neutral" | "info"> = {
@@ -200,7 +201,13 @@ export function ThreatModelTab({ project }: { project: Project }) {
   const approved = currentApproved(list);
   const proposal = pendingProposal(list);
   const selectedVersion = selected ? list.find((v) => v.id === selected) : undefined;
-  const content = approvedModel.data?.content ?? null;
+  // The preliminary draft from the profile is not the approved model (ADR 0050): it has its own
+  // labelled panel and never feeds the edit and change request actions.
+  const prelim =
+    approvedModel.data && isPreliminary(approvedModel.data) && !proposal
+      ? approvedModel.data
+      : undefined;
+  const content = prelim ? null : (approvedModel.data?.content ?? null);
 
   return (
     <section aria-labelledby="tm-title" className="flex flex-col gap-4">
@@ -257,6 +264,8 @@ export function ThreatModelTab({ project }: { project: Project }) {
         />
       ) : null}
 
+      {prelim && !selectedVersion ? <PreliminaryPanel version={prelim} isAdmin={isAdmin} /> : null}
+
       {selectedVersion ? (
         <SelectedVersion
           project={project}
@@ -264,7 +273,7 @@ export function ThreatModelTab({ project }: { project: Project }) {
           approved={approved}
           onClose={() => setSelected(null)}
         />
-      ) : content ? (
+      ) : prelim ? null : content ? (
         <Card className="p-5" data-testid="tm-approved">
           <ContentView content={content} />
         </Card>

@@ -116,6 +116,11 @@ function SettingsForm({ settings }: { settings: ScanSettings }) {
           <div className="grid gap-4 sm:grid-cols-2">
             {num("cost_ceiling", "scan_settings.cost_ceiling", "scan_settings.cost_ceiling_help")}
             {num(
+              "targeted_cost_ceiling",
+              "scan_settings.targeted_cost_ceiling",
+              "scan_settings.targeted_cost_ceiling_help",
+            )}
+            {num(
               "token_ceiling",
               "scan_settings.token_ceiling",
               "scan_settings.token_ceiling_help",

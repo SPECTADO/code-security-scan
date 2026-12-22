@@ -22,8 +22,9 @@ use crate::repo::{agent_configs, scans};
 
 /// The agent groups a scan of `kind` calls (§ 4.9): a full scan all but `decision` (the test
 /// writer only with isolated tests on); a re-verification hunters, the critic and the test
-/// writer (§ 11.5); a quick scan the critic and the reporter (§ 6.8, ADR 0040); a tools-only
-/// scan none (§ 6.9, ADR 0042).
+/// writer (§ 11.5); a quick scan the critic and the reporter (§ 6.8, ADR 0040); a targeted scan
+/// those two and the hunters, who ask the pack questions (§ 36.1, ADR 0048); a tools-only scan
+/// none (§ 6.9, ADR 0042).
 pub fn required_groups(kind: ScanKind, isolated_tests: bool) -> Vec<AgentGroup> {
     let wanted = |g: AgentGroup| match kind {
         ScanKind::Full => g != AgentGroup::Decision,
@@ -32,6 +33,10 @@ pub fn required_groups(kind: ScanKind, isolated_tests: bool) -> Vec<AgentGroup> 
             AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter
         ),
         ScanKind::Quick => matches!(g, AgentGroup::Critic | AgentGroup::Reporter),
+        ScanKind::Targeted => matches!(
+            g,
+            AgentGroup::Critic | AgentGroup::Reporter | AgentGroup::Hunters
+        ),
         ScanKind::ToolsOnly => false,
     };
     AgentGroup::ALL
@@ -187,7 +192,8 @@ pub async fn blocking_groups(
 pub async fn scan_active(pool: &PgPool, project_id: Uuid, branch: &str) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM scans WHERE project_id = $1 AND branch = $2 \
-           AND status IN ('queued', 'running') AND kind IN ('full', 'quick', 'tools_only'))",
+           AND status IN ('queued', 'running') \
+           AND kind IN ('full', 'quick', 'tools_only', 'targeted'))",
     )
     .bind(project_id)
     .bind(branch)
@@ -195,14 +201,14 @@ pub async fn scan_active(pool: &PgPool, project_id: Uuid, branch: &str) -> AppRe
     .await?)
 }
 
-/// The daily cap of user-started scans of `kind` (D10): full and quick scans (and their
-/// continuations, § 32.8) share `manual_scans_per_day`; tools-only scans have
+/// The daily cap of user-started scans of `kind` (D10): full, quick and targeted scans (and
+/// their continuations, § 32.8; D25) share `manual_scans_per_day`; tools-only scans have
 /// `tools_only_scans_per_day` (ADR 0043); re-verifications `reverify_per_day`.
 pub fn daily_cap(kind: ScanKind, s: &EffectiveSettings) -> i16 {
     match kind {
         ScanKind::ToolsOnly => s.tools_only_scans_per_day,
         ScanKind::Reverify => s.reverify_per_day,
-        ScanKind::Full | ScanKind::Quick => s.manual_scans_per_day,
+        ScanKind::Full | ScanKind::Quick | ScanKind::Targeted => s.manual_scans_per_day,
     }
 }
 

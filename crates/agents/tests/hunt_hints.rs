@@ -24,6 +24,7 @@ fn input(hints: Option<HuntProfileHints>) -> HuntInput {
         context_units: vec!["src/db.ts#db.run".into()],
         analyser_hit_ids: vec![100, 101],
         profile_hints: hints,
+        pack_check: None,
     }
 }
 

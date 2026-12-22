@@ -28,6 +28,7 @@ import { chainLink } from "./continuation";
 import { crumbs, nodeLabel, readSummary, submoduleNotScanned } from "./logic";
 import { QuickNotCoveredCard } from "./QuickCards";
 import { ToolsOnlyNotCoveredCard } from "./ToolsOnlyCards";
+import { TargetedNotCoveredCard } from "./targeted/NotCovered";
 
 const PER_PAGE = 50;
 
@@ -395,7 +396,8 @@ export function NotScannedTab({ project, scan }: { project: Project; scan: Scan 
   const summary = readSummary(scan.summary);
   // A quick scan writes no coverage rows: the card states what it did not look for instead.
   const toolsOnly = scan.kind === "tools_only";
-  const quick = scan.kind === "quick" || toolsOnly;
+  const targeted = scan.kind === "targeted";
+  const quick = scan.kind === "quick" || toolsOnly || targeted;
   const href = (id: string) => `/projects/${project.id}/scans/${id}`;
   return (
     <div className="flex flex-col gap-4">
@@ -428,7 +430,13 @@ export function NotScannedTab({ project, scan }: { project: Project; scan: Scan 
       ) : null}
       {quick ? (
         <Alert tone="info">
-          {t(toolsOnly ? "scans.tools_only.ns_intro" : "scans.quick.ns_intro")}
+          {t(
+            toolsOnly
+              ? "scans.tools_only.ns_intro"
+              : targeted
+                ? "targeted.ns.intro"
+                : "scans.quick.ns_intro",
+          )}
         </Alert>
       ) : scan.status === "partial" ? (
         <Alert tone="warn">{t("scans.ns.partial_note")}</Alert>
@@ -438,6 +446,8 @@ export function NotScannedTab({ project, scan }: { project: Project; scan: Scan 
       {summary?.libraryMode ? <Alert tone="info">{t("scans.ns.library_mode")}</Alert> : null}
       {toolsOnly ? (
         <ToolsOnlyNotCoveredCard scan={scan} />
+      ) : targeted ? (
+        <TargetedNotCoveredCard scan={scan} />
       ) : quick ? (
         <QuickNotCoveredCard scan={scan} />
       ) : (

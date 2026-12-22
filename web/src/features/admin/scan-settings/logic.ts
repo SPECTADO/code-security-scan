@@ -5,6 +5,8 @@ import { microsToText, parseInteger, parseLines, parseUsd, sameList } from "./mo
 
 export interface ScanSettingsForm {
   cost_ceiling: string;
+  /** Empty = half of the full-scan ceiling. */
+  targeted_cost_ceiling: string;
   token_ceiling: string;
   wall_clock_minutes: string;
   critic_reserve_pct: string;
@@ -22,6 +24,7 @@ export interface ScanSettingsForm {
 export function settingsForm(s: ScanSettings): ScanSettingsForm {
   return {
     cost_ceiling: microsToText(s.cost_ceiling_micros),
+    targeted_cost_ceiling: microsToText(s.targeted_cost_ceiling_micros),
     token_ceiling: s.token_ceiling === null ? "" : String(s.token_ceiling),
     wall_clock_minutes: String(Math.round(s.wall_clock_limit_secs / 60)),
     critic_reserve_pct: String(s.critic_reserve_pct),
@@ -39,6 +42,7 @@ export function settingsForm(s: ScanSettings): ScanSettingsForm {
 
 export type SettingsField =
   | "cost_ceiling"
+  | "targeted_cost_ceiling"
   | "token_ceiling"
   | "wall_clock_minutes"
   | "critic_reserve_pct"
@@ -59,6 +63,8 @@ export function validateSettings(f: ScanSettingsForm): Partial<Record<SettingsFi
   };
   usd("cost_ceiling");
   usd("reverify_ceiling");
+  const targeted = parseUsd(f.targeted_cost_ceiling);
+  if (targeted === "invalid") e.targeted_cost_ceiling = "invalid_format";
   const tok = parseInteger(f.token_ceiling);
   if (tok === "invalid") e.token_ceiling = "invalid_format";
   else if (typeof tok === "number" && tok < 1) e.token_ceiling = "out_of_range";
@@ -85,6 +91,10 @@ export function buildSettingsPatch(
   const p: UpdateScanSettingsRequest = {};
   const cost = parseUsd(f.cost_ceiling);
   if (typeof cost === "number" && cost !== s.cost_ceiling_micros) p.cost_ceiling_micros = cost;
+  // An empty field sends `null`: back to half of the full-scan ceiling.
+  const targeted = parseUsd(f.targeted_cost_ceiling);
+  if (targeted !== "invalid" && targeted !== s.targeted_cost_ceiling_micros)
+    p.targeted_cost_ceiling_micros = targeted;
   const rev = parseUsd(f.reverify_ceiling);
   if (typeof rev === "number" && rev !== s.reverify_ceiling_micros) p.reverify_ceiling_micros = rev;
   const tok = parseInteger(f.token_ceiling);

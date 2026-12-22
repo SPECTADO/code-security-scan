@@ -158,6 +158,9 @@ ws_methods! {
         "scans.usage" => ops::scans::usage, "member";
         "scans.llm_calls" => ops::scans::llm_calls, "admin";
         "scans.llm_payload.get" => ops::scans::llm_payload_get, "admin+reauth";
+        // Targeted scan (§ 36.4)
+        "scans.targeted_preview" => ops::targeted::targeted_preview, "resolver";
+        "scans.checks" => ops::targeted::checks, "member";
         "findings.list" => ops::findings::list, "member";
         "findings.counts" => ops::findings::counts, "member";
         "findings.get" => ops::findings::get, "member";
@@ -201,10 +204,11 @@ ws_methods! {
 }
 
 /// Whether `method`'s guards are final but its body still answers `501 not_implemented`
-/// (`docs/design/stage2.md` § 29.2, § 32.13, § 35.6). Each package keeps its own list in its
+/// (`docs/design/stage2.md` § 29.2, § 32.13, § 35.6, § 36.8). Each package keeps its own list in its
 /// operation module ([`ops::llm_setup::PENDING`], [`ops::llm_health::PENDING`],
 /// [`ops::profile::PENDING`], [`ops::scans::PENDING`], [`ops::projects::PENDING`],
-/// [`ops::repo_access::PENDING`]) and removes a name when the body lands;
+/// [`ops::repo_access::PENDING`], [`ops::targeted::PENDING`]) and removes a name when the body
+/// lands;
 /// `tests/stage2_authz.rs` then requires the method to pass.
 pub fn is_pending(method: &str) -> bool {
     ops::llm_setup::PENDING.contains(&method)
@@ -213,6 +217,7 @@ pub fn is_pending(method: &str) -> bool {
         || ops::scans::PENDING.contains(&method)
         || ops::projects::PENDING.contains(&method)
         || ops::repo_access::PENDING.contains(&method)
+        || ops::targeted::PENDING.contains(&method)
 }
 
 /// Every method of the catalogue: connection methods first, then [`OPERATIONS`].

@@ -16,6 +16,7 @@ import { profile } from "./messages/en/profile";
 import { projects } from "./messages/en/projects";
 import { scanSettings } from "./messages/en/scanSettings";
 import { scans } from "./messages/en/scans";
+import { targeted } from "./messages/en/targeted";
 import { threatModel } from "./messages/en/threatModel";
 
 export const en = {
@@ -31,6 +32,7 @@ export const en = {
   ...scanSettings,
   ...scans,
   ...findings,
+  ...targeted,
   ...threatModel,
   ...profile,
 } as const;

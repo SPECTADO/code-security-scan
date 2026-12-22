@@ -1,0 +1,78 @@
+# JavaScript and TypeScript rules of the web-api pack (Apache-2.0, written from scratch; ADR 0037,
+# ADR 0048). Framework-neutral: the Express pack has its own rules for Express. Same conventions
+# as analysers/semgrep: signals for the agents, not verdicts. Test cases are in js-ts.ts.
+rules:
+  - id: css.pack.web-api.cors-credentials-any-origin
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: CORS is set up to allow any origin (origin true, or a callback that always allows) together with credentials, so any website can read the signed-in user's responses. Check that the origin comes from a fixed allow list.
+    metadata:
+      cwe: ["CWE-942"]
+      category: configuration
+    # origin "*" with credentials is not matched: browsers refuse that pair, so it leaks nothing.
+    pattern-either:
+      - pattern: 'fastify.register($CORS, {..., origin: true, credentials: true, ...})'
+      - pattern: 'fastify.register($CORS, {..., credentials: true, origin: true, ...})'
+      - pattern: 'app.register($CORS, {..., origin: true, credentials: true, ...})'
+      - pattern: 'app.register($CORS, {..., credentials: true, origin: true, ...})'
+      - patterns:
+          - pattern: '$CORS({..., credentials: true, ...})'
+          - pattern-either:
+              - pattern: '$CORS({..., origin: true, ...})'
+              - pattern: '$CORS({..., origin: ($O, $CB) => $CB(null, true), ...})'
+              - pattern: '$CORS({..., origin: function ($O, $CB) { $CB(null, true); }, ...})'
+          - metavariable-regex:
+              metavariable: $CORS
+              regex: '(?i)^(\w+\.)?cors$'
+
+  - id: css.pack.web-api.body-size-huge
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A server or body parser accepts a very large request body (more than 10 MB). Check that the route needs it and that something else bounds memory use.
+    metadata:
+      cwe: ["CWE-770"]
+      category: configuration
+    patterns:
+      - pattern-either:
+          - pattern: 'fastify({..., bodyLimit: $L, ...})'
+          - pattern: 'bodyParser({..., jsonLimit: $L, ...})'
+          - pattern: 'bodyParser({..., formLimit: $L, ...})'
+          - pattern: 'bodyParser({..., textLimit: $L, ...})'
+          - pattern: 'koaBody({..., jsonLimit: $L, ...})'
+          - pattern: 'koaBody({..., formLimit: $L, ...})'
+          - pattern: 'bodyParser({..., limit: $L, ...})'
+      - metavariable-regex:
+          metavariable: $L
+          regex: '(?i)^(["''`]\s*(1[1-9]|[2-9]\d|\d{3,})(\.\d+)?\s*mb\s*["''`]|["''`]\s*\d+(\.\d+)?\s*gb\s*["''`]|\d{9,}|Infinity)$'
+
+  - id: css.pack.web-api.error-detail-to-client
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: An error's stack trace is sent in the response. It shows file paths, library versions and sometimes query text to the caller. Send a generic message with a correlation id and log the details.
+    metadata:
+      cwe: ["CWE-209"]
+      category: information-exposure
+    pattern-either:
+      - pattern: $RES.send($E.stack)
+      - pattern: $RES.end($E.stack)
+      - pattern: '$RES.json({..., $K: $E.stack, ...})'
+      - pattern: '$RES.send({..., $K: $E.stack, ...})'
+      - pattern: '$RES.send({..., stack: $E.stack, ...})'
+      - pattern: $RES.json($E.stack)
+
+  - id: css.pack.web-api.debug-interface-on
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A debugging aid is switched on in the code, not by an environment setting. Check that it is off in production (GraphQL introspection and playground, or an error handler that prints the stack).
+    metadata:
+      cwe: ["CWE-489"]
+      category: configuration
+    pattern-either:
+      - pattern: 'new ApolloServer({..., introspection: true, ...})'
+      - pattern: 'new ApolloServer({..., playground: true, ...})'
+      - patterns:
+          - pattern: errorhandler(...)
+          - pattern-not-inside: |
+              if ($COND) {
+                ...
+              }

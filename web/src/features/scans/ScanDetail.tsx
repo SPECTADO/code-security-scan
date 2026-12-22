@@ -20,7 +20,7 @@ import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChainCard, ContinueAction, ContinueScanDialog } from "./Continue";
 import { ModelSwitchesNotice } from "./failover";
-import { durationMs, formatDuration, isActive, shortSha } from "./logic";
+import { durationMs, formatDuration, isActive, isTargetedKind, shortSha } from "./logic";
 import { NotScannedTab } from "./NotScanned";
 import {
   BudgetGauge,
@@ -32,8 +32,17 @@ import {
   ToolsOnlyScanNote,
 } from "./parts";
 import { AnalysersTab, CandidatesTab, ConfigurationTab, SummaryTab, UsageTab } from "./ScanTabs";
+import { ChecksTab } from "./targeted/ChecksTab";
 
-const TABS = ["summary", "not_scanned", "candidates", "analysers", "usage", "config"] as const;
+const TABS = [
+  "summary",
+  "checks",
+  "not_scanned",
+  "candidates",
+  "analysers",
+  "usage",
+  "config",
+] as const;
 type TabId = (typeof TABS)[number];
 
 function isTab(v: string | null): v is TabId {
@@ -59,13 +68,15 @@ function Header({ project, scan }: { project: Project; scan: Scan }) {
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <h2 className="text-lg font-semibold tracking-tight">
-            {scan.kind === "reverify"
-              ? t("scans.reverify_title")
-              : scan.kind === "quick"
-                ? t("scans.quick_title")
-                : scan.kind === "tools_only"
-                  ? t("scans.tools_only_title")
-                  : t("scans.detail_title")}
+            {isTargeted(scan)
+              ? t("scans.targeted_title")
+              : scan.kind === "reverify"
+                ? t("scans.reverify_title")
+                : scan.kind === "quick"
+                  ? t("scans.quick_title")
+                  : scan.kind === "tools_only"
+                    ? t("scans.tools_only_title")
+                    : t("scans.detail_title")}
           </h2>
           <ScanStatusBadge status={scan.status} />
           {scan.threat_model_unapproved ? <DraftBadge /> : null}
@@ -260,7 +271,7 @@ export function ScanDetail({ project }: { project: Project }) {
           className="-mx-4 overflow-x-auto border-b border-border px-4 sm:mx-0 sm:px-0"
         >
           <div className="flex gap-1" role="tablist">
-            {TABS.map((id) => (
+            {TABS.filter((id) => id !== "checks" || isTargeted(scan)).map((id) => (
               <button
                 key={id}
                 type="button"
@@ -280,6 +291,9 @@ export function ScanDetail({ project }: { project: Project }) {
         </nav>
         <div role="tabpanel">
           {tab === "summary" ? <SummaryTab project={project} scan={scan} /> : null}
+          {tab === "checks" && isTargeted(scan) ? (
+            <ChecksTab project={project} scan={scan} />
+          ) : null}
           {tab === "not_scanned" ? <NotScannedTab project={project} scan={scan} /> : null}
           {tab === "candidates" ? <CandidatesTab scan={scan} /> : null}
           {tab === "analysers" ? <AnalysersTab scan={scan} /> : null}
@@ -289,4 +303,9 @@ export function ScanDetail({ project }: { project: Project }) {
       </div>
     </>
   );
+}
+
+/** A targeted scan (stage2.md section 36). */
+function isTargeted(scan: Scan): boolean {
+  return isTargetedKind(scan.kind);
 }

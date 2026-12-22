@@ -26,6 +26,7 @@ import { createLlmSettingsMock } from "./llm-settings.mjs";
 import { createOnboardingMock } from "./onboarding.mjs";
 import { createScanMock } from "./scans-findings.mjs";
 import { createStage2AdminMock } from "./stage2-admin.mjs";
+import { createTargetedMock } from "./targeted.mjs";
 
 // --- options ------------------------------------------------------------------------------------
 
@@ -834,6 +835,11 @@ const REST = {
     x.manual_checks = b.reset_limits ? [] : x.manual_checks;
     publishProject("project.repo_access.updated", x, { project_id: x.id });
     return { ok: true };
+  },
+  // MOCK ONLY: `{ no_models: boolean }` switches the language models off for the targeted-scan e2e.
+  "POST /mock/targeted": (req, _res, b) => {
+    requireSession(req, ["full"]);
+    return TARGETED_MOCK.control(b);
   },
   "POST /mock/expire-reauth": (req) => {
     const s = requireSession(req, ["full"]);
@@ -1645,6 +1651,22 @@ const SCAN_MOCK = createScanMock({
   now,
   ago,
 });
+// --- targeted scan: preview and checks (docs/design/stage2.md section 36); mock/targeted.mjs
+const TARGETED_MOCK = createTargetedMock(
+  {
+    err,
+    projects,
+    members,
+    projectFor,
+    access,
+    ago,
+    randomUUID,
+    users: () => users,
+    modelState: (projectId, groups) => STAGE2_ADMIN_MOCK.modelState(projectId, groups),
+  },
+  SCAN_MOCK.kit,
+  SCAN_MOCK.methods,
+);
 // --- end WP10 -------------------------------------------------------------------------------------
 
 // --- WP9: LLM, scan settings, registries, schedules, threat models; handlers in mock/stage2-admin.mjs
@@ -2085,6 +2107,7 @@ const METHODS = {
   ...SCAN_MOCK.fallbackMethods,
   ...ADMIN_METHODS,
   ...SCAN_MOCK.methods,
+  ...TARGETED_MOCK.methods,
   ...STAGE2_ADMIN_MOCK,
   ...ONBOARDING_MOCK,
   ...LLM_SETTINGS_MOCK,

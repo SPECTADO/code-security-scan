@@ -1,0 +1,154 @@
+# Rules of the Express pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048).
+# Same conventions as analysers/semgrep: signals for the agents, not verdicts. Ids are
+# css.pack.express.<name>. Test cases are in js-ts.ts.
+rules:
+  - id: css.pack.express.helmet-protections-off
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A helmet protection is switched off. Check that the app really does not need it (for example a pure JSON API needs no CSP) and that the reason is written down.
+    metadata:
+      cwe: ["CWE-693"]
+      category: configuration
+    pattern-either:
+      - pattern: 'helmet({..., contentSecurityPolicy: false, ...})'
+      - pattern: 'helmet({..., hsts: false, ...})'
+      - pattern: 'helmet({..., frameguard: false, ...})'
+      - pattern: 'helmet({..., noSniff: false, ...})'
+
+  - id: css.pack.express.trust-proxy-any
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: '"trust proxy" is set to true, so Express believes the first X-Forwarded-For value from any client. Check that the app is always behind a proxy, and prefer a hop count or a subnet list.'
+    metadata:
+      cwe: ["CWE-348"]
+      category: configuration
+    pattern-either:
+      - pattern: $APP.set("trust proxy", true)
+      - pattern: $APP.enable("trust proxy")
+
+  - id: css.pack.express.cors-credentials-any-origin
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: CORS reflects any origin (origin true, or a callback that always allows) together with credentials, so any website can read the signed-in user's responses. Check that the origin comes from a fixed allow list.
+    metadata:
+      cwe: ["CWE-942"]
+      category: configuration
+    # origin "*" with credentials is not matched: browsers refuse that pair, so it leaks nothing.
+    pattern-either:
+      - patterns:
+          - pattern: 'cors({..., credentials: true, ...})'
+          - pattern-either:
+              - pattern: 'cors({..., origin: true, ...})'
+              - pattern: 'cors({..., origin: ($O, $CB) => $CB(null, true), ...})'
+              - pattern: 'cors({..., origin: ($O, $CB) => { $CB(null, true); }, ...})'
+              - pattern: 'cors({..., origin: function ($O, $CB) { $CB(null, true); }, ...})'
+      - patterns:
+          - pattern-inside: |
+              const $OPTS = {..., credentials: true, ...};
+              ...
+          - pattern-inside: |
+              const $OPTS = {..., origin: true, ...};
+              ...
+          - pattern: cors($OPTS)
+
+  - id: css.pack.express.body-parser-limit-huge
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A body parser accepts a very large body (more than 10 MB) or no limit at all. Check that the route needs it and that something else bounds memory use.
+    metadata:
+      cwe: ["CWE-770"]
+      category: configuration
+    patterns:
+      - pattern-either:
+          - pattern: 'express.json({..., limit: $L, ...})'
+          - pattern: 'express.urlencoded({..., limit: $L, ...})'
+          - pattern: 'express.raw({..., limit: $L, ...})'
+          - pattern: 'express.text({..., limit: $L, ...})'
+          - pattern: 'bodyParser.json({..., limit: $L, ...})'
+          - pattern: 'bodyParser.urlencoded({..., limit: $L, ...})'
+      - metavariable-regex:
+          metavariable: $L
+          regex: '(?i)^(["''`]\s*(1[1-9]|[2-9]\d|\d{3,})(\.\d+)?\s*mb\s*["''`]|["''`]\s*\d+(\.\d+)?\s*gb\s*["''`]|\d{9,}|Infinity)$'
+
+  - id: css.pack.express.body-parser-any-type
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A body parser is told to parse every content type. Check that parsing only the types the route expects would not be safer.
+    metadata:
+      cwe: ["CWE-770"]
+      category: configuration
+    pattern-either:
+      - pattern: 'express.json({..., type: "*/*", ...})'
+      - pattern: 'express.urlencoded({..., type: "*/*", ...})'
+      - pattern: 'bodyParser.json({..., type: "*/*", ...})'
+
+  - id: css.pack.express.multer-without-limits
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: The upload middleware is created without a limits option, so file size and count are not bounded. Check the limits, the allowed types, and where the files are stored.
+    metadata:
+      cwe: ["CWE-770"]
+      category: configuration
+    patterns:
+      - pattern-either:
+          - pattern: multer()
+          - pattern: multer({...})
+      - pattern-not: 'multer({..., limits: $L, ...})'
+
+  - id: css.pack.express.static-root
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: express.static serves the project folder, the working directory, or allows dotfiles. Source files, .env or .git may be downloadable. Serve a dedicated public folder.
+    metadata:
+      cwe: ["CWE-538"]
+      category: configuration
+    pattern-either:
+      - pattern: express.static(".", ...)
+      - pattern: express.static("./", ...)
+      - pattern: express.static(__dirname, ...)
+      - pattern: express.static(process.cwd(), ...)
+      - pattern: 'express.static($DIR, {..., dotfiles: "allow", ...})'
+
+  - id: css.pack.express.regex-from-request
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A value from the HTTP request is compiled into a regular expression without escaping. Check for injected patterns and for slow matching (ReDoS); escape the text and cap its length.
+    metadata:
+      cwe: ["CWE-1333"]
+      category: denial-of-service
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new RegExp($SINK, ...)
+              - pattern: RegExp($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: escapeRegExp(...)
+      - pattern: $X.escapeRegExp(...)
+      - pattern: escapeStringRegexp(...)
+      - patterns:
+          - pattern: $X.replace($RE, $REPL)
+          - metavariable-regex:
+              metavariable: $REPL
+              regex: '.*\$&'
+
+  - id: css.pack.express.session-literal-secret
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: The session secret is a string written in the code. Anyone who can read the code can forge session cookies. Read the secret from the environment or a secret store.
+    metadata:
+      cwe: ["CWE-798"]
+      category: session
+    patterns:
+      - pattern-either:
+          - pattern: '$F({..., secret: "...", ...})'
+          - pattern: '$F({..., secret: ["...", ...], ...})'
+      - metavariable-regex:
+          metavariable: $F
+          regex: '^(session|expressSession|cookieSession)$'

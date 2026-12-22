@@ -19,6 +19,7 @@
 //! | [`findings`] | findings engine signatures (severity, CVSS, fingerprints, ...)    |
 //! | [`availability`] | which scan types can run: required agent groups, usable models |
 //! | [`continuation`] | continuing an unfinished scan: eligibility, continuable scan, chain |
+//! | [`packs`]   | check packs of the targeted scan: loader, plan, unit selection, order |
 //! | [`not_implemented`] | the typed error of stage-2 skeletons                       |
 //!
 //! Authentication tables (credentials, sessions, challenges, setup tokens, login attempts) are
@@ -41,11 +42,13 @@ pub mod llm_health;
 pub mod llm_setup;
 pub mod net_policy;
 pub mod not_implemented;
+pub mod packs;
 pub mod profile;
 pub mod repo;
 pub mod repo_access;
 pub mod secrets;
 pub mod telemetry;
+pub mod threat_prelim;
 pub mod token;
 pub mod tree;
 

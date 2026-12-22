@@ -105,6 +105,28 @@ export const threatModel = {
   "threat_model.origin_mapping": "Drafted by a scan",
   "threat_model.origin_admin_edit": "Edited by an administrator",
   "threat_model.origin_change_request": "From a change request",
+  "threat_model.origin_profile": "Preliminary, from the profile",
+  "threat_model.prelim_title": "Preliminary threat model",
+  "threat_model.prelim_label": "Preliminary, from the profile",
+  "threat_model.prelim_text":
+    "Made from the project profile (technologies and entry points) without reading the code. It is not approved, scans do not treat it as an approved model, and no model prompt contains it. A targeted scan uses its threat list only to decide which checks run first.",
+  "threat_model.prelim_fill_rules": "Made by fixed rules.",
+  "threat_model.prelim_fill_rules_and_model":
+    "Made by fixed rules and ranked by the profile model.",
+  "threat_model.prelim_threats_title": "Likely threats, most likely first",
+  "threat_model.prelim_threats_note":
+    "Threats marked Model were suggested by a model. Read them as text, not as fact.",
+  "threat_model.prelim_threat_origin_rule": "Rule",
+  "threat_model.prelim_threat_origin_model": "Model",
+  "threat_model.prelim_threat_cwe": "CWE: {cwe}",
+  "threat_model.prelim_no_threats": "The draft has no threats.",
+  "threat_model.prelim_approve_title": "Approve the preliminary model",
+  "threat_model.prelim_approve_text":
+    "It becomes the approved threat model and scans judge their findings against it. Read it first; it was not made from the code.",
+  "threat_model.prelim_reject_title": "Reject the preliminary model",
+  "threat_model.prelim_reject_text":
+    "It is not made again for this version of the profile. The next full scan still drafts a model from the code.",
+  "threat_model.prelim_content_title": "What the draft says",
 
   "threat_model.cr_open": "Propose a change",
   "threat_model.cr_title": "Propose a threat model change",

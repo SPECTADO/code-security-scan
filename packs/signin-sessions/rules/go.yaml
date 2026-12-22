@@ -1,0 +1,119 @@
+# Go rules of the signin-sessions pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048).
+# Same conventions as analysers/semgrep. Rule ids end in -go because an id belongs to one
+# language. Test cases are in go.go.
+rules:
+  - id: css.pack.signin-sessions.cookie-flag-off-go
+    languages: [go]
+    severity: WARNING
+    message: A cookie is created with Secure or HttpOnly switched off, or without HttpOnly at all. Without Secure it is sent over plain HTTP, and without HttpOnly page scripts can read it. If it carries a session or a token, set both.
+    metadata:
+      cwe: ["CWE-614"]
+      category: session
+    patterns:
+      - pattern-either:
+          - pattern: 'http.Cookie{..., Secure: false, ...}'
+          - pattern: 'http.Cookie{..., HttpOnly: false, ...}'
+          - patterns:
+              - pattern: 'http.Cookie{..., Value: $V, ...}'
+              - pattern-not: 'http.Cookie{..., HttpOnly: true, ...}'
+              - pattern-not: 'http.Cookie{..., HttpOnly: $X, ...}'
+
+  - id: css.pack.signin-sessions.jwt-literal-secret-go
+    languages: [go]
+    severity: ERROR
+    message: A token is signed or verified with a secret written in the code. Anyone who can read the repository can forge tokens. Read the secret from the environment or a secret store and fail when it is missing.
+    metadata:
+      cwe: ["CWE-798"]
+      category: auth
+    pattern-either:
+      - pattern: $T.SignedString([]byte("..."))
+      - pattern: |
+          jwt.Parse($TOKEN, func($X *jwt.Token) (interface{}, error) {
+            ...
+            return []byte("..."), nil
+          }, ...)
+      - pattern: |
+          jwt.ParseWithClaims($TOKEN, $CLAIMS, func($X *jwt.Token) (interface{}, error) {
+            ...
+            return []byte("..."), nil
+          }, ...)
+
+  - id: css.pack.signin-sessions.jwt-keyfunc-no-method-check-go
+    languages: [go]
+    severity: WARNING
+    message: A token is parsed with a key function that never looks at the token's signing method, and no list of valid methods is passed. An attacker may switch the algorithm. Check token.Method in the key function or pass jwt.WithValidMethods.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    patterns:
+      - pattern: |
+          jwt.Parse($TOKEN, func($X *jwt.Token) (interface{}, error) {
+            ...
+          })
+      - pattern-not: |
+          jwt.Parse($TOKEN, func($X *jwt.Token) (interface{}, error) {
+            ...
+            $X.Method
+            ...
+          })
+
+  - id: css.pack.signin-sessions.jwt-no-expiry-go
+    languages: [go]
+    severity: WARNING
+    message: A token is created from claims that have no exp key, so a stolen token works forever. Set a short expiry and renew with a refresh token.
+    metadata:
+      cwe: ["CWE-613"]
+      category: auth
+    patterns:
+      - pattern: 'jwt.NewWithClaims($M, jwt.MapClaims{...})'
+      - pattern-not: 'jwt.NewWithClaims($M, jwt.MapClaims{..., "exp": $E, ...})'
+
+  - id: css.pack.signin-sessions.password-fast-hash-go
+    languages: [go]
+    severity: ERROR
+    message: A password is hashed with a fast general-purpose hash (SHA-256, SHA-512). Fast hashes can be guessed billions of times a second. Use argon2id, scrypt or bcrypt.
+    metadata:
+      cwe: ["CWE-916"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: sha256.Sum256([]byte($PW))
+          - pattern: sha512.Sum512([]byte($PW))
+          - pattern: sha256.New().Write([]byte($PW))
+      - metavariable-regex:
+          metavariable: $PW
+          regex: '(?i).*(pass|pwd).*'
+
+  - id: css.pack.signin-sessions.password-bcrypt-low-cost-go
+    languages: [go]
+    severity: WARNING
+    message: A password is hashed with bcrypt at the minimum cost (bcrypt.MinCost) or a number below 10. Modern hardware makes such a hash cheap to guess. Use bcrypt.DefaultCost (10) or more, or argon2id.
+    metadata:
+      cwe: ["CWE-916"]
+      category: crypto
+    pattern-either:
+      - pattern: bcrypt.GenerateFromPassword($PW, bcrypt.MinCost)
+      - patterns:
+          - pattern: bcrypt.GenerateFromPassword($PW, $N)
+          - metavariable-regex:
+              metavariable: $N
+              regex: '^\d$'
+
+  - id: css.pack.signin-sessions.secret-compared-directly-go
+    languages: [go]
+    severity: INFO
+    message: A token, signature or one-time code is compared with == or !=, which stops at the first different byte and can leak the value through timing. Compare with subtle.ConstantTimeCompare or hmac.Equal.
+    metadata:
+      cwe: ["CWE-208"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: $A == $B
+          - pattern: $A != $B
+      - metavariable-regex:
+          metavariable: $A
+          regex: '(?i)^(.*\.)?\w*(signature|hmac|csrftoken|apikey|resettoken|otp|secret)\w*$'
+      - pattern-not: $A == ""
+      - pattern-not: $A != ""
+      - pattern-not: $A == nil
+      - pattern-not: $A != nil

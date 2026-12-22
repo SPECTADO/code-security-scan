@@ -31,6 +31,7 @@ fn hunt_input() -> HuntInput {
         context_units: vec!["src/db.ts#db.run".into(), "src/nope.ts#x".into()],
         analyser_hit_ids: vec![100, 101],
         profile_hints: None,
+        pack_check: None,
     }
 }
 

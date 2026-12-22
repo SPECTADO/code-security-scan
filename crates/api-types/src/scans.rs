@@ -13,12 +13,14 @@ use crate::llm::{AgentGroup, HealthCause, LlmErrorClass, ModelRole};
 crate::wire_enum! {
     /// `reverify` re-examines one finding (§ 11.5); `quick` sends the classic analysers' hits
     /// to the Critic without Mapping, Planner or Hunters (ADR 0040, § 6.8); `tools_only` stores
-    /// the analysers' hits as `unverified` findings without any model call (ADR 0042, § 6.9).
+    /// the analysers' hits as `unverified` findings without any model call (ADR 0042, § 6.9);
+    /// `targeted` is a quick scan plus the checks of the packs that apply (ADR 0048, § 36).
     pub enum ScanKind {
         Full => "full",
         Reverify => "reverify",
         Quick => "quick",
         ToolsOnly => "tools_only",
+        Targeted => "targeted",
     }
 }
 
@@ -391,8 +393,8 @@ pub struct ScanListResponse {
     pub next_before: Option<Timestamp>,
 }
 
-/// `scans.start`: uses the admin's configuration only. `kind` is `full` (default), `quick` or
-/// `tools_only`; `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`): a
+/// `scans.start`: uses the admin's configuration only. `kind` is `full` (default), `quick`,
+/// `targeted` or `tools_only`; `reverify` is refused (`validation_failed`, field `kind`, reason `not_allowed`): a
 /// re-verification is started with `findings.reverify`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartScanParams {
@@ -686,6 +688,8 @@ crate::wire_enum! {
     /// `repository`, reason `repository_not_accessible`: the assigned credential's access check
     /// fails, § 35.1), `cap_reached` as `too_many_requests`, `scan_active` as `conflict`,
     /// `not_allowed` as `forbidden` (the caller is not a resolver of the project).
+    /// `no_pack_applies` (targeted scans only, § 36.4): no check pack fits the project's profile;
+    /// refused as `validation_failed` (field `kind`, reason `no_pack_applies`).
     pub enum ScanUnavailableReason {
         NoConnector => "no_connector",
         NoUsableModels => "no_usable_models",
@@ -695,6 +699,7 @@ crate::wire_enum! {
         CapReached => "cap_reached",
         ScanActive => "scan_active",
         NotAllowed => "not_allowed",
+        NoPackApplies => "no_pack_applies",
     }
 }
 
@@ -845,4 +850,251 @@ pub struct ScanChain {
     /// Oldest first; includes the scan the chain was read for.
     pub links: Vec<ScanChainLink>,
     pub totals: ScanChainTotals,
+}
+
+// --- Targeted scan: check packs and check states (docs/design/stage2.md § 36.4, ADR 0048) -------
+
+/// A text in both UI languages (pack and check titles come from our own pack files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalText {
+    pub en: String,
+    pub cs: String,
+}
+
+crate::wire_enum! {
+    /// Kind of a profile signal of a pack's `applies_when` (§ 36.2).
+    pub enum PackSignalKind {
+        Tech => "tech",
+        Category => "category",
+        Entry => "entry",
+    }
+}
+
+crate::wire_enum! {
+    /// How a check works: a fixed semgrep rule, a question to the Hunters, or both (§ 36.2).
+    pub enum CheckKind {
+        Rule => "rule",
+        Question => "question",
+        Both => "both",
+    }
+}
+
+crate::wire_enum! {
+    /// State of one check in a scan (§ 36.3). `pending` and `running` only while the scan runs.
+    pub enum CheckState {
+        Pending => "pending",
+        Running => "running",
+        Passed => "passed",
+        Finding => "finding",
+        NotApplicable => "not_applicable",
+        NotRun => "not_run",
+    }
+}
+
+crate::wire_enum! {
+    /// Why a check is `not_applicable` or `not_run` (§ 36.3). Not applicable:
+    /// `condition_not_met` (its own `applies_when` fails), `superseded` (a check of another
+    /// applying pack replaces it), `nothing_selected` (its selection is empty),
+    /// `no_matching_files` (no file of its rule language). Not run: `budget`, `time`,
+    /// `models_out_of_rotation`, `task_failed`, `analyser_failed`, `cancelled`.
+    pub enum CheckReason {
+        ConditionNotMet => "condition_not_met",
+        Superseded => "superseded",
+        NothingSelected => "nothing_selected",
+        NoMatchingFiles => "no_matching_files",
+        Budget => "budget",
+        Time => "time",
+        ModelsOutOfRotation => "models_out_of_rotation",
+        TaskFailed => "task_failed",
+        AnalyserFailed => "analyser_failed",
+        Cancelled => "cancelled",
+    }
+}
+
+crate::wire_enum! {
+    /// Which threat model ordered the questions of a targeted scan (§ 36.5): the approved
+    /// version, the newest preliminary draft (ordering only, never a prompt), or none.
+    pub enum TargetedThreatModel {
+        Approved => "approved",
+        Preliminary => "preliminary",
+        None => "none",
+    }
+}
+
+crate::wire_enum! {
+    /// Whether the project has a model-free profile layer the preview could use.
+    pub enum PreviewProfileState {
+        Ready => "ready",
+        Missing => "missing",
+    }
+}
+
+/// A profile signal that made a pack apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSignalMatch {
+    /// `tech:express`, `category:auth`, `entry:http_route`.
+    pub signal: String,
+    pub kind: PackSignalKind,
+    /// Technology or category name, or the entry point kind (`Express`).
+    pub label: String,
+    /// First evidence path (untrusted text, e.g. `package.json`).
+    pub evidence: Option<String>,
+}
+
+/// A detected technology no applying pack names (D22), only of the categories of § 36.3.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UncoveredTech {
+    pub id: String,
+    /// Untrusted display name from the profile rules.
+    pub name: String,
+    pub category: crate::profile::TechCategory,
+}
+
+/// The profile the preview was computed from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewProfile {
+    pub state: PreviewProfileState,
+    pub version_id: Option<uuid::Uuid>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub computed_at: Option<Timestamp>,
+}
+
+/// Cost range of a targeted scan in micro-USD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostRange {
+    pub low_micros: i64,
+    pub high_micros: i64,
+}
+
+/// One pack that applies, as the start dialog shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackPreview {
+    pub id: String,
+    pub version: i32,
+    pub title: LocalText,
+    pub summary: LocalText,
+    pub because: Vec<PackSignalMatch>,
+    pub checks: i32,
+    pub question_checks: i32,
+    /// Known before the run (condition, superseded, nothing selected).
+    pub not_applicable: i32,
+    pub units_selected: i32,
+}
+
+/// `scans.targeted_preview` params (resolver).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetedPreviewQuery {
+    pub project_id: uuid::Uuid,
+}
+
+/// `scans.targeted_preview`: what a targeted scan of the project would run now (§ 36.4). The
+/// availability of the targeted kind is carried here; `scans.availability` lists the other kinds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetedPreview {
+    pub project_id: uuid::Uuid,
+    /// Availability of the targeted kind, with the meaning of a `scans.availability` entry.
+    pub available: bool,
+    /// The first blocking reason in the order of `scans.start` (incl. `no_pack_applies`).
+    pub reason: Option<ScanUnavailableReason>,
+    pub group: Option<AgentGroup>,
+    pub retry_after_seconds: Option<u64>,
+    pub profile: PreviewProfile,
+    /// Packs that apply, in run order; empty with `no_pack_applies` or a missing profile.
+    pub packs: Vec<PackPreview>,
+    /// With `no_pack_applies`: the detected technologies the reason names.
+    pub not_covered: Vec<UncoveredTech>,
+    pub checks_total: i32,
+    /// `both` counts in each of the two.
+    pub rule_checks: i32,
+    pub question_checks: i32,
+    /// Hunter tasks planned (checks x batches of up to 8 units).
+    pub question_tasks: i32,
+    /// `None` when a needed model has no price or the profile is missing.
+    pub estimate: Option<CostRange>,
+    /// The effective targeted-scan ceiling (§ 36.9).
+    pub ceiling_micros: i64,
+    pub threat_model: TargetedThreatModel,
+}
+
+/// Counts of check states.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CheckTotals {
+    pub passed: i32,
+    pub finding: i32,
+    pub not_applicable: i32,
+    pub not_run: i32,
+    /// `pending` and `running`.
+    pub pending: i32,
+}
+
+/// A finding linked to a check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckFindingRef {
+    pub finding_id: uuid::Uuid,
+    /// The finding's number, for its link (as in `findings.list`).
+    pub number: i32,
+    pub title: String,
+    pub severity: crate::findings::Severity,
+    pub outcome: crate::findings::FindingOutcome,
+    pub file: String,
+    pub line: Option<i32>,
+}
+
+/// One check of a scan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanCheck {
+    /// `express.send-file-path`.
+    pub id: String,
+    pub title: LocalText,
+    pub kind: CheckKind,
+    pub cwe: Vec<String>,
+    pub severity_hint: crate::findings::Severity,
+    pub state: CheckState,
+    pub reason: Option<CheckReason>,
+    pub superseded_by: Option<String>,
+    /// State `finding` while some batches did not run.
+    pub incomplete: bool,
+    /// `None` for rule-only checks.
+    pub units_selected: Option<i32>,
+    pub units_checked: Option<i32>,
+    pub units_over_cap: i32,
+    /// `None` for question-only checks.
+    pub rule_hits: Option<i32>,
+    /// Candidates the Critic refuted.
+    pub refuted: i32,
+    pub findings: Vec<CheckFindingRef>,
+    /// Threats of the ordering threat model that moved the check up (§ 36.5).
+    pub threat_ids: Vec<String>,
+    pub cost_micros: i64,
+}
+
+/// One pack of a scan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanPack {
+    pub id: String,
+    pub version: i32,
+    pub title: LocalText,
+    pub because: Vec<PackSignalMatch>,
+    pub totals: CheckTotals,
+    pub checks: Vec<ScanCheck>,
+}
+
+/// `scans.checks` params (member).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanChecksQuery {
+    pub scan_id: uuid::Uuid,
+}
+
+/// `scans.checks`: the packs and check states of a scan (§ 36.4); empty packs for other kinds.
+/// Invalidated by `scan.updated`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanChecks {
+    pub scan_id: uuid::Uuid,
+    pub packs: Vec<ScanPack>,
+    pub not_covered: Vec<UncoveredTech>,
+    pub totals: CheckTotals,
+    /// Which threat model ordered the questions.
+    pub threat_model: TargetedThreatModel,
+    /// English sentence the UI may show as is, like `summary.quick.statement`.
+    pub statement: String,
 }

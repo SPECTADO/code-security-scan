@@ -409,23 +409,29 @@ pub async fn summary(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<Option<Val
     let plan = plan_detail(env, scan.id).await?;
     let c = plan.get("continuation").cloned().unwrap_or(Value::Null);
     let n = |k: &str| c.get(k).and_then(Value::as_u64).unwrap_or(0);
-    Ok(Some(if scan.kind == app_core::domain::ScanKind::Quick {
-        json!({
-            "continues_scan_id": earlier,
-            "chain_root_id": scan.chain_root(),
-            "identities_judged_before": n("identities_judged_before"),
-            "identities_new": n("identities_new"),
-        })
-    } else {
-        json!({
-            "continues_scan_id": earlier,
-            "chain_root_id": scan.chain_root(),
-            "units_taken_over_complete": n("units_complete"),
-            "hunt_tasks_copied": n("hunt_tasks_copied"),
-            "candidates_carried": n("candidates_carried"),
-            "snapshot_reused": c.get("snapshot_reused").and_then(Value::as_bool).unwrap_or(false),
-        })
-    }))
+    // A targeted continuation's quick part works as a quick continuation (§ 36.9).
+    Ok(Some(
+        if matches!(
+            scan.kind,
+            app_core::domain::ScanKind::Quick | app_core::domain::ScanKind::Targeted
+        ) {
+            json!({
+                "continues_scan_id": earlier,
+                "chain_root_id": scan.chain_root(),
+                "identities_judged_before": n("identities_judged_before"),
+                "identities_new": n("identities_new"),
+            })
+        } else {
+            json!({
+                "continues_scan_id": earlier,
+                "chain_root_id": scan.chain_root(),
+                "units_taken_over_complete": n("units_complete"),
+                "hunt_tasks_copied": n("hunt_tasks_copied"),
+                "candidates_carried": n("candidates_carried"),
+                "snapshot_reused": c.get("snapshot_reused").and_then(Value::as_bool).unwrap_or(false),
+            })
+        },
+    ))
 }
 
 #[cfg(test)]

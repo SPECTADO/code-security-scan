@@ -2705,5 +2705,17 @@ test("quote in customer breaks out of the string", async () => {
 
   seed();
   seedContinuation();
-  return { methods, fallbackMethods };
+  // Internals for the targeted-scan mock (mock/targeted.mjs); not a method.
+  const kit = {
+    mkScan,
+    mkFinding,
+    budget,
+    phaseList,
+    ref,
+    availabilityOf,
+    scans,
+    findings,
+    byName,
+  };
+  return { methods, fallbackMethods, kit };
 }

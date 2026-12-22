@@ -309,6 +309,7 @@ pub(super) fn ex_scan_settings() -> ScanSettings {
         reverify_per_day: 1,
         tools_only_scans_per_day: 1,
         profile_ceiling_micros: 1,
+        targeted_cost_ceiling_micros: Some(1),
         auto_first_scan: true,
         updated_by: Some(user_ref()),
         updated_at: ts(),
@@ -330,6 +331,7 @@ pub(super) fn ex_update_scan_settings_request() -> UpdateScanSettingsRequest {
         reverify_per_day: Some(1),
         tools_only_scans_per_day: Some(1),
         profile_ceiling_micros: Some(1),
+        targeted_cost_ceiling_micros: Some(Some(1)),
         auto_first_scan: Some(true),
     }
 }
@@ -352,6 +354,7 @@ pub(super) fn ex_effective_scan_config() -> EffectiveScanConfig {
         reverify_per_day: 1,
         tools_only_scans_per_day: 1,
         profile_ceiling_micros: 1,
+        targeted_cost_ceiling_micros: 1,
     }
 }
 pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
@@ -371,6 +374,7 @@ pub(super) fn ex_project_scan_config() -> ProjectScanConfig {
         reverify_per_day: Some(1),
         tools_only_scans_per_day: Some(1),
         profile_ceiling_micros: Some(1),
+        targeted_cost_ceiling_micros: Some(1),
         submodules: SubmoduleMode::List,
         admin: Some(ex_project_scan_config_admin()),
         effective: ex_effective_scan_config(),
@@ -398,6 +402,7 @@ pub(super) fn ex_update_project_scan_config_request() -> UpdateProjectScanConfig
         reverify_per_day: Some(Some(1)),
         tools_only_scans_per_day: Some(Some(1)),
         profile_ceiling_micros: Some(Some(1)),
+        targeted_cost_ceiling_micros: Some(Some(1)),
         submodules: Some(SubmoduleMode::FetchGithub),
     }
 }
@@ -1269,7 +1274,141 @@ pub(super) fn ex_threat_model_version() -> ThreatModelVersion {
         decided_by: Some(user_ref()),
         decided_at: Some(ts()),
         decision_note: Some("x".into()),
+        threats: vec![ex_tm_threat()],
+        profile_version_id: Some(id(9)),
+        preliminary_fill: Some(PreliminaryFill::RulesAndModel),
         created_at: ts(),
+    }
+}
+pub(super) fn ex_tm_threat() -> TmThreat {
+    TmThreat {
+        id: "t-sqli".into(),
+        title: "SQL built from request values".into(),
+        cwe: vec!["CWE-89".into()],
+        rank: 1,
+        tech: vec!["express".into()],
+        origin: TmThreatOrigin::Rule,
+    }
+}
+pub(super) fn ex_pack_signal_match() -> PackSignalMatch {
+    PackSignalMatch {
+        signal: "tech:express".into(),
+        kind: PackSignalKind::Tech,
+        label: "Express".into(),
+        evidence: Some("package.json".into()),
+    }
+}
+pub(super) fn ex_uncovered_tech() -> UncoveredTech {
+    UncoveredTech {
+        id: "vue".into(),
+        name: "Vue".into(),
+        category: api_types::profile::TechCategory::FrontendFramework,
+    }
+}
+pub(super) fn ex_local_text() -> LocalText {
+    LocalText {
+        en: "Express".into(),
+        cs: "Express".into(),
+    }
+}
+pub(super) fn ex_pack_preview() -> PackPreview {
+    PackPreview {
+        id: "express".into(),
+        version: 1,
+        title: ex_local_text(),
+        summary: ex_local_text(),
+        because: vec![ex_pack_signal_match()],
+        checks: 18,
+        question_checks: 10,
+        not_applicable: 1,
+        units_selected: 12,
+    }
+}
+pub(super) fn ex_targeted_preview() -> TargetedPreview {
+    TargetedPreview {
+        project_id: id(9),
+        available: false,
+        reason: Some(ScanUnavailableReason::NoPackApplies),
+        group: Some(AgentGroup::Hunters),
+        retry_after_seconds: Some(1),
+        profile: PreviewProfile {
+            state: PreviewProfileState::Ready,
+            version_id: Some(id(9)),
+            computed_at: Some(ts()),
+        },
+        packs: vec![ex_pack_preview()],
+        not_covered: vec![ex_uncovered_tech()],
+        checks_total: 18,
+        rule_checks: 9,
+        question_checks: 10,
+        question_tasks: 14,
+        estimate: Some(CostRange {
+            low_micros: 400_000,
+            high_micros: 1_100_000,
+        }),
+        ceiling_micros: 10_000_000,
+        threat_model: TargetedThreatModel::Preliminary,
+    }
+}
+pub(super) fn ex_check_totals() -> CheckTotals {
+    CheckTotals {
+        passed: 1,
+        finding: 1,
+        not_applicable: 1,
+        not_run: 1,
+        pending: 1,
+    }
+}
+pub(super) fn ex_check_finding_ref() -> CheckFindingRef {
+    CheckFindingRef {
+        finding_id: id(9),
+        number: 7,
+        title: "x".into(),
+        severity: Severity::High,
+        outcome: FindingOutcome::Exploitable,
+        file: "src/files.js".into(),
+        line: Some(12),
+    }
+}
+pub(super) fn ex_scan_check() -> ScanCheck {
+    ScanCheck {
+        id: "express.send-file-path".into(),
+        title: ex_local_text(),
+        kind: CheckKind::Both,
+        cwe: vec!["CWE-22".into()],
+        severity_hint: Severity::High,
+        state: CheckState::NotRun,
+        reason: Some(CheckReason::Budget),
+        superseded_by: Some("x".into()),
+        incomplete: true,
+        units_selected: Some(9),
+        units_checked: Some(8),
+        units_over_cap: 1,
+        rule_hits: Some(1),
+        refuted: 1,
+        findings: vec![ex_check_finding_ref()],
+        threat_ids: vec!["t-path".into()],
+        cost_micros: 1,
+    }
+}
+pub(super) fn ex_scan_pack() -> ScanPack {
+    ScanPack {
+        id: "express".into(),
+        version: 1,
+        title: ex_local_text(),
+        because: vec![ex_pack_signal_match()],
+        totals: ex_check_totals(),
+        checks: vec![ex_scan_check()],
+    }
+}
+pub(super) fn ex_scan_checks() -> ScanChecks {
+    ScanChecks {
+        scan_id: id(9),
+        packs: vec![ex_scan_pack()],
+        not_covered: vec![ex_uncovered_tech()],
+        totals: ex_check_totals(),
+        threat_model: TargetedThreatModel::Approved,
+        statement: "x".into(),
     }
 }
 pub(super) fn ex_threat_model_get_params() -> ThreatModelGetParams {
@@ -1508,7 +1647,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Full,
         Reverify,
         Quick,
-        ToolsOnly
+        ToolsOnly,
+        Targeted
     }));
     all.extend(enum_values!(ScanUnavailableReason {
         NoConnector,
@@ -1518,7 +1658,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         RepositoryNotAccessible,
         CapReached,
         ScanActive,
-        NotAllowed
+        NotAllowed,
+        NoPackApplies
     }));
     all.extend(enum_values!(ScanContinueReason {
         NotAllowed,
@@ -1815,8 +1956,50 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
     all.extend(enum_values!(ThreatModelOrigin {
         Mapping,
         AdminEdit,
-        ChangeRequest
+        ChangeRequest,
+        Profile
     }));
+    all.extend(enum_values!(TmThreatOrigin { Rule, Model }));
+    all.extend(enum_values!(PreliminaryFill {
+        Rules,
+        RulesAndModel
+    }));
+    all.extend(enum_values!(PackSignalKind {
+        Tech,
+        Category,
+        Entry
+    }));
+    all.extend(enum_values!(CheckKind {
+        Rule,
+        Question,
+        Both
+    }));
+    all.extend(enum_values!(CheckState {
+        Pending,
+        Running,
+        Passed,
+        Finding,
+        NotApplicable,
+        NotRun
+    }));
+    all.extend(enum_values!(CheckReason {
+        ConditionNotMet,
+        Superseded,
+        NothingSelected,
+        NoMatchingFiles,
+        Budget,
+        Time,
+        ModelsOutOfRotation,
+        TaskFailed,
+        AnalyserFailed,
+        Cancelled
+    }));
+    all.extend(enum_values!(TargetedThreatModel {
+        Approved,
+        Preliminary,
+        None
+    }));
+    all.extend(enum_values!(PreviewProfileState { Ready, Missing }));
     all.extend(enum_values!(ChangeRequestStatus {
         Pending,
         Approved,
@@ -1988,6 +2171,40 @@ pub(super) fn add_types(c: &mut Contract) {
     c.add("ScanChainLink", Dir::Response, ex_scan_chain_link());
     c.add("ScanChainTotals", Dir::Response, ex_scan_chain_totals());
     c.add("ScanChain", Dir::Response, ex_scan_chain());
+    c.add("LocalText", Dir::Response, ex_local_text());
+    c.add("PackSignalMatch", Dir::Response, ex_pack_signal_match());
+    c.add("UncoveredTech", Dir::Response, ex_uncovered_tech());
+    c.add(
+        "PreviewProfile",
+        Dir::Response,
+        ex_targeted_preview().profile,
+    );
+    c.add(
+        "CostRange",
+        Dir::Response,
+        CostRange {
+            low_micros: 1,
+            high_micros: 2,
+        },
+    );
+    c.add("PackPreview", Dir::Response, ex_pack_preview());
+    c.add(
+        "TargetedPreviewQuery",
+        Dir::Request,
+        TargetedPreviewQuery { project_id: id(9) },
+    );
+    c.add("TargetedPreview", Dir::Response, ex_targeted_preview());
+    c.add("CheckTotals", Dir::Response, ex_check_totals());
+    c.add("CheckFindingRef", Dir::Response, ex_check_finding_ref());
+    c.add("ScanCheck", Dir::Response, ex_scan_check());
+    c.add("ScanPack", Dir::Response, ex_scan_pack());
+    c.add(
+        "ScanChecksQuery",
+        Dir::Request,
+        ScanChecksQuery { scan_id: id(9) },
+    );
+    c.add("ScanChecks", Dir::Response, ex_scan_checks());
+    c.add("TmThreat", Dir::Response, ex_tm_threat());
     c.add("ScanCoverageQuery", Dir::Request, ex_scan_coverage_query());
     c.add("CoverageNode", Dir::Response, ex_coverage_node());
     c.add(

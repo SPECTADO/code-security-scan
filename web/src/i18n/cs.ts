@@ -12,6 +12,7 @@ import { profile } from "./messages/cs/profile";
 import { projects } from "./messages/cs/projects";
 import { scanSettings } from "./messages/cs/scanSettings";
 import { scans } from "./messages/cs/scans";
+import { targeted } from "./messages/cs/targeted";
 import { threatModel } from "./messages/cs/threatModel";
 
 // Czech texts, aggregated from `messages/cs/`. Typed against en.ts: a missing key is a compile
@@ -29,6 +30,7 @@ export const cs: Dictionary = {
   ...scanSettings,
   ...scans,
   ...findings,
+  ...targeted,
   ...threatModel,
   ...profile,
 };

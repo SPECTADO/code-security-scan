@@ -318,6 +318,14 @@ pub async fn describe(
             }
         })
     };
+    // The preliminary threat model (ADR 0050): when a rule-made draft of this profile version
+    // waits, one more cheap call of this run may add and re-rank threats.
+    let draft = super::prelim::refinable(pool, run.project_id, profile.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "preliminary threat model not read");
+            None
+        });
     let settings_ = agents::AgentSettings::from_groups(&groups);
     let client = LlmClient::new(
         groups,
@@ -333,6 +341,27 @@ pub async fn describe(
     )
     .with_run(LlmCallPurpose::Profile, run.id, Some(run.project_id));
     let result = agents::profile::describe(&client, &settings_, &input, &cancel).await;
+    // The threat call needs a layer that ran without running out of budget or provider; any
+    // failure of it keeps the rule-made draft and is not a failure of the run.
+    let mut model_threats = None;
+    if let (Some(d), Ok(o)) = (&draft, &result)
+        && !o.cancelled
+        && !o
+            .partial_reasons
+            .contains(agents::profile::BUDGET_EXHAUSTED)
+        && !o.partial_reasons.contains(agents::profile::LLM_UNREACHABLE)
+    {
+        let ti = agents::profile_threats::ThreatsInput {
+            technologies: input.technologies.clone(),
+            stats: input.stats.clone(),
+            summary: o.summary.clone(),
+            threats: d.threat_list(),
+        };
+        match agents::profile_threats::propose(&client, &settings_, &ti).await {
+            Ok(list) => model_threats = Some(list),
+            Err(e) => tracing::info!(error = %e, "threat list not refined by the model"),
+        }
+    }
     watcher.abort();
     let out: ProfileModelOutput = match result {
         Ok(o) => o,
@@ -393,10 +422,19 @@ pub async fn describe(
         model_status,
     )
     .await?;
+    let mut threats_refined = false;
+    if let (Some(d), Some(list)) = (&draft, &model_threats) {
+        let known: BTreeSet<String> = input.technologies.iter().map(|t| t.id.clone()).collect();
+        match super::prelim::store_model_fill(pool, d, list, &known).await {
+            Ok(stored) => threats_refined = stored.is_some(),
+            Err(e) => tracing::warn!(error = %e, "refined threat list not stored"),
+        }
+    }
     Ok(json!({
         "status": run_status.as_str(),
         "calls": out.calls,
         "partial_reasons": reasons,
         "modules": out.modules.len(),
+        "threats_refined": threats_refined,
     }))
 }

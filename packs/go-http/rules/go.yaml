@@ -1,0 +1,248 @@
+# Rules of the go-http pack (Apache-2.0, written from scratch; ADR 0037, ADR 0048).
+# Same conventions as analysers/semgrep: signals for the agents, not verdicts. Ids are
+# css.pack.go-http.<name>. Test cases are in go.go.
+rules:
+  - id: css.pack.go-http.server-struct-without-timeouts
+    languages: [go]
+    severity: INFO
+    message: An http.Server is built without ReadHeaderTimeout or ReadTimeout, so a slow client can keep a connection open for ever. Set ReadHeaderTimeout at least, and WriteTimeout and IdleTimeout when the handlers allow it.
+    metadata:
+      cwe: ["CWE-400"]
+      category: availability
+    patterns:
+      - pattern-either:
+          - pattern: http.Server{...}
+          - pattern: '&http.Server{...}'
+      - pattern-not: 'http.Server{..., ReadHeaderTimeout: $T, ...}'
+      - pattern-not: 'http.Server{..., ReadTimeout: $T, ...}'
+      - pattern-not: '&http.Server{..., ReadHeaderTimeout: $T, ...}'
+      - pattern-not: '&http.Server{..., ReadTimeout: $T, ...}'
+
+  - id: css.pack.go-http.gin-run-without-timeouts
+    languages: [go]
+    severity: INFO
+    message: gin's Run, RunTLS and RunUnix start a server without any timeouts, so a slow client can keep a connection open for ever. Build an http.Server with ReadHeaderTimeout and pass the engine as its Handler.
+    metadata:
+      cwe: ["CWE-400"]
+      category: availability
+    pattern-either:
+      - pattern: "($E : *gin.Engine).Run(...)"
+      - pattern: "($E : *gin.Engine).RunTLS(...)"
+
+  - id: css.pack.go-http.cors-credentials-any-origin
+    languages: [go]
+    severity: ERROR
+    message: CORS allows every origin (a wildcard, a function that always says yes, or the request's Origin copied back) together with credentials, so any website can read the signed-in user's responses. Check that the origin comes from a fixed allow list.
+    metadata:
+      cwe: ["CWE-942"]
+      category: configuration
+    # A literal "*" with credentials is matched too: the rs/cors package then reflects the origin.
+    pattern-either:
+      - pattern: 'cors.Options{..., AllowedOrigins: []string{..., "*", ...}, ..., AllowCredentials: true, ...}'
+      - pattern: 'cors.Options{..., AllowCredentials: true, ..., AllowedOrigins: []string{..., "*", ...}, ...}'
+      - pattern: 'cors.Options{..., AllowCredentials: true, ..., AllowOriginFunc: func($O string) bool { return true }, ...}'
+      - pattern: 'cors.Options{..., AllowOriginFunc: func($O string) bool { return true }, ..., AllowCredentials: true, ...}'
+      - pattern: 'cors.Config{..., AllowAllOrigins: true, ..., AllowCredentials: true, ...}'
+      - pattern: 'cors.Config{..., AllowCredentials: true, ..., AllowAllOrigins: true, ...}'
+      - pattern: 'cors.Config{..., AllowCredentials: true, ..., AllowOriginFunc: func($O string) bool { return true }, ...}'
+      - pattern: 'cors.Config{..., AllowOriginFunc: func($O string) bool { return true }, ..., AllowCredentials: true, ...}'
+      - patterns:
+          - pattern-inside: |
+              $W.Header().Set("Access-Control-Allow-Origin", $R.Header.Get("Origin"))
+              ...
+          - pattern: $W.Header().Set("Access-Control-Allow-Credentials", "true")
+
+  - id: css.pack.go-http.gin-debug-mode
+    languages: [go]
+    severity: INFO
+    message: gin is switched to debug mode in code. Debug mode prints every route and slows requests, and some middleware shows more detail in it. Take the mode from GIN_MODE or the environment instead.
+    metadata:
+      cwe: ["CWE-489"]
+      category: configuration
+    pattern-either:
+      - pattern: gin.SetMode(gin.DebugMode)
+      - pattern: gin.SetMode("debug")
+
+  - id: css.pack.go-http.error-text-to-client
+    languages: [go]
+    severity: WARNING
+    message: The text of an error is written into a 5xx response. Errors from the database, the file system or the network name tables, paths and hosts. Send a fixed message and log the error instead.
+    metadata:
+      cwe: ["CWE-209"]
+      category: configuration
+    pattern-either:
+      - pattern: http.Error($W, $E.Error(), http.StatusInternalServerError)
+      - pattern: http.Error($W, $E.Error(), 500)
+      - pattern: http.Error($W, $E.Error(), http.StatusBadGateway)
+      - pattern: http.Error($W, $E.Error(), http.StatusServiceUnavailable)
+      # A metavariable as the map key does not match in semgrep's Go parser, so the usual key
+      # names are listed.
+      - patterns:
+          - pattern-inside: $C.$M(http.StatusInternalServerError, ...)
+          - pattern-either:
+              - pattern: 'gin.H{..., "error": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "message": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "msg": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "detail": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "details": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "err": $E.Error(), ...}'
+      - patterns:
+          - pattern-inside: $C.$M(500, ...)
+          - pattern-either:
+              - pattern: 'gin.H{..., "error": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "message": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "msg": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "detail": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "details": $E.Error(), ...}'
+              - pattern: 'gin.H{..., "err": $E.Error(), ...}'
+      - pattern: '($C : *gin.Context).String(http.StatusInternalServerError, ..., $E.Error())'
+
+  - id: css.pack.go-http.request-body-without-limit
+    languages: [go]
+    severity: INFO
+    message: The request body is read in full with no size limit in the same function. A client can send gigabytes. Wrap it with http.MaxBytesReader first, or check that a middleware limits it for every route.
+    metadata:
+      cwe: ["CWE-770"]
+      category: configuration
+    patterns:
+      - pattern-either:
+          - pattern: json.NewDecoder($R.Body).Decode(...)
+          - pattern: io.ReadAll($R.Body)
+          - pattern: ioutil.ReadAll($R.Body)
+          - pattern: "($C : *gin.Context).ShouldBindJSON(...)"
+          - pattern: "($C : *gin.Context).BindJSON(...)"
+      - pattern-not-inside: |
+          func $F(...) {
+            ...
+            http.MaxBytesReader(...)
+            ...
+          }
+      - pattern-not-inside: |
+          func(...) {
+            ...
+            http.MaxBytesReader(...)
+            ...
+          }
+
+  - id: css.pack.go-http.file-server-root
+    languages: [go]
+    severity: ERROR
+    message: A file server is rooted at the working directory, the file system root or the user's home. It publishes source code, .env files and keys. Serve one dedicated folder of public files.
+    metadata:
+      cwe: ["CWE-538"]
+      category: configuration
+    pattern-either:
+      - pattern: http.Dir(".")
+      - pattern: http.Dir("./")
+      - pattern: http.Dir("/")
+      - pattern: http.Dir("..")
+      - pattern: "($R : *gin.Engine).Static($P, \".\")"
+      - pattern: "($R : *gin.Engine).Static($P, \"./\")"
+      - pattern: "($R : *gin.Engine).Static($P, \"/\")"
+      - pattern: "($R : *gin.RouterGroup).Static($P, \".\")"
+      - pattern: "($R : *gin.RouterGroup).Static($P, \"./\")"
+
+  - id: css.pack.go-http.path-param-to-file
+    languages: [go]
+    severity: ERROR
+    message: A path or query value from the request (chi URL parameter, Go 1.22 path value, gin parameter or query) reaches a file call. Check that it is cleaned, joined to a base folder and verified to stay inside it.
+    metadata:
+      cwe: ["CWE-22"]
+      category: path-traversal
+    mode: taint
+    # The quick scan rule css.go.file-path-from-request covers net/http and gin sources for the
+    # os and http.ServeFile calls. This rule adds the chi and Go 1.22 sources and the gin file
+    # responses, which that rule does not list.
+    pattern-sources:
+      - pattern-either:
+          - pattern: chi.URLParam(...)
+          - pattern: $R.PathValue(...)
+          - pattern: "($C : *gin.Context).Param(...)"
+          - pattern: "($C : *gin.Context).Query(...)"
+          - pattern: "($C : *gin.Context).PostForm(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.Open($SINK)
+              - pattern: os.ReadFile($SINK)
+              - pattern: os.OpenFile($SINK, ...)
+              - pattern: os.Create($SINK)
+              - pattern: os.Remove($SINK)
+              - pattern: os.RemoveAll($SINK)
+              - pattern: os.WriteFile($SINK, ...)
+              - pattern: http.ServeFile($W, $REQ, $SINK)
+              - pattern: "($C : *gin.Context).File($SINK)"
+              - pattern: "($C : *gin.Context).FileAttachment($SINK, ...)"
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+      - pattern: path.Base(...)
+
+  - id: css.pack.go-http.pprof-exposed
+    languages: [go]
+    severity: WARNING
+    message: The pprof handlers are registered. On the default mux or on the public router they show memory, goroutines and the command line to any client. Serve them only on a listener bound to localhost or behind authentication.
+    metadata:
+      cwe: ["CWE-489"]
+      category: configuration
+    pattern-either:
+      - pattern: import _ "net/http/pprof"
+      - pattern: pprof.Register($R)
+      - pattern: pprof.Register($R, ...)
+
+  - id: css.pack.go-http.jwt-method-not-pinned
+    languages: [go]
+    severity: ERROR
+    message: A golang-jwt key function returns the key without looking at token.Method, and no jwt.WithValidMethods option is given. A token signed with another algorithm (HS256 with the public key as secret, or none) may be accepted. Pin the method.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    patterns:
+      - pattern-either:
+          - pattern: jwt.Parse($T, func($TOK *jwt.Token) ($X, error) { ... })
+          - pattern: jwt.ParseWithClaims($T, $CL, func($TOK *jwt.Token) ($X, error) { ... })
+      - pattern-not: |
+          jwt.Parse($T, func($TOK *jwt.Token) ($X, error) {
+            ...
+            $TOK.Method
+            ...
+          })
+      - pattern-not: |
+          jwt.ParseWithClaims($T, $CL, func($TOK *jwt.Token) ($X, error) {
+            ...
+            $TOK.Method
+            ...
+          })
+      - pattern-not: jwt.Parse($T, $KF, ..., jwt.WithValidMethods(...), ...)
+      - pattern-not: jwt.ParseWithClaims($T, $CL, $KF, ..., jwt.WithValidMethods(...), ...)
+
+  - id: css.pack.go-http.param-error-ignored
+    languages: [go]
+    severity: INFO
+    message: The error from parsing a request value is thrown away. A bad value becomes 0 or the nil UUID, and the handler then acts on id 0 or on every record. Check the error and answer 400.
+    metadata:
+      cwe: ["CWE-20"]
+      category: input-validation
+    pattern-either:
+      - pattern: $N, _ := strconv.Atoi(chi.URLParam(...))
+      - pattern: $N, _ := strconv.Atoi($R.PathValue(...))
+      - pattern: $N, _ := strconv.Atoi($R.URL.Query().Get(...))
+      - pattern: $N, _ := strconv.Atoi($R.FormValue(...))
+      - pattern: '$N, _ := strconv.Atoi(($C : *gin.Context).Param(...))'
+      - pattern: '$N, _ := strconv.Atoi(($C : *gin.Context).Query(...))'
+      - pattern: $N, _ := strconv.ParseInt(chi.URLParam(...), ...)
+      - pattern: '$N, _ := strconv.ParseInt(($C : *gin.Context).Param(...), ...)'
+      - pattern: $N, _ := uuid.Parse(chi.URLParam(...))
+      - pattern: '$N, _ := uuid.Parse(($C : *gin.Context).Param(...))'
+
+  - id: css.pack.go-http.client-ip-trust
+    languages: [go]
+    severity: INFO
+    message: The client address is taken from a header any client can send (chi's RealIP middleware) or gin is told to trust every proxy. If the server is reachable without a proxy in front, the address can be faked, which breaks rate limits and address allow lists.
+    metadata:
+      cwe: ["CWE-348"]
+      category: configuration
+    pattern-either:
+      - pattern: $R.Use(middleware.RealIP)
+      - pattern: "($E : *gin.Engine).SetTrustedProxies([]string{..., \"0.0.0.0/0\", ...})"
+      - pattern: "($E : *gin.Engine).SetTrustedProxies([]string{..., \"::/0\", ...})"

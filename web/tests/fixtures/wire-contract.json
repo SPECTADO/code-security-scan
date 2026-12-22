@@ -197,6 +197,31 @@
       "rejected",
       "stale"
     ],
+    "CheckKind": [
+      "rule",
+      "question",
+      "both"
+    ],
+    "CheckReason": [
+      "condition_not_met",
+      "superseded",
+      "nothing_selected",
+      "no_matching_files",
+      "budget",
+      "time",
+      "models_out_of_rotation",
+      "task_failed",
+      "analyser_failed",
+      "cancelled"
+    ],
+    "CheckState": [
+      "pending",
+      "running",
+      "passed",
+      "finding",
+      "not_applicable",
+      "not_run"
+    ],
     "CommandMode": [
       "auto",
       "skip",
@@ -528,6 +553,11 @@
       "expired",
       "withdrawn"
     ],
+    "PackSignalKind": [
+      "tech",
+      "category",
+      "entry"
+    ],
     "ParamSource": [
       "manual",
       "provider",
@@ -549,6 +579,14 @@
       "done",
       "failed",
       "skipped"
+    ],
+    "PreliminaryFill": [
+      "rules",
+      "rules_and_model"
+    ],
+    "PreviewProfileState": [
+      "ready",
+      "missing"
     ],
     "PriceSource": [
       "manual",
@@ -746,7 +784,8 @@
       "full",
       "reverify",
       "quick",
-      "tools_only"
+      "tools_only",
+      "targeted"
     ],
     "ScanPhase": [
       "queued",
@@ -787,7 +826,8 @@
       "repository_not_accessible",
       "cap_reached",
       "scan_active",
-      "not_allowed"
+      "not_allowed",
+      "no_pack_applies"
     ],
     "SeatReason": [
       "best_score",
@@ -834,6 +874,11 @@
       "fetch_failed",
       "nested",
       "too_large"
+    ],
+    "TargetedThreatModel": [
+      "approved",
+      "preliminary",
+      "none"
     ],
     "TaskKind": [
       "mapping",
@@ -914,7 +959,8 @@
     "ThreatModelOrigin": [
       "mapping",
       "admin_edit",
-      "change_request"
+      "change_request",
+      "profile"
     ],
     "ThreatModelStatus": [
       "draft",
@@ -957,6 +1003,10 @@
     "TmSensitivity": [
       "sensitive",
       "highly_sensitive"
+    ],
+    "TmThreatOrigin": [
+      "rule",
+      "model"
     ],
     "UsageRole": [
       "primary",
@@ -1350,6 +1400,10 @@
       "params": "ScanItemsQuery",
       "result": "Page<Candidate>"
     },
+    "scans.checks": {
+      "params": "ScanChecksQuery",
+      "result": "ScanChecks"
+    },
     "scans.continue": {
       "params": "ContinueScanParams",
       "result": "Scan"
@@ -1377,6 +1431,10 @@
     "scans.start": {
       "params": "StartScanParams",
       "result": "Scan"
+    },
+    "scans.targeted_preview": {
+      "params": "TargetedPreviewQuery",
+      "result": "TargetedPreview"
     },
     "scans.usage": {
       "params": "IdParams",
@@ -3099,6 +3157,52 @@
         "status"
       ]
     },
+    "CheckFindingRef": {
+      "direction": "response",
+      "full": {
+        "file": "src/files.js",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "line": 12,
+        "number": 7,
+        "outcome": "exploitable",
+        "severity": "high",
+        "title": "x"
+      },
+      "minimal": {
+        "file": "src/files.js",
+        "finding_id": "09090909-0909-0909-0909-090909090909",
+        "line": null,
+        "number": 7,
+        "outcome": "exploitable",
+        "severity": "high",
+        "title": "x"
+      },
+      "nullable": [
+        "line"
+      ],
+      "omittable": [
+        "line"
+      ]
+    },
+    "CheckTotals": {
+      "direction": "response",
+      "full": {
+        "finding": 1,
+        "not_applicable": 1,
+        "not_run": 1,
+        "passed": 1,
+        "pending": 1
+      },
+      "minimal": {
+        "finding": 1,
+        "not_applicable": 1,
+        "not_run": 1,
+        "passed": 1,
+        "pending": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "ConnectorHealth": {
       "direction": "response",
       "full": {
@@ -3165,6 +3269,19 @@
       },
       "minimal": {
         "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "CostRange": {
+      "direction": "response",
+      "full": {
+        "high_micros": 2,
+        "low_micros": 1
+      },
+      "minimal": {
+        "high_micros": 2,
+        "low_micros": 1
       },
       "nullable": [],
       "omittable": []
@@ -3813,6 +3930,7 @@
         "manual_scans_per_day": 1,
         "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
@@ -3825,6 +3943,7 @@
         "manual_scans_per_day": 1,
         "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": null,
         "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
@@ -6512,6 +6631,19 @@
         "updated_by"
       ]
     },
+    "LocalText": {
+      "direction": "response",
+      "full": {
+        "cs": "Express",
+        "en": "Express"
+      },
+      "minimal": {
+        "cs": "Express",
+        "en": "Express"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "LocalizedText": {
       "direction": "response",
       "full": {
@@ -7045,6 +7177,80 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "PackPreview": {
+      "direction": "response",
+      "full": {
+        "because": [
+          {
+            "evidence": "package.json",
+            "kind": "tech",
+            "label": "Express",
+            "signal": "tech:express"
+          }
+        ],
+        "checks": 18,
+        "id": "express",
+        "not_applicable": 1,
+        "question_checks": 10,
+        "summary": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "units_selected": 12,
+        "version": 1
+      },
+      "minimal": {
+        "because": [
+          {
+            "evidence": "package.json",
+            "kind": "tech",
+            "label": "Express",
+            "signal": "tech:express"
+          }
+        ],
+        "checks": 18,
+        "id": "express",
+        "not_applicable": 1,
+        "question_checks": 10,
+        "summary": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "units_selected": 12,
+        "version": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "PackSignalMatch": {
+      "direction": "response",
+      "full": {
+        "evidence": "package.json",
+        "kind": "tech",
+        "label": "Express",
+        "signal": "tech:express"
+      },
+      "minimal": {
+        "evidence": null,
+        "kind": "tech",
+        "label": "Express",
+        "signal": "tech:express"
+      },
+      "nullable": [
+        "evidence"
+      ],
+      "omittable": [
+        "evidence"
+      ]
     },
     "Page<AnalyserHitInfo>": {
       "direction": "response",
@@ -7607,6 +7813,26 @@
       ],
       "omittable": [
         "nonce"
+      ]
+    },
+    "PreviewProfile": {
+      "direction": "response",
+      "full": {
+        "computed_at": "2026-12-18T10:00:00Z",
+        "state": "ready",
+        "version_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "computed_at": null,
+        "state": "ready",
+        "version_id": null
+      },
+      "nullable": [
+        "computed_at",
+        "version_id"
+      ],
+      "omittable": [
+        "version_id"
       ]
     },
     "ProbeCheck": {
@@ -8726,6 +8952,7 @@
           "manual_scans_per_day": 1,
           "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
+          "targeted_cost_ceiling_micros": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
@@ -8738,6 +8965,7 @@
         "project_id": "09090909-0909-0909-0909-090909090909",
         "reverify_per_day": 1,
         "submodules": "list",
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
@@ -8766,6 +8994,7 @@
           "manual_scans_per_day": 1,
           "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
+          "targeted_cost_ceiling_micros": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
@@ -8778,6 +9007,7 @@
         "project_id": "09090909-0909-0909-0909-090909090909",
         "reverify_per_day": null,
         "submodules": "list",
+        "targeted_cost_ceiling_micros": null,
         "token_ceiling": null,
         "tools_only_scans_per_day": null,
         "updated_at": null,
@@ -8792,6 +9022,7 @@
         "manual_scans_per_day",
         "profile_ceiling_micros",
         "reverify_per_day",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "updated_at",
@@ -8806,6 +9037,7 @@
         "manual_scans_per_day",
         "profile_ceiling_micros",
         "reverify_per_day",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "updated_by",
@@ -10193,6 +10425,275 @@
       "nullable": [],
       "omittable": []
     },
+    "ScanCheck": {
+      "direction": "response",
+      "full": {
+        "cost_micros": 1,
+        "cwe": [
+          "CWE-22"
+        ],
+        "findings": [
+          {
+            "file": "src/files.js",
+            "finding_id": "09090909-0909-0909-0909-090909090909",
+            "line": 12,
+            "number": 7,
+            "outcome": "exploitable",
+            "severity": "high",
+            "title": "x"
+          }
+        ],
+        "id": "express.send-file-path",
+        "incomplete": true,
+        "kind": "both",
+        "reason": "budget",
+        "refuted": 1,
+        "rule_hits": 1,
+        "severity_hint": "high",
+        "state": "not_run",
+        "superseded_by": "x",
+        "threat_ids": [
+          "t-path"
+        ],
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "units_checked": 8,
+        "units_over_cap": 1,
+        "units_selected": 9
+      },
+      "minimal": {
+        "cost_micros": 1,
+        "cwe": [
+          "CWE-22"
+        ],
+        "findings": [
+          {
+            "file": "src/files.js",
+            "finding_id": "09090909-0909-0909-0909-090909090909",
+            "line": 12,
+            "number": 7,
+            "outcome": "exploitable",
+            "severity": "high",
+            "title": "x"
+          }
+        ],
+        "id": "express.send-file-path",
+        "incomplete": true,
+        "kind": "both",
+        "reason": null,
+        "refuted": 1,
+        "rule_hits": null,
+        "severity_hint": "high",
+        "state": "not_run",
+        "superseded_by": null,
+        "threat_ids": [
+          "t-path"
+        ],
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "units_checked": null,
+        "units_over_cap": 1,
+        "units_selected": null
+      },
+      "nullable": [
+        "reason",
+        "rule_hits",
+        "superseded_by",
+        "units_checked",
+        "units_selected"
+      ],
+      "omittable": [
+        "reason",
+        "rule_hits",
+        "superseded_by",
+        "units_checked",
+        "units_selected"
+      ]
+    },
+    "ScanChecks": {
+      "direction": "response",
+      "full": {
+        "not_covered": [
+          {
+            "category": "frontend_framework",
+            "id": "vue",
+            "name": "Vue"
+          }
+        ],
+        "packs": [
+          {
+            "because": [
+              {
+                "evidence": "package.json",
+                "kind": "tech",
+                "label": "Express",
+                "signal": "tech:express"
+              }
+            ],
+            "checks": [
+              {
+                "cost_micros": 1,
+                "cwe": [
+                  "CWE-22"
+                ],
+                "findings": [
+                  {
+                    "file": "src/files.js",
+                    "finding_id": "09090909-0909-0909-0909-090909090909",
+                    "line": 12,
+                    "number": 7,
+                    "outcome": "exploitable",
+                    "severity": "high",
+                    "title": "x"
+                  }
+                ],
+                "id": "express.send-file-path",
+                "incomplete": true,
+                "kind": "both",
+                "reason": "budget",
+                "refuted": 1,
+                "rule_hits": 1,
+                "severity_hint": "high",
+                "state": "not_run",
+                "superseded_by": "x",
+                "threat_ids": [
+                  "t-path"
+                ],
+                "title": {
+                  "cs": "Express",
+                  "en": "Express"
+                },
+                "units_checked": 8,
+                "units_over_cap": 1,
+                "units_selected": 9
+              }
+            ],
+            "id": "express",
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "totals": {
+              "finding": 1,
+              "not_applicable": 1,
+              "not_run": 1,
+              "passed": 1,
+              "pending": 1
+            },
+            "version": 1
+          }
+        ],
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "statement": "x",
+        "threat_model": "approved",
+        "totals": {
+          "finding": 1,
+          "not_applicable": 1,
+          "not_run": 1,
+          "passed": 1,
+          "pending": 1
+        }
+      },
+      "minimal": {
+        "not_covered": [
+          {
+            "category": "frontend_framework",
+            "id": "vue",
+            "name": "Vue"
+          }
+        ],
+        "packs": [
+          {
+            "because": [
+              {
+                "evidence": "package.json",
+                "kind": "tech",
+                "label": "Express",
+                "signal": "tech:express"
+              }
+            ],
+            "checks": [
+              {
+                "cost_micros": 1,
+                "cwe": [
+                  "CWE-22"
+                ],
+                "findings": [
+                  {
+                    "file": "src/files.js",
+                    "finding_id": "09090909-0909-0909-0909-090909090909",
+                    "line": 12,
+                    "number": 7,
+                    "outcome": "exploitable",
+                    "severity": "high",
+                    "title": "x"
+                  }
+                ],
+                "id": "express.send-file-path",
+                "incomplete": true,
+                "kind": "both",
+                "reason": "budget",
+                "refuted": 1,
+                "rule_hits": 1,
+                "severity_hint": "high",
+                "state": "not_run",
+                "superseded_by": "x",
+                "threat_ids": [
+                  "t-path"
+                ],
+                "title": {
+                  "cs": "Express",
+                  "en": "Express"
+                },
+                "units_checked": 8,
+                "units_over_cap": 1,
+                "units_selected": 9
+              }
+            ],
+            "id": "express",
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "totals": {
+              "finding": 1,
+              "not_applicable": 1,
+              "not_run": 1,
+              "passed": 1,
+              "pending": 1
+            },
+            "version": 1
+          }
+        ],
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "statement": "x",
+        "threat_model": "approved",
+        "totals": {
+          "finding": 1,
+          "not_applicable": 1,
+          "not_run": 1,
+          "passed": 1,
+          "pending": 1
+        }
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ScanChecksQuery": {
+      "direction": "request",
+      "full": {
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "scan_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "ScanContinuation": {
       "direction": "response",
       "full": {
@@ -10608,6 +11109,133 @@
       ],
       "omittable": []
     },
+    "ScanPack": {
+      "direction": "response",
+      "full": {
+        "because": [
+          {
+            "evidence": "package.json",
+            "kind": "tech",
+            "label": "Express",
+            "signal": "tech:express"
+          }
+        ],
+        "checks": [
+          {
+            "cost_micros": 1,
+            "cwe": [
+              "CWE-22"
+            ],
+            "findings": [
+              {
+                "file": "src/files.js",
+                "finding_id": "09090909-0909-0909-0909-090909090909",
+                "line": 12,
+                "number": 7,
+                "outcome": "exploitable",
+                "severity": "high",
+                "title": "x"
+              }
+            ],
+            "id": "express.send-file-path",
+            "incomplete": true,
+            "kind": "both",
+            "reason": "budget",
+            "refuted": 1,
+            "rule_hits": 1,
+            "severity_hint": "high",
+            "state": "not_run",
+            "superseded_by": "x",
+            "threat_ids": [
+              "t-path"
+            ],
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "units_checked": 8,
+            "units_over_cap": 1,
+            "units_selected": 9
+          }
+        ],
+        "id": "express",
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "totals": {
+          "finding": 1,
+          "not_applicable": 1,
+          "not_run": 1,
+          "passed": 1,
+          "pending": 1
+        },
+        "version": 1
+      },
+      "minimal": {
+        "because": [
+          {
+            "evidence": "package.json",
+            "kind": "tech",
+            "label": "Express",
+            "signal": "tech:express"
+          }
+        ],
+        "checks": [
+          {
+            "cost_micros": 1,
+            "cwe": [
+              "CWE-22"
+            ],
+            "findings": [
+              {
+                "file": "src/files.js",
+                "finding_id": "09090909-0909-0909-0909-090909090909",
+                "line": 12,
+                "number": 7,
+                "outcome": "exploitable",
+                "severity": "high",
+                "title": "x"
+              }
+            ],
+            "id": "express.send-file-path",
+            "incomplete": true,
+            "kind": "both",
+            "reason": "budget",
+            "refuted": 1,
+            "rule_hits": 1,
+            "severity_hint": "high",
+            "state": "not_run",
+            "superseded_by": "x",
+            "threat_ids": [
+              "t-path"
+            ],
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "units_checked": 8,
+            "units_over_cap": 1,
+            "units_selected": 9
+          }
+        ],
+        "id": "express",
+        "title": {
+          "cs": "Express",
+          "en": "Express"
+        },
+        "totals": {
+          "finding": 1,
+          "not_applicable": 1,
+          "not_run": 1,
+          "passed": 1,
+          "pending": 1
+        },
+        "version": 1
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "ScanPhaseInfo": {
       "direction": "response",
       "full": {
@@ -10705,6 +11333,7 @@
         "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
@@ -10730,6 +11359,7 @@
         "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
+        "targeted_cost_ceiling_micros": null,
         "token_ceiling": null,
         "tools_only_scans_per_day": 1,
         "updated_at": "2026-12-18T10:00:00Z",
@@ -10737,10 +11367,12 @@
         "wall_clock_limit_secs": 1
       },
       "nullable": [
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "updated_by"
       ],
       "omittable": [
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "updated_by"
       ]
@@ -11119,6 +11751,139 @@
       "minimal": {
         "subscription_id": "s1",
         "topic": "projects"
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "TargetedPreview": {
+      "direction": "response",
+      "full": {
+        "available": false,
+        "ceiling_micros": 10000000,
+        "checks_total": 18,
+        "estimate": {
+          "high_micros": 1100000,
+          "low_micros": 400000
+        },
+        "group": "hunters",
+        "not_covered": [
+          {
+            "category": "frontend_framework",
+            "id": "vue",
+            "name": "Vue"
+          }
+        ],
+        "packs": [
+          {
+            "because": [
+              {
+                "evidence": "package.json",
+                "kind": "tech",
+                "label": "Express",
+                "signal": "tech:express"
+              }
+            ],
+            "checks": 18,
+            "id": "express",
+            "not_applicable": 1,
+            "question_checks": 10,
+            "summary": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "units_selected": 12,
+            "version": 1
+          }
+        ],
+        "profile": {
+          "computed_at": "2026-12-18T10:00:00Z",
+          "state": "ready",
+          "version_id": "09090909-0909-0909-0909-090909090909"
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "question_checks": 10,
+        "question_tasks": 14,
+        "reason": "no_pack_applies",
+        "retry_after_seconds": 1,
+        "rule_checks": 9,
+        "threat_model": "preliminary"
+      },
+      "minimal": {
+        "available": false,
+        "ceiling_micros": 10000000,
+        "checks_total": 18,
+        "estimate": null,
+        "group": null,
+        "not_covered": [
+          {
+            "category": "frontend_framework",
+            "id": "vue",
+            "name": "Vue"
+          }
+        ],
+        "packs": [
+          {
+            "because": [
+              {
+                "evidence": "package.json",
+                "kind": "tech",
+                "label": "Express",
+                "signal": "tech:express"
+              }
+            ],
+            "checks": 18,
+            "id": "express",
+            "not_applicable": 1,
+            "question_checks": 10,
+            "summary": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "title": {
+              "cs": "Express",
+              "en": "Express"
+            },
+            "units_selected": 12,
+            "version": 1
+          }
+        ],
+        "profile": {
+          "computed_at": "2026-12-18T10:00:00Z",
+          "state": "ready",
+          "version_id": "09090909-0909-0909-0909-090909090909"
+        },
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "question_checks": 10,
+        "question_tasks": 14,
+        "reason": null,
+        "retry_after_seconds": null,
+        "rule_checks": 9,
+        "threat_model": "preliminary"
+      },
+      "nullable": [
+        "estimate",
+        "group",
+        "reason",
+        "retry_after_seconds"
+      ],
+      "omittable": [
+        "estimate",
+        "group",
+        "reason",
+        "retry_after_seconds"
+      ]
+    },
+    "TargetedPreviewQuery": {
+      "direction": "request",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "project_id": "09090909-0909-0909-0909-090909090909"
       },
       "nullable": [],
       "omittable": []
@@ -11566,8 +12331,24 @@
         "generated_by_scan_id": "09090909-0909-0909-0909-090909090909",
         "id": "09090909-0909-0909-0909-090909090909",
         "origin": "mapping",
+        "preliminary_fill": "rules_and_model",
+        "profile_version_id": "09090909-0909-0909-0909-090909090909",
         "project_id": "09090909-0909-0909-0909-090909090909",
         "status": "draft",
+        "threats": [
+          {
+            "cwe": [
+              "CWE-89"
+            ],
+            "id": "t-sqli",
+            "origin": "rule",
+            "rank": 1,
+            "tech": [
+              "express"
+            ],
+            "title": "SQL built from request values"
+          }
+        ],
         "version_no": 1
       },
       "minimal": {
@@ -11653,8 +12434,24 @@
         "generated_by_scan_id": null,
         "id": "09090909-0909-0909-0909-090909090909",
         "origin": "mapping",
+        "preliminary_fill": null,
+        "profile_version_id": null,
         "project_id": "09090909-0909-0909-0909-090909090909",
         "status": "draft",
+        "threats": [
+          {
+            "cwe": [
+              "CWE-89"
+            ],
+            "id": "t-sqli",
+            "origin": "rule",
+            "rank": 1,
+            "tech": [
+              "express"
+            ],
+            "title": "SQL built from request values"
+          }
+        ],
         "version_no": 1
       },
       "nullable": [
@@ -11662,13 +12459,17 @@
         "decided_at",
         "decided_by",
         "decision_note",
-        "generated_by_scan_id"
+        "generated_by_scan_id",
+        "preliminary_fill",
+        "profile_version_id"
       ],
       "omittable": [
         "base_version_id",
         "decided_by",
         "decision_note",
-        "generated_by_scan_id"
+        "generated_by_scan_id",
+        "preliminary_fill",
+        "profile_version_id"
       ]
     },
     "ThreatModelVersionSummary": {
@@ -11903,6 +12704,35 @@
       "nullable": [],
       "omittable": []
     },
+    "TmThreat": {
+      "direction": "response",
+      "full": {
+        "cwe": [
+          "CWE-89"
+        ],
+        "id": "t-sqli",
+        "origin": "rule",
+        "rank": 1,
+        "tech": [
+          "express"
+        ],
+        "title": "SQL built from request values"
+      },
+      "minimal": {
+        "cwe": [
+          "CWE-89"
+        ],
+        "id": "t-sqli",
+        "origin": "rule",
+        "rank": 1,
+        "tech": [
+          "express"
+        ],
+        "title": "SQL built from request values"
+      },
+      "nullable": [],
+      "omittable": []
+    },
     "TmTrustBoundary": {
       "direction": "response",
       "full": {
@@ -12036,6 +12866,21 @@
         "recovery_codes": [
           "aaaa-bbbb"
         ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "UncoveredTech": {
+      "direction": "response",
+      "full": {
+        "category": "frontend_framework",
+        "id": "vue",
+        "name": "Vue"
+      },
+      "minimal": {
+        "category": "frontend_framework",
+        "id": "vue",
+        "name": "Vue"
       },
       "nullable": [],
       "omittable": []
@@ -12372,6 +13217,7 @@
           "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "submodules": "fetch_github",
+          "targeted_cost_ceiling_micros": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
@@ -12399,6 +13245,7 @@
           "profile_ceiling_micros": 1,
           "reverify_per_day": 1,
           "submodules": "fetch_github",
+          "targeted_cost_ceiling_micros": 1,
           "token_ceiling": 1,
           "tools_only_scans_per_day": 1,
           "wall_clock_limit_secs": 1
@@ -12430,6 +13277,7 @@
         "profile_ceiling_micros": 1,
         "reverify_per_day": 1,
         "submodules": "fetch_github",
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
@@ -12451,6 +13299,7 @@
         "profile_ceiling_micros",
         "reverify_per_day",
         "submodules",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "wall_clock_limit_secs"
@@ -12471,6 +13320,7 @@
         "profile_ceiling_micros",
         "reverify_per_day",
         "submodules",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "wall_clock_limit_secs"
@@ -12493,6 +13343,7 @@
         "profile_ceiling_micros": 1,
         "reverify_ceiling_micros": 1,
         "reverify_per_day": 1,
+        "targeted_cost_ceiling_micros": 1,
         "token_ceiling": 1,
         "tools_only_scans_per_day": 1,
         "wall_clock_limit_secs": 1
@@ -12511,6 +13362,7 @@
         "profile_ceiling_micros",
         "reverify_ceiling_micros",
         "reverify_per_day",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "wall_clock_limit_secs"
@@ -12528,6 +13380,7 @@
         "profile_ceiling_micros",
         "reverify_ceiling_micros",
         "reverify_per_day",
+        "targeted_cost_ceiling_micros",
         "token_ceiling",
         "tools_only_scans_per_day",
         "wall_clock_limit_secs"

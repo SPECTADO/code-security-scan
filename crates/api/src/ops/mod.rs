@@ -103,3 +103,6 @@ pub(crate) mod common {
         (b, a)
     }
 }
+
+// Targeted scan (docs/design/stage2.md § 36.4): preview and check states.
+pub mod targeted;

@@ -3,7 +3,7 @@
 // `tests/wire-contract.test.ts` checks it against the backend fixture.
 
 import type { Timestamp, UserRef, Uuid } from "./types";
-import type { ModelTier, ParamSources, TierSource } from "./types.onboarding";
+import type { ModelTier, ParamSources, TechCategory, TierSource } from "./types.onboarding";
 
 /** Connector adapter (§ 4.2). */
 export type LlmConnectorKind = "openai_compat" | "anthropic" | "ollama" | "systemone";
@@ -168,14 +168,16 @@ export type SubmoduleStatus =
   | "too_large";
 /**
  * `reverify` re-examines one finding (§ 11.5); `quick` verifies analyser hits only (§ 6.8);
- * `tools_only` stores analyser hits as unverified findings without any model (§ 6.9).
+ * `tools_only` stores analyser hits as unverified findings without any model (§ 6.9);
+ * `targeted` is a quick scan plus the checks of the packs that apply (§ 36, ADR 0048).
  */
-export type ScanKind = "full" | "reverify" | "quick" | "tools_only";
+export type ScanKind = "full" | "reverify" | "quick" | "tools_only" | "targeted";
 export const SCAN_KIND_VALUES: readonly ScanKind[] = [
   "full",
   "reverify",
   "quick",
   "tools_only",
+  "targeted",
 ] as const;
 /** Why a scan type cannot be started now (`scans.availability`, ADR 0043). */
 export type ScanUnavailableReason =
@@ -186,7 +188,8 @@ export type ScanUnavailableReason =
   | "repository_not_accessible"
   | "cap_reached"
   | "scan_active"
-  | "not_allowed";
+  | "not_allowed"
+  | "no_pack_applies";
 export const SCAN_UNAVAILABLE_REASON_VALUES: readonly ScanUnavailableReason[] = [
   "no_connector",
   "no_usable_models",
@@ -196,6 +199,7 @@ export const SCAN_UNAVAILABLE_REASON_VALUES: readonly ScanUnavailableReason[] = 
   "cap_reached",
   "scan_active",
   "not_allowed",
+  "no_pack_applies",
 ] as const;
 /**
  * Why a scan cannot be continued now (§ 32.4, ADR 0046), in the server's check order. The
@@ -694,12 +698,25 @@ export const THREAT_MODEL_STATUS_VALUES: readonly ThreatModelStatus[] = [
   "rejected",
   "superseded",
 ] as const;
-/** Where a threat model version came from. */
-export type ThreatModelOrigin = "mapping" | "admin_edit" | "change_request";
+/**
+ * Where a threat model version came from. `profile`: the preliminary threat model built from
+ * the project profile (ADR 0050), a draft until an admin decides.
+ */
+export type ThreatModelOrigin = "mapping" | "admin_edit" | "change_request" | "profile";
 export const THREAT_MODEL_ORIGIN_VALUES: readonly ThreatModelOrigin[] = [
   "mapping",
   "admin_edit",
   "change_request",
+  "profile",
+] as const;
+/** Who put a threat on a preliminary threat model's list. */
+export type TmThreatOrigin = "rule" | "model";
+export const TM_THREAT_ORIGIN_VALUES: readonly TmThreatOrigin[] = ["rule", "model"] as const;
+/** How a preliminary threat model was made. */
+export type PreliminaryFill = "rules" | "rules_and_model";
+export const PRELIMINARY_FILL_VALUES: readonly PreliminaryFill[] = [
+  "rules",
+  "rules_and_model",
 ] as const;
 /** Status of a threat model change request (§ 16.3). */
 export type ChangeRequestStatus = "pending" | "approved" | "rejected" | "stale";
@@ -1070,6 +1087,8 @@ export interface ScanSettings {
   tools_only_scans_per_day: number;
   /** § 31.8: ceiling of one profile model-layer run, micro-USD (0 = off). */
   profile_ceiling_micros: number;
+  /** § 36.9: targeted-scan ceiling, micro-USD; `null` = half of `cost_ceiling_micros`. */
+  targeted_cost_ceiling_micros: number | null;
   /** § 31.10: start a tools-only scan when a project becomes ready. */
   auto_first_scan: boolean;
   updated_by: UserRef | null;
@@ -1092,6 +1111,8 @@ export interface UpdateScanSettingsRequest {
   reverify_per_day?: number;
   tools_only_scans_per_day?: number;
   profile_ceiling_micros?: number;
+  /** `null` = back to half of the full-scan ceiling. */
+  targeted_cost_ceiling_micros?: number | null;
   auto_first_scan?: boolean;
 }
 
@@ -1114,6 +1135,8 @@ export interface EffectiveScanConfig {
   reverify_per_day: number;
   tools_only_scans_per_day: number;
   profile_ceiling_micros: number;
+  /** § 36.9: override, else global, else half of `cost_ceiling_micros`. */
+  targeted_cost_ceiling_micros: number;
 }
 
 /** A project's scan configuration. Commands and egress hosts only for admins (`admin`, § 21.1). */
@@ -1133,6 +1156,7 @@ export interface ProjectScanConfig {
   reverify_per_day: number | null;
   tools_only_scans_per_day: number | null;
   profile_ceiling_micros: number | null;
+  targeted_cost_ceiling_micros: number | null;
   submodules: SubmoduleMode;
   admin: ProjectScanConfigAdmin | null;
   effective: EffectiveScanConfig;
@@ -1161,6 +1185,7 @@ export interface UpdateProjectScanConfigRequest {
   reverify_per_day?: number | null;
   tools_only_scans_per_day?: number | null;
   profile_ceiling_micros?: number | null;
+  targeted_cost_ceiling_micros?: number | null;
   submodules?: SubmoduleMode;
 }
 
@@ -2134,7 +2159,24 @@ export interface ThreatModelVersion {
   decided_by: UserRef | null;
   decided_at: Timestamp | null;
   decision_note: string | null;
+  /** The threat list (§ 36.5); empty when the version has none. */
+  threats: TmThreat[];
+  /** Origin `profile` only: the profile version it was built from. */
+  profile_version_id: Uuid | null;
+  /** Origin `profile` only. */
+  preliminary_fill: PreliminaryFill | null;
   created_at: Timestamp;
+}
+
+/** One threat of a threat list (`threat_list.v1`); untrusted text, rendered as text only. */
+export interface TmThreat {
+  id: string;
+  title: string;
+  cwe: string[];
+  /** 1 = most likely. */
+  rank: number;
+  tech: string[];
+  origin: TmThreatOrigin;
 }
 
 /** `threat_models.get`: the approved version by default. */
@@ -2236,4 +2278,212 @@ export interface DecideChangeRequestParams {
 /** `verdict_cache.invalidate` result. */
 export interface VerdictCacheInvalidated {
   deleted: number;
+}
+
+// --- Targeted scan: check packs and check states (§ 36.4, ADR 0048) ---------------------------
+
+/** A text in both UI languages (pack and check titles come from our own pack files). */
+export interface LocalText {
+  en: string;
+  cs: string;
+}
+/** Kind of a profile signal of a pack's `applies_when`. */
+export type PackSignalKind = "tech" | "category" | "entry";
+export const PACK_SIGNAL_KIND_VALUES: readonly PackSignalKind[] = [
+  "tech",
+  "category",
+  "entry",
+] as const;
+/** How a check works. */
+export type CheckKind = "rule" | "question" | "both";
+export const CHECK_KIND_VALUES: readonly CheckKind[] = ["rule", "question", "both"] as const;
+/** State of one check in a scan; `pending` and `running` only while the scan runs. */
+export type CheckState =
+  | "pending"
+  | "running"
+  | "passed"
+  | "finding"
+  | "not_applicable"
+  | "not_run";
+export const CHECK_STATE_VALUES: readonly CheckState[] = [
+  "pending",
+  "running",
+  "passed",
+  "finding",
+  "not_applicable",
+  "not_run",
+] as const;
+/** Why a check is `not_applicable` (first four) or `not_run` (the rest). */
+export type CheckReason =
+  | "condition_not_met"
+  | "superseded"
+  | "nothing_selected"
+  | "no_matching_files"
+  | "budget"
+  | "time"
+  | "models_out_of_rotation"
+  | "task_failed"
+  | "analyser_failed"
+  | "cancelled";
+export const CHECK_REASON_VALUES: readonly CheckReason[] = [
+  "condition_not_met",
+  "superseded",
+  "nothing_selected",
+  "no_matching_files",
+  "budget",
+  "time",
+  "models_out_of_rotation",
+  "task_failed",
+  "analyser_failed",
+  "cancelled",
+] as const;
+/** Which threat model ordered the questions of a targeted scan. */
+export type TargetedThreatModel = "approved" | "preliminary" | "none";
+export const TARGETED_THREAT_MODEL_VALUES: readonly TargetedThreatModel[] = [
+  "approved",
+  "preliminary",
+  "none",
+] as const;
+/** Whether the project has a model-free profile layer the preview could use. */
+export type PreviewProfileState = "ready" | "missing";
+export const PREVIEW_PROFILE_STATE_VALUES: readonly PreviewProfileState[] = [
+  "ready",
+  "missing",
+] as const;
+
+/** A profile signal that made a pack apply. */
+export interface PackSignalMatch {
+  /** `tech:express`. */
+  signal: string;
+  kind: PackSignalKind;
+  /** Technology or category name, or the entry point kind. */
+  label: string;
+  /** First evidence path, untrusted text. */
+  evidence: string | null;
+}
+
+/** A detected technology no applying pack names (D22). */
+export interface UncoveredTech {
+  id: string;
+  name: string;
+  category: TechCategory;
+}
+
+/** The profile the preview was computed from. */
+export interface PreviewProfile {
+  state: PreviewProfileState;
+  version_id: Uuid | null;
+  computed_at: Timestamp | null;
+}
+
+/** Cost range in micro-USD. */
+export interface CostRange {
+  low_micros: number;
+  high_micros: number;
+}
+
+/** One pack that applies, as the start dialog shows it. */
+export interface PackPreview {
+  id: string;
+  version: number;
+  title: LocalText;
+  summary: LocalText;
+  because: PackSignalMatch[];
+  checks: number;
+  question_checks: number;
+  not_applicable: number;
+  units_selected: number;
+}
+
+/** `scans.targeted_preview` params (resolver). */
+export interface TargetedPreviewQuery {
+  project_id: Uuid;
+}
+
+/** `scans.targeted_preview`: what a targeted scan would run now and whether it can start. */
+export interface TargetedPreview {
+  project_id: Uuid;
+  available: boolean;
+  /** Incl. `no_pack_applies`. */
+  reason: ScanUnavailableReason | null;
+  group: AgentGroup | null;
+  retry_after_seconds: number | null;
+  profile: PreviewProfile;
+  packs: PackPreview[];
+  not_covered: UncoveredTech[];
+  checks_total: number;
+  rule_checks: number;
+  question_checks: number;
+  question_tasks: number;
+  /** `null` when a needed model has no price or the profile is missing. */
+  estimate: CostRange | null;
+  ceiling_micros: number;
+  threat_model: TargetedThreatModel;
+}
+
+/** Counts of check states (`pending` includes `running`). */
+export interface CheckTotals {
+  passed: number;
+  finding: number;
+  not_applicable: number;
+  not_run: number;
+  pending: number;
+}
+
+/** A finding linked to a check. */
+export interface CheckFindingRef {
+  finding_id: Uuid;
+  number: number;
+  title: string;
+  severity: Severity;
+  outcome: FindingOutcome;
+  file: string;
+  line: number | null;
+}
+
+/** One check of a scan. */
+export interface ScanCheck {
+  id: string;
+  title: LocalText;
+  kind: CheckKind;
+  cwe: string[];
+  severity_hint: Severity;
+  state: CheckState;
+  reason: CheckReason | null;
+  superseded_by: string | null;
+  incomplete: boolean;
+  units_selected: number | null;
+  units_checked: number | null;
+  units_over_cap: number;
+  rule_hits: number | null;
+  refuted: number;
+  findings: CheckFindingRef[];
+  threat_ids: string[];
+  cost_micros: number;
+}
+
+/** One pack of a scan. */
+export interface ScanPack {
+  id: string;
+  version: number;
+  title: LocalText;
+  because: PackSignalMatch[];
+  totals: CheckTotals;
+  checks: ScanCheck[];
+}
+
+/** `scans.checks` params (member). */
+export interface ScanChecksQuery {
+  scan_id: Uuid;
+}
+
+/** `scans.checks`: packs and check states of a scan; empty packs for other kinds. */
+export interface ScanChecks {
+  scan_id: Uuid;
+  packs: ScanPack[];
+  not_covered: UncoveredTech[];
+  totals: CheckTotals;
+  threat_model: TargetedThreatModel;
+  /** English sentence the UI may show as is. */
+  statement: string;
 }

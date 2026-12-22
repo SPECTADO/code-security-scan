@@ -65,7 +65,7 @@ export function ScanStatusBadge({ status }: { status: ScanStatus }) {
 export function ScanKindBadge({ kind }: { kind: ScanKind }) {
   const { t } = useI18n();
   if (kind === "full" || kind === "reverify") return null;
-  return <Badge tone="accent">{t(`scans.kind.${kind}`)}</Badge>;
+  return <Badge tone="accent">{t(`scans.kind.${kind}` as MessageKey)}</Badge>;
 }
 
 /**

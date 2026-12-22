@@ -21,11 +21,31 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Where a threat model version came from.
+    /// Where a threat model version came from. `profile`: the preliminary threat model built
+    /// from the project profile (ADR 0050, § 36.5), always a `draft` until an admin decides.
     pub enum ThreatModelOrigin {
         Mapping => "mapping",
         AdminEdit => "admin_edit",
         ChangeRequest => "change_request",
+        Profile => "profile",
+    }
+}
+
+crate::wire_enum! {
+    /// Who put a threat on the list of a preliminary threat model: the fixed rules of the
+    /// skeleton or the cheap model that filled it in (ADR 0050).
+    pub enum TmThreatOrigin {
+        Rule => "rule",
+        Model => "model",
+    }
+}
+
+crate::wire_enum! {
+    /// How a preliminary threat model was made: fixed rules only (no model provider, or the
+    /// profile's ceiling is 0) or rules filled in by the profile's cheap model.
+    pub enum PreliminaryFill {
+        Rules => "rules",
+        RulesAndModel => "rules_and_model",
     }
 }
 
@@ -163,6 +183,22 @@ pub struct TmAssumption {
     pub statement: String,
 }
 
+/// One threat of a threat list (`threat_list.v1`, § 36.5). Untrusted text when it comes from
+/// the model; rendered as text only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmThreat {
+    /// Stable within the version, `[a-z0-9-]`, e.g. `t-sqli`.
+    pub id: String,
+    pub title: String,
+    /// CWE ids, main class first.
+    pub cwe: Vec<String>,
+    /// 1 = most likely; the order of the list.
+    pub rank: i32,
+    /// Technology ids of the profile the threat is typical for.
+    pub tech: Vec<String>,
+    pub origin: TmThreatOrigin,
+}
+
 /// Threat model content, schema `threat_model.v1` (§ 16.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThreatModelContent {
@@ -208,6 +244,12 @@ pub struct ThreatModelVersion {
     #[serde(with = "time::serde::rfc3339::option")]
     pub decided_at: Option<Timestamp>,
     pub decision_note: Option<String>,
+    /// The threat list (§ 36.5); empty when the version has none (versions from Mapping so far).
+    pub threats: Vec<TmThreat>,
+    /// Origin `profile` only: the profile version it was built from (`None` once pruned).
+    pub profile_version_id: Option<uuid::Uuid>,
+    /// Origin `profile` only: how it was made.
+    pub preliminary_fill: Option<PreliminaryFill>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: Timestamp,
 }

@@ -120,7 +120,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     "nested",
     "too_large",
   ]);
-  const ScanKind = enumOf("ScanKind", ["full", "reverify", "quick", "tools_only"]);
+  const ScanKind = enumOf("ScanKind", ["full", "reverify", "quick", "tools_only", "targeted"]);
   const ScanUnavailableReason = enumOf("ScanUnavailableReason", [
     "no_connector",
     "no_usable_models",
@@ -130,6 +130,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     "cap_reached",
     "scan_active",
     "not_allowed",
+    "no_pack_applies",
   ]);
   const ScanContinueReason = enumOf("ScanContinueReason", [
     "not_allowed",
@@ -370,7 +371,34 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     "mapping",
     "admin_edit",
     "change_request",
+    "profile",
   ]);
+  const TmThreatOrigin = enumOf("TmThreatOrigin", ["rule", "model"]);
+  const PreliminaryFill = enumOf("PreliminaryFill", ["rules", "rules_and_model"]);
+  const PackSignalKind = enumOf("PackSignalKind", ["tech", "category", "entry"]);
+  const CheckKind = enumOf("CheckKind", ["rule", "question", "both"]);
+  const CheckState = enumOf("CheckState", [
+    "pending",
+    "running",
+    "passed",
+    "finding",
+    "not_applicable",
+    "not_run",
+  ]);
+  const CheckReason = enumOf("CheckReason", [
+    "condition_not_met",
+    "superseded",
+    "nothing_selected",
+    "no_matching_files",
+    "budget",
+    "time",
+    "models_out_of_rotation",
+    "task_failed",
+    "analyser_failed",
+    "cancelled",
+  ]);
+  const TargetedThreatModel = enumOf("TargetedThreatModel", ["approved", "preliminary", "none"]);
+  const PreviewProfileState = enumOf("PreviewProfileState", ["ready", "missing"]);
   const ChangeRequestStatus = enumOf("ChangeRequestStatus", [
     "pending",
     "approved",
@@ -652,6 +680,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reverify_per_day: req(num),
     tools_only_scans_per_day: req(num),
     profile_ceiling_micros: req(num),
+    targeted_cost_ceiling_micros: nul(num),
     auto_first_scan: req(bool),
     updated_by: nul(c.UserRef),
     updated_at: req(str),
@@ -671,6 +700,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reverify_per_day: opt(num),
     tools_only_scans_per_day: opt(num),
     profile_ceiling_micros: opt(num),
+    targeted_cost_ceiling_micros: optNul(num),
     auto_first_scan: opt(bool),
   });
   const ProjectScanConfigAdmin = obj("ProjectScanConfigAdmin", {
@@ -689,6 +719,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reverify_per_day: req(num),
     tools_only_scans_per_day: req(num),
     profile_ceiling_micros: req(num),
+    targeted_cost_ceiling_micros: req(num),
   });
   const ProjectScanConfig = obj("ProjectScanConfig", {
     project_id: req(str),
@@ -706,6 +737,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reverify_per_day: nul(num),
     tools_only_scans_per_day: nul(num),
     profile_ceiling_micros: nul(num),
+    targeted_cost_ceiling_micros: nul(num),
     submodules: req(SubmoduleMode),
     admin: nul(ProjectScanConfigAdmin),
     effective: req(EffectiveScanConfig),
@@ -731,6 +763,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reverify_per_day: optNul(num),
     tools_only_scans_per_day: optNul(num),
     profile_ceiling_micros: optNul(num),
+    targeted_cost_ceiling_micros: optNul(num),
     submodules: opt(SubmoduleMode),
   });
   const UpdateProjectScanConfigParams = obj("UpdateProjectScanConfigParams", {
@@ -931,6 +964,105 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     project_id: req(str),
     kinds: req(arrayOf(ScanKindAvailability)),
     continuable: nul(ScanContinuation),
+  });
+  const LocalText = obj("LocalText", { en: req(str), cs: req(str) });
+  const PackSignalMatch = obj("PackSignalMatch", {
+    signal: req(str),
+    kind: req(PackSignalKind),
+    label: req(str),
+    evidence: nul(str),
+  });
+  const UncoveredTech = obj("UncoveredTech", {
+    id: req(str),
+    name: req(str),
+    category: req(o.TechCategory),
+  });
+  const PreviewProfile = obj("PreviewProfile", {
+    state: req(PreviewProfileState),
+    version_id: nul(str),
+    computed_at: nul(str),
+  });
+  const CostRange = obj("CostRange", { low_micros: req(num), high_micros: req(num) });
+  const PackPreview = obj("PackPreview", {
+    id: req(str),
+    version: req(num),
+    title: req(LocalText),
+    summary: req(LocalText),
+    because: req(arrayOf(PackSignalMatch)),
+    checks: req(num),
+    question_checks: req(num),
+    not_applicable: req(num),
+    units_selected: req(num),
+  });
+  const TargetedPreviewQuery = obj("TargetedPreviewQuery", { project_id: req(str) });
+  const TargetedPreview = obj("TargetedPreview", {
+    project_id: req(str),
+    available: req(bool),
+    reason: nul(ScanUnavailableReason),
+    group: nul(AgentGroup),
+    retry_after_seconds: nul(num),
+    profile: req(PreviewProfile),
+    packs: req(arrayOf(PackPreview)),
+    not_covered: req(arrayOf(UncoveredTech)),
+    checks_total: req(num),
+    rule_checks: req(num),
+    question_checks: req(num),
+    question_tasks: req(num),
+    estimate: nul(CostRange),
+    ceiling_micros: req(num),
+    threat_model: req(TargetedThreatModel),
+  });
+  const CheckTotals = obj("CheckTotals", {
+    passed: req(num),
+    finding: req(num),
+    not_applicable: req(num),
+    not_run: req(num),
+    pending: req(num),
+  });
+  const CheckFindingRef = obj("CheckFindingRef", {
+    finding_id: req(str),
+    number: req(num),
+    title: req(str),
+    severity: req(Severity),
+    outcome: req(FindingOutcome),
+    file: req(str),
+    line: nul(num),
+  });
+  const ScanCheck = obj("ScanCheck", {
+    id: req(str),
+    title: req(LocalText),
+    kind: req(CheckKind),
+    cwe: req(arrayOf(str)),
+    severity_hint: req(Severity),
+    state: req(CheckState),
+    reason: nul(CheckReason),
+    superseded_by: nul(str),
+    incomplete: req(bool),
+    units_selected: nul(num),
+    units_checked: nul(num),
+    units_over_cap: req(num),
+    rule_hits: nul(num),
+    refuted: req(num),
+    findings: req(arrayOf(CheckFindingRef)),
+    threat_ids: req(arrayOf(str)),
+    cost_micros: req(num),
+  });
+  const ScanPack = obj("ScanPack", {
+    id: req(str),
+    version: req(num),
+    title: req(LocalText),
+    because: req(arrayOf(PackSignalMatch)),
+    totals: req(CheckTotals),
+    checks: req(arrayOf(ScanCheck)),
+  });
+  const ScanChecksQuery = obj("ScanChecksQuery", { scan_id: req(str) });
+  const ScanChecks = obj("ScanChecks", {
+    scan_id: req(str),
+    packs: req(arrayOf(ScanPack)),
+    not_covered: req(arrayOf(UncoveredTech)),
+    totals: req(CheckTotals),
+    threat_model: req(TargetedThreatModel),
+    statement: req(str),
   });
   const ScanCoverageQuery = obj("ScanCoverageQuery", {
     scan_id: req(str),
@@ -1441,6 +1573,14 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     decided_at: nul(str),
     created_at: req(str),
   });
+  const TmThreat = obj("TmThreat", {
+    id: req(str),
+    title: req(str),
+    cwe: req(arrayOf(str)),
+    rank: req(num),
+    tech: req(arrayOf(str)),
+    origin: req(TmThreatOrigin),
+  });
   const ThreatModelVersion = obj("ThreatModelVersion", {
     id: req(str),
     project_id: req(str),
@@ -1454,6 +1594,9 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     decided_by: nul(c.UserRef),
     decided_at: nul(str),
     decision_note: nul(str),
+    threats: req(arrayOf(TmThreat)),
+    profile_version_id: nul(str),
+    preliminary_fill: nul(PreliminaryFill),
     created_at: req(str),
   });
   const ThreatModelGetParams = obj("ThreatModelGetParams", {
@@ -1535,6 +1678,14 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
   const CandidatePage = page(Candidate);
   const FindingListItemPage = page(FindingListItem);
   const enums: readonly AnySchema[] = [
+    TmThreatOrigin,
+    PreliminaryFill,
+    PackSignalKind,
+    CheckKind,
+    CheckState,
+    CheckReason,
+    TargetedThreatModel,
+    PreviewProfileState,
     LlmConnectorKind,
     ConnectorTestStatus,
     PriceSource,
@@ -1664,6 +1815,21 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     ScanChainLink,
     ScanChainTotals,
     ScanChain,
+    LocalText,
+    PackSignalMatch,
+    UncoveredTech,
+    PreviewProfile,
+    CostRange,
+    PackPreview,
+    TargetedPreviewQuery,
+    TargetedPreview,
+    CheckTotals,
+    CheckFindingRef,
+    ScanCheck,
+    ScanPack,
+    ScanChecksQuery,
+    ScanChecks,
+    TmThreat,
     ScanCoverageQuery,
     CoverageNode,
     ScanCoverageResponse,
@@ -1782,6 +1948,8 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     "scans.usage": m(c.IdParams, ScanUsage),
     "scans.llm_calls": m(LlmCallsQuery, LlmCallsResponse),
     "scans.llm_payload.get": m(LlmPayloadParams, LlmPayload),
+    "scans.targeted_preview": m(TargetedPreviewQuery, TargetedPreview),
+    "scans.checks": m(ScanChecksQuery, ScanChecks),
     "findings.list": m(FindingListQuery, FindingListItemPage),
     "findings.counts": m(FindingCountsQuery, FindingCounts),
     "findings.get": m(FindingGetParams, Finding),
@@ -1884,6 +2052,21 @@ export type Stage2Mirror = {
   ScanChainLink: S.ScanChainLink;
   ScanChainTotals: S.ScanChainTotals;
   ScanChain: S.ScanChain;
+  LocalText: S.LocalText;
+  PackSignalMatch: S.PackSignalMatch;
+  UncoveredTech: S.UncoveredTech;
+  PreviewProfile: S.PreviewProfile;
+  CostRange: S.CostRange;
+  PackPreview: S.PackPreview;
+  TargetedPreviewQuery: S.TargetedPreviewQuery;
+  TargetedPreview: S.TargetedPreview;
+  CheckTotals: S.CheckTotals;
+  CheckFindingRef: S.CheckFindingRef;
+  ScanCheck: S.ScanCheck;
+  ScanPack: S.ScanPack;
+  ScanChecksQuery: S.ScanChecksQuery;
+  ScanChecks: S.ScanChecks;
+  TmThreat: S.TmThreat;
   ScanCoverageQuery: S.ScanCoverageQuery;
   CoverageNode: S.CoverageNode;
   ScanCoverageResponse: S.ScanCoverageResponse;

@@ -35,13 +35,16 @@ pub use api_types::scans::{
     HitDisposition, LlmCallOutcome, PartialReason, PhaseStatus, ScanErrorCode, ScanKind, ScanPhase,
     ScanStatus, ScanTrigger, SubmoduleStatus, TaskKind, TaskStatus,
 };
+pub use api_types::scans::{
+    CheckKind, CheckReason, CheckState, PackSignalKind, PreviewProfileState, TargetedThreatModel,
+};
 pub use api_types::scans::{ModelSwitchKind, UsageRole};
 pub use api_types::settings::{
     CommandMode, DecisionMode, ProjectDecisionMode, RegistryKind, SubmoduleMode,
 };
 pub use api_types::threat_models::{
-    ChangeRequestStatus, ThreatModelOrigin, ThreatModelStatus, TmChangeKind, TmExposure,
-    TmPatchKind, TmSection, TmSensitivity,
+    ChangeRequestStatus, PreliminaryFill, ThreatModelOrigin, ThreatModelStatus, TmChangeKind,
+    TmExposure, TmPatchKind, TmSection, TmSensitivity, TmThreatOrigin,
 };
 
 api_types::wire_enum! {

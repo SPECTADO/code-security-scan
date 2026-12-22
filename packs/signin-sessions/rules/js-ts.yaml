@@ -1,0 +1,169 @@
+# JavaScript and TypeScript rules of the signin-sessions pack (Apache-2.0, written from scratch;
+# ADR 0037, ADR 0048). Same conventions as analysers/semgrep: signals for the agents, not
+# verdicts. Ids are css.pack.signin-sessions.<name>; the Go rules end in -go. Test cases are in
+# js-ts.ts.
+rules:
+  - id: css.pack.signin-sessions.cookie-flag-off
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A session or auth cookie is set with Secure or HttpOnly switched off. Without Secure it is sent over plain HTTP, and without HttpOnly page scripts can read it. Check that it is only off for local development, driven by an environment setting.
+    metadata:
+      cwe: ["CWE-614"]
+      category: session
+    pattern-either:
+      - pattern: '$RES.cookie($NAME, $VALUE, {..., secure: false, ...})'
+      - pattern: 'session({..., cookie: {..., secure: false, ...}, ...})'
+      - pattern: 'session({..., cookie: {..., httpOnly: false, ...}, ...})'
+      - pattern: 'cookieSession({..., secure: false, ...})'
+      - pattern: 'cookieSession({..., httpOnly: false, ...})'
+
+  - id: css.pack.signin-sessions.cookie-samesite-none-insecure
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A cookie is set with SameSite=None but without Secure. Browsers drop such a cookie, and when they do not, the cookie is sent on every cross-site request. Check that SameSite=None is needed and that Secure is on.
+    metadata:
+      cwe: ["CWE-1275"]
+      category: session
+    patterns:
+      - pattern-either:
+          - pattern: '$RES.cookie($NAME, $VALUE, {..., sameSite: "none", ...})'
+          - pattern: 'session({..., cookie: {..., sameSite: "none", ...}, ...})'
+      - pattern-not: '$RES.cookie($NAME, $VALUE, {..., secure: true, ...})'
+      - pattern-not: 'session({..., cookie: {..., secure: true, ...}, ...})'
+
+  - id: css.pack.signin-sessions.jwt-verify-without-algorithms
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A token is verified without a fixed list of allowed algorithms. If the key can be a public key, an attacker may switch the token to a symmetric algorithm that uses it as the secret. Pass the algorithms option with only the algorithm the service uses.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    patterns:
+      - pattern-either:
+          - pattern: 'jwt.verify($TOKEN, $KEY)'
+          - pattern: 'jwt.verify($TOKEN, $KEY, $CB)'
+          - pattern: 'jwt.verify($TOKEN, $KEY, {...})'
+          - pattern: 'jsonwebtoken.verify($TOKEN, $KEY)'
+          - pattern: 'jsonwebtoken.verify($TOKEN, $KEY, $CB)'
+          - pattern: 'jsonwebtoken.verify($TOKEN, $KEY, {...})'
+      - pattern-not: 'jwt.verify($TOKEN, $KEY, {..., algorithms: $A, ...})'
+      - pattern-not: 'jsonwebtoken.verify($TOKEN, $KEY, {..., algorithms: $A, ...})'
+
+  - id: css.pack.signin-sessions.jwt-literal-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A token is signed or verified with a secret written in the code, or with an environment value that falls back to a written secret. Anyone who can read the repository can forge tokens. Read the secret from the environment or a secret store and fail when it is missing.
+    metadata:
+      cwe: ["CWE-798"]
+      category: auth
+    pattern-either:
+      - pattern: 'jwt.sign($PAYLOAD, "...", ...)'
+      - pattern: 'jwt.verify($TOKEN, "...", ...)'
+      - pattern: 'jwt.sign($PAYLOAD, $ENV || "...", ...)'
+      - pattern: 'jwt.verify($TOKEN, $ENV || "...", ...)'
+      - pattern: 'jwt.sign($PAYLOAD, $ENV ?? "...", ...)'
+      - pattern: 'jwt.verify($TOKEN, $ENV ?? "...", ...)'
+
+  - id: css.pack.signin-sessions.jwt-no-expiry
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A token is signed with no expiry (no expiresIn option and no exp claim in a literal payload), so a stolen token works forever. Set a short expiry and renew with a refresh token.
+    metadata:
+      cwe: ["CWE-613"]
+      category: auth
+    patterns:
+      - pattern-either:
+          - pattern: 'jwt.sign($PAYLOAD, $KEY)'
+          - pattern: 'jwt.sign($PAYLOAD, $KEY, {...})'
+      - pattern-not: 'jwt.sign($PAYLOAD, $KEY, {..., expiresIn: $E, ...})'
+      - pattern-not: 'jwt.sign($PAYLOAD, $KEY, {..., notBefore: $E, expiresIn: $E2, ...})'
+      - pattern-not: 'jwt.sign({..., exp: $E, ...}, ...)'
+
+  - id: css.pack.signin-sessions.password-fast-hash
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A password is hashed with a fast general-purpose hash (SHA-256, SHA-512, MD5 and the like). Fast hashes can be guessed billions of times a second. Use argon2id, scrypt or bcrypt.
+    metadata:
+      cwe: ["CWE-916"]
+      category: crypto
+    patterns:
+      - pattern: '$CRYPTO.createHash($ALG).update($PW, ...)'
+      - metavariable-regex:
+          metavariable: $PW
+          regex: '(?i).*(pass|pwd).*'
+
+  - id: css.pack.signin-sessions.password-bcrypt-low-cost
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A password is hashed with bcrypt at a cost below 10. Modern hardware makes such a hash cheap to guess. Use a cost of 10 or more, or argon2id.
+    metadata:
+      cwe: ["CWE-916"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: 'bcrypt.hash($PW, $N)'
+          - pattern: 'bcrypt.hashSync($PW, $N)'
+          - pattern: 'bcrypt.genSalt($N)'
+          - pattern: 'bcrypt.genSaltSync($N)'
+      - metavariable-regex:
+          metavariable: $N
+          regex: '^\d$'
+
+  - id: css.pack.signin-sessions.password-pbkdf2-few-rounds
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A password is hashed with PBKDF2 and fewer than 100000 rounds. Current guidance is at least 600000 rounds for SHA-256. Raise the count or use argon2id.
+    metadata:
+      cwe: ["CWE-916"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: '$CRYPTO.pbkdf2Sync($PW, $SALT, $N, ...)'
+          - pattern: '$CRYPTO.pbkdf2($PW, $SALT, $N, ...)'
+      - metavariable-regex:
+          metavariable: $N
+          regex: '^\d{1,5}$'
+
+  - id: css.pack.signin-sessions.secret-compared-directly
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A token, signature or one-time code is compared with === or ==, which stops at the first different character and can leak the value through timing. Compare with crypto.timingSafeEqual over equal-length buffers.
+    metadata:
+      cwe: ["CWE-208"]
+      category: crypto
+    patterns:
+      - pattern-either:
+          - pattern: $A === $B
+          - pattern: $A == $B
+          - pattern: $A !== $B
+          - pattern: $A != $B
+      - metavariable-regex:
+          metavariable: $A
+          regex: '(?i)^(.*\.)?\w*(signature|hmac|csrftoken|apikey|resettoken|otp|secret)\w*$'
+      - pattern-not: $A === undefined
+      - pattern-not: $A !== undefined
+      - pattern-not: $A === null
+      - pattern-not: $A !== null
+      - pattern-not: $A == null
+      - pattern-not: $A != null
+      - pattern-not: $A === ""
+      - pattern-not: $A !== ""
+      - pattern-not: typeof $A === "..."
+      - pattern-not: $A === $B.length
+
+  - id: css.pack.signin-sessions.token-in-web-storage
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A token or session value is stored in localStorage or sessionStorage, where any script on the page (including an injected one) can read it. Prefer an HttpOnly cookie, or keep the token in memory.
+    metadata:
+      cwe: ["CWE-922"]
+      category: session
+    patterns:
+      - pattern-either:
+          - pattern: localStorage.setItem($KEY, $VALUE)
+          - pattern: sessionStorage.setItem($KEY, $VALUE)
+          - pattern: window.localStorage.setItem($KEY, $VALUE)
+          - pattern: window.sessionStorage.setItem($KEY, $VALUE)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: '(?i)^["''`].*(token|jwt|session|auth).*["''`]$'

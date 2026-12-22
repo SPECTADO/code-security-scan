@@ -124,7 +124,10 @@ web/
                                 Schedules (cron with a client-side preview, the server decides);
                                 `ProjectSettingsNav` switches General / Scanning / Schedules
       threat-model/             approved version, proposal review (diff, approve / edit / reject),
-                                versions, change requests; `ChangeRequestDialog` for the finding detail
+                                versions, change requests; `ChangeRequestDialog` for the finding detail;
+                                `PreliminaryPanel`: the draft made from the profile (ADR 0050), labelled
+                                "Preliminary, from the profile", its ranked threats as plain text,
+                                approve / reject for project admins only
     lib/                        formatting, severity/state helpers, useMediaQuery
   tests/                        Vitest unit tests (ws client, i18n parity, guards, viz, wire
                                 contract against fixtures/wire-contract.json)
@@ -427,3 +430,29 @@ gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_
   covers nothing.
 - Texts: namespace `access` (`i18n/messages/{en,cs}/access.ts`). E2E: `pnpm e2e`-style script
   `scripts/e2e-access-archive.mjs` (header lists the usage).
+
+## Targeted scan (ADR 0048, `docs/design/stage2.md` § 36)
+
+Everything for the targeted scan is in `web/src/features/scans/targeted/`. All calls go through the
+typed WebSocket method table; there is no REST path.
+
+- **`api.ts`**: `useTargetedPreview` (`scans.targeted_preview`, resolvers only; a reader is refused
+  and keeps the three plain scan types), `useScanChecks` (`scans.checks`) and `useStartTargeted`
+  (`scans.start` with `kind: "targeted"`). The wire types are the ones in `src/api/types.stage2.ts`.
+- **Start dialog** (`Ladder.tsx`): four steps, cheapest first. The targeted step shows the packs, why
+  each applies, the counts, the cost range and which threat model orders the questions. It is off
+  with a reason when nothing applies (`no_pack_applies`), a model is missing or a cap is reached.
+- **Scan detail**: a targeted scan has a "Checks" tab (`ChecksTab.tsx`). A passed check says "Not
+  found" under its title (the title keeps describing the flaw); a check that did not run shows the
+  reason and is never counted as passed. The "Not scanned" tab (`NotCovered.tsx`) lists the checks
+  that did not run and the technologies without a pack. The progress card lists only the phases a
+  targeted scan runs (not Install and build, Threat model, Isolated tests); see `stepperPhases`.
+  The note "What this result says" is the translated text `targeted.statement.body`, not the
+  server's English `statement`, so it reads in Czech too.
+- **Texts**: counts use `pluralText` (keys `<base>.one|few|other`; Czech has three forms). A cost
+  under one cent is shown as "< $0.01" (`formatCost`).
+- **Admin scan settings**: "Cost ceiling of a targeted scan"; empty means half of the full-scan
+  ceiling and is sent as `null`. (The per-project override is not in the screen yet.)
+- **Mock and e2e**: `mock/targeted.mjs` serves the same shapes. `node scripts/e2e-targeted.mjs
+  --shots <dir>` needs `pnpm build`, starts a fresh mock per run and walks desktop en, desktop cs
+  and phone en.

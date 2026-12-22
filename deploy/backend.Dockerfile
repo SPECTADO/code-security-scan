@@ -14,6 +14,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY migrations ./migrations
+# The check packs and the base semgrep rules are embedded into app-core at build time
+# (crates/core/build.rs, docs/design/stage2.md § 36.9).
+COPY packs ./packs
+COPY analysers/semgrep ./analysers/semgrep
 # --locked: the committed Cargo.lock is the source of truth (docs/adr/0010).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
@@ -36,6 +40,18 @@ COPY --from=build /out/api /out/worker /out/scanctl /out/scan-broker /out/css-eg
 # scan volume; analysers/semgrep is work package WP11's rule set).
 COPY deploy/scan/images.toml /etc/css/images.toml
 COPY analysers/semgrep /etc/css/semgrep-rules
+# The rule files of the check packs (docs/design/stage2.md § 36.9) ship next to the base rules,
+# one directory per pack: /etc/css/semgrep-rules/packs/<pack-id>/<lang>.yaml. The broker copies
+# every yaml file below the rules directory into each scan, so every pack rule runs; the worker
+# keeps their hits only for a targeted scan whose pack applies. Manifests, notices and the rule
+# test cases are not shipped.
+RUN --mount=type=bind,from=build,source=/src/packs,target=/tmp/packs \
+    set -eu; \
+    for f in /tmp/packs/*/rules/*.yaml; do \
+      [ -e "$f" ] || continue; \
+      pack="$(basename "$(dirname "$(dirname "$f")")")"; \
+      install -D -m 0644 "$f" "/etc/css/semgrep-rules/packs/$pack/$(basename "$f")"; \
+    done
 USER 10001:10001
 # No secrets are baked in: everything comes from the environment or mounted files at run time.
 ENV LOG_FORMAT=json
