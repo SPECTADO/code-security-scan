@@ -426,3 +426,39 @@ building-block survey. Summary in `docs/design/stage2.md` § 26 and the update n
 - **D29** The decision model is set in its own section, outside agent groups. Only real decision
   models are offered (by catalogue or marked by hand). It is optional, has no backups (the fixed
   rule decides when it is missing or out), and gets its own short evaluation.
+
+## Decision added on 2026-12-22 (preliminary threat model from the profile, ADR 0050)
+
+- **D30** A project gets a preliminary threat model right after its first scan, built from the
+  project profile: a skeleton made by fixed rules without a model (entry points, technologies,
+  data stores, sign-in, outside services, trust boundaries, typical threats of the stack), filled
+  in by the cheap model from the skeleton and the profile summary only, never from source code,
+  within the profile's existing cost ceiling. It is a draft marked "preliminary, from the
+  profile"; the admin approves it as today. A full scan's Mapping starts from it and produces a
+  new version for approval; an approved version is never overwritten silently.
+
+## Decisions added on 2026-12-22 (archived projects and the architecture map, ADR 0051)
+
+- **D31** An admin can restore an archived project or delete it for good. Restoring brings back
+  everything, with schedules left off until the admin turns them on. Deleting for good works only
+  on an archived project, needs fresh re-authentication and the project's name typed in, removes
+  the project with its scans, findings, profile, threat models, memberships and schedules, and
+  frees its name and repository link. Audit log entries stay, with the project's name; model
+  spend stays in the instance totals without a link to the project.
+- The architecture map is made readable for larger repositories: grouped by applications and
+  packages and collapsed by default, one line per pair of modules, widely used modules shown
+  without lines, layers from clients down to data stores, and focus on one module's neighbours.
+
+## Decision added on 2026-12-22 (checking repository access with the token, ADR 0052)
+
+- **D32** The worker checks with the project's assigned GitHub token whether the repository can
+  really be read, and the result is shown: on the project overview (readiness, with the time of
+  the last check), in the project list, and on the GitHub credentials page. It tells apart:
+  working; token invalid or expired; token valid but the repository not visible (missing
+  permission or waiting for the organisation's approval); rate limited; GitHub unreachable. A
+  token close to expiry gives a warning. The check runs when a token is saved, when a project's
+  repository or token changes, once a day and before a scan starts. Admin and resolver may start
+  it by hand, at most once a minute and ten times an hour per project; readers only see the
+  state. Members see the state and a general reason; the token's name and details are for admins.
+- In the assignment of models to agent groups, models can be swapped within a row by drag and
+  drop, with move buttons for phone and keyboard; a swap follows the rules of a hand edit.

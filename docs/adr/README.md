@@ -54,5 +54,8 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0047](0047-provider-refusals-probe-not-run-and-refusal-breaker.md) | Provider refusals: "not run" in the aptitude probe, refusal circuit breaker and `llm_refused` in scans (Proposed) — *breaker replaced by 0049* |
 | [0048](0048-targeted-scan-with-check-packs.md) | Targeted scan between quick and full, driven by fixed check packs chosen from the project profile |
 | [0049](0049-model-failover-and-reworked-llm-settings.md) | Instance-wide model health with failover to two backups, self-evaluating models, one assignment screen, separate decision model (replaces the wizard steps of 0044 and the per-scan breaker of 0047) |
+| [0050](0050-preliminary-threat-model-from-the-profile.md) | Preliminary threat model built from the project profile after the first scan: rule-made skeleton, filled in by the cheap model, approved by the admin |
+| [0051](0051-restoring-and-permanently-deleting-archived-projects.md) | Admins can restore an archived project or delete it for good (step-up, name typed in); audit entries stay |
+| [0052](0052-checking-repository-access-with-the-token.md) | The worker checks that the assigned GitHub token can read the repository; state shown, manual re-check with limits for admin and resolver |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.
