@@ -31,6 +31,9 @@ pub struct ConnectorConfig {
     /// Canonical base URL without a trailing slash.
     pub base_url: String,
     pub allow_private_network: bool,
+    /// The instance setting `LLM_LOCALHOST_IS_DOCKER_HOST` (ADR 0056): a loopback host of
+    /// `base_url` is dialled at the machine that runs Docker. Not stored per connector.
+    pub localhost_is_docker_host: bool,
     pub systemone_path: Option<String>,
     pub anthropic_version: Option<String>,
     pub timeout: Duration,
@@ -45,6 +48,7 @@ impl ConnectorConfig {
             kind: row.kind,
             base_url: row.base_url.clone(),
             allow_private_network: row.allow_private_network,
+            localhost_is_docker_host: http::localhost_is_docker_host(),
             systemone_path: row.systemone_path.clone(),
             anthropic_version: row.anthropic_version.clone(),
             timeout: Duration::from_secs(u64::try_from(row.timeout_secs.max(1)).unwrap_or(600)),
@@ -134,6 +138,7 @@ impl ConnectorHandle {
         let http = HttpTransport::new(
             &HttpSettings {
                 allow_private_network: config.allow_private_network,
+                localhost_is_docker_host: config.localhost_is_docker_host,
                 timeout: config.timeout,
                 max_body_bytes: config.max_body_bytes,
             },
@@ -307,6 +312,7 @@ mod tests {
             kind,
             base_url: base.into(),
             allow_private_network: true,
+            localhost_is_docker_host: false,
             systemone_path: path.map(str::to_owned),
             anthropic_version: None,
             timeout: Duration::from_secs(1),

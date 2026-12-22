@@ -43,6 +43,11 @@ The worker is on `db`, `sandbox_ctl` and `egress`. On `egress` its only internet
 or `docker_socket`. Restrict `egress` further with a host firewall if you can (allow 443 to
 github.com and your providers only).
 
+The worker, and no other service, also knows the name `host.docker.internal`: the machine that
+runs Docker (`extra_hosts: host-gateway`; Docker Desktop provides the name anyway). It is only a
+name for a host the worker could already reach over `egress`; no network changes. It is there for
+an LLM provider on the Docker host, such as Ollama (see "A local LLM provider on the Docker host").
+
 The API is on internal networks only. That is enough for stage 1; when OIDC login (stage 4)
 needs the API to reach an identity provider, add `public` to the `api` service.
 
@@ -185,6 +190,7 @@ Application variables that matter for a deployment:
 | `WORKER_*` | queues (stage 2: `default,scan,agent`), concurrency, `WORKER_AGENT_CONCURRENCY`, poll interval, lease |
 | `BROKER_URL`, `BROKER_TOKEN_FILE`, `SCAN_SCRATCH_DIR`, `SCAN_MAX_REPO_BYTES`, `SCAN_MAX_FILES` | worker side of the scan sandbox, see "Stage 2: scan sandbox" |
 | `SANDBOX_*`, `SEMGREP_EXTRA_RULES_VOLUME` | scan-broker settings; compose passes them to `scan-broker` explicitly (it gets no `.env`), see "Stage 2: scan sandbox" |
+| `LLM_LOCALHOST_IS_DOCKER_HOST` | default `false`. `true`: an LLM connector address on `localhost`, `127.0.0.1` or `[::1]` is dialled at `host.docker.internal`, the machine that runs Docker, instead of inside the worker container; LLM connectors only. Read by the worker and the API (the connector form shows a note). See "A local LLM provider on the Docker host" (ADR 0056) |
 | `LOG_FORMAT`, `RUST_LOG` | JSON logs to stdout (`docker compose logs`) |
 
 The `.env` values are visible as environment variables inside `api` and `worker` (`env_file`),
@@ -438,6 +444,39 @@ connectors' last test) and exits non-zero when a check fails.
 LLM keys and GitHub tokens are decrypted only in the worker and never enter a scan container. The
 worker reaches the providers directly over its `egress` network: a provider on the host or in a
 private network needs the connector option `allow_private_network` (design § 4.8).
+
+### A local LLM provider on the Docker host
+
+Inside the stack `localhost` is the worker's own container, so `http://localhost:11434` does not
+reach an Ollama running on the machine that runs Docker. Either use
+`http://host.docker.internal:11434` as the connector address, or put this in `.env` and keep typing
+`localhost` (ADR 0056):
+
+```sh
+LLM_LOCALHOST_IS_DOCKER_HOST=true
+```
+
+then `docker compose up -d api worker` (both read it at start). With it on, a connector address
+whose host is `localhost`, `127.0.0.1` or `[::1]` is dialled at `host.docker.internal`; port and
+path stay, and the stored URL and the `Host` header stay as typed. The connector form says so
+under the address. It applies to LLM connectors only, not to git, registries or other URLs.
+
+- The connector still needs **Allow private network**: the host's address is a private one.
+  Metadata addresses and the stack's own services stay refused, as for any address.
+- **Docker Desktop (macOS, Windows)**: works as is; Docker Desktop forwards
+  `host.docker.internal` to the host, also to a server listening on the host's `127.0.0.1`.
+- **Linux**: `host.docker.internal` is the host's address on the `docker0` bridge (usually
+  `172.17.0.1`). A server that listens only on `127.0.0.1` cannot be reached there. Make Ollama
+  listen beyond loopback, e.g. `OLLAMA_HOST=0.0.0.0:11434` (for the systemd service:
+  `systemctl edit ollama`, add `Environment="OLLAMA_HOST=0.0.0.0:11434"` under `[Service]`, then
+  restart it). `0.0.0.0` exposes Ollama on every interface of the host, including your LAN, and
+  Ollama has no authentication: block the port from other machines with the host firewall, or
+  bind to the bridge address only (`OLLAMA_HOST=172.17.0.1:11434`, which needs Docker running
+  before Ollama starts). A host firewall that drops incoming traffic by default (ufw, firewalld)
+  also drops the worker's connection: allow the port from the Docker networks, e.g.
+  `sudo ufw allow from 172.16.0.0/12 to any port 11434 proto tcp`.
+- Leave it off when the worker does not run in Docker: `host.docker.internal` then does not
+  resolve and loopback connectors fail with a connection error.
 
 **Benchmark runs** (design § 20, `bench/README.md`). The worker reads the apps of the suite from
 `BENCH_APPS_DIR`, mounted read-only; the runner (`scanctl bench run`) needs the suite directory

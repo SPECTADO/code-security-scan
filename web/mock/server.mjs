@@ -653,6 +653,7 @@ const REST = {
     ws_path: "/api/v1/ws",
     ws_protocol: "css.v1",
     reauth_window_secs: 600,
+    llm_localhost_is_docker_host: false,
   }),
   "GET /setup/status": () => ({ initialized: initialized(), supported_locales: ["en", "cs"] }),
   "POST /setup": (_req, res, b) => {

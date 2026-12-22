@@ -53,6 +53,8 @@ export const llm = {
   "llm.base_url": "Base URL",
   "llm.base_url_help":
     "https only, without credentials, query or fragment. Changing it or the adapter removes the stored key unless you enter a new one.",
+  "llm.base_url_docker_host":
+    "This address is routed to the machine that runs Docker (host.docker.internal), not to the scanner's container.",
   "llm.key": "API key",
   "llm.key_help": "Stored encrypted and never shown again.",
   "llm.key_help_stored": "A key ending in {hint} is stored. Leave empty to keep it.",

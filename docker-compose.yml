@@ -20,6 +20,10 @@
 #   trivy_egress   internal  trivy and osv-scanner DB update containers <-> css-egress
 #                            (fixed name css_trivy_egress)
 #   egress                   worker (github.com:443, LLM providers) and css-egress (registries)
+#                            The worker also knows host.docker.internal (the machine that runs
+#                            Docker, extra_hosts host-gateway) for a local LLM provider such as
+#                            Ollama; LLM_LOCALHOST_IS_DOCKER_HOST=true sends connector addresses
+#                            on localhost there (ADR 0056). No other service gets the name.
 #   css-sbx-<scan> internal  created per scan by the broker: install/build container <-> css-egress
 #
 # Scan sandbox (docs/design/stage2.md § 7, ADR 0033): only scan-broker talks to Docker, through
@@ -181,6 +185,10 @@ services:
     # the visibility check, clones and submodules, and the configured LLM providers. Never the
     # proxy's "public" network, never docker_socket.
     networks: [db, sandbox_ctl, egress]
+    # The machine that runs Docker under a fixed name (Docker Desktop has it already; on Linux it
+    # is the docker0 gateway). Only a name: the worker reaches the host through the egress network
+    # as before, and the connector's SSRF policy still checks the address (ADR 0056).
+    extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       db-grants: {condition: service_completed_successfully}
       scan-broker: {condition: service_healthy}

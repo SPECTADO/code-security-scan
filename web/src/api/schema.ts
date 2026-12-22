@@ -178,6 +178,7 @@ const PublicConfig = obj("PublicConfig", {
   ws_path: req(str),
   ws_protocol: req(str),
   reauth_window_secs: req(num),
+  llm_localhost_is_docker_host: req(bool),
 });
 const SetupStatusResponse = obj("SetupStatusResponse", {
   initialized: req(bool),

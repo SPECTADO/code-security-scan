@@ -565,8 +565,14 @@ either.
 
 ```json
 {"insecure_transport_allowed":false,"supported_locales":["en","cs"],
- "ws_path":"/api/v1/ws","ws_protocol":"css.v1","reauth_window_secs":600}
+ "ws_path":"/api/v1/ws","ws_protocol":"css.v1","reauth_window_secs":600,
+ "llm_localhost_is_docker_host":false}
 ```
+
+`llm_localhost_is_docker_host` is `LLM_LOCALHOST_IS_DOCKER_HOST` (ADR 0056): the LLM connector form
+then says under the address that `localhost`, `127.0.0.1` or `[::1]` goes to the machine that runs
+Docker. It is the one field that tells an anonymous visitor something about the deployment's
+configuration (that it runs in Docker and allows this routing); it carries no address or secret.
 
 Why a REST endpoint: the sign-in screen must show the insecure-transport warning before any
 session exists, and the socket requires a full session, so the information cannot come over the

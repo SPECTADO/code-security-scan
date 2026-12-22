@@ -119,8 +119,9 @@ the pending-state `403`s, `403 csrf_rejected` (writes) and `5xx`.
 
 ### `GET /config` — public [config]
 `200 PublicConfig` `{"insecure_transport_allowed":false,"supported_locales":["en","cs"],
-"ws_path":"/api/v1/ws","ws_protocol":"css.v1","reauth_window_secs":600}`. Exempt from the TLS
-check like `/health`; see [`ws-protocol.md`](ws-protocol.md) § 9.
+"ws_path":"/api/v1/ws","ws_protocol":"css.v1","reauth_window_secs":600,
+"llm_localhost_is_docker_host":false}`. Exempt from the TLS check like `/health`; see
+[`ws-protocol.md`](ws-protocol.md) § 9 (the last field: ADR 0056).
 
 ## Setup (first admin)
 

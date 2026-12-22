@@ -47,6 +47,19 @@ export function hostOf(url: string): string {
   }
 }
 
+/**
+ * The host is `localhost`, `127.0.0.1` or `[::1]`: with `LLM_LOCALHOST_IS_DOCKER_HOST` on, the
+ * worker dials such an address at the machine that runs Docker (ADR 0056).
+ */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const h = new URL(url.trim()).hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 /** OpenRouter connectors can import prices (§ 21.1); the check is on the canonical host. */
 export function isOpenRouter(c: Pick<LlmConnector, "base_url">): boolean {
   try {

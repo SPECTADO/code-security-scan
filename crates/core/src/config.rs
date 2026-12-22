@@ -38,6 +38,14 @@ fn bool_or(name: &str, default: bool) -> AppResult<bool> {
     }
 }
 
+/// `LLM_LOCALHOST_IS_DOCKER_HOST` (default false; ADR 0056): when the stack runs in Docker, an
+/// LLM connector address whose host is `localhost`, `127.0.0.1` or `[::1]` is dialled at
+/// `host.docker.internal`, the machine that runs Docker. Only LLM connectors, never stage URLs,
+/// git or registries. Read by the worker (which dials) and the API (which tells the UI).
+pub fn llm_localhost_is_docker_host() -> AppResult<bool> {
+    bool_or("LLM_LOCALHOST_IS_DOCKER_HOST", false)
+}
+
 fn secs_or(name: &str, default_secs: u64) -> AppResult<Duration> {
     parse_or(name, default_secs).map(Duration::from_secs)
 }
@@ -227,6 +235,9 @@ pub struct ApiConfig {
     pub request_timeout: Duration,
     /// `WS_*` limits.
     pub ws: WsLimits,
+    /// [`llm_localhost_is_docker_host`], passed to the UI in the public configuration so the
+    /// connector form can say where a loopback address goes.
+    pub llm_localhost_is_docker_host: bool,
 }
 
 impl ApiConfig {
@@ -280,6 +291,7 @@ impl ApiConfig {
             body_limit_bytes: parse_or("REQUEST_BODY_LIMIT_BYTES", 1024 * 1024)?,
             request_timeout: secs_or("REQUEST_TIMEOUT_SECS", 30)?,
             ws: WsLimits::from_env()?,
+            llm_localhost_is_docker_host: llm_localhost_is_docker_host()?,
         })
     }
 

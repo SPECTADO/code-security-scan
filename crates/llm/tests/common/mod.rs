@@ -206,6 +206,7 @@ pub fn config(kind: LlmConnectorKind, base: &str) -> ConnectorConfig {
         kind,
         base_url: base.to_owned(),
         allow_private_network: true,
+        localhost_is_docker_host: false,
         systemone_path: (kind == LlmConnectorKind::Systemone).then(|| "/v1/systemone".to_owned()),
         anthropic_version: (kind == LlmConnectorKind::Anthropic).then(|| "2026-10-21".to_owned()),
         timeout: Duration::from_secs(5),

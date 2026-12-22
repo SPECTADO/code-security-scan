@@ -97,6 +97,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         body_limit_bytes: 1 << 20,
         ws: Default::default(),
         request_timeout: Duration::from_secs(30),
+        llm_localhost_is_docker_host: false,
     }
 }
 

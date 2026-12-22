@@ -759,6 +759,7 @@ mod tests {
                 kind,
                 base_url: base.to_owned(),
                 allow_private_network: true,
+                localhost_is_docker_host: false,
                 systemone_path: None,
                 anthropic_version: (kind == LlmConnectorKind::Anthropic)
                     .then(|| "2023-06-01".to_owned()),
@@ -1166,6 +1167,7 @@ mod tests {
             kind,
             base_url: base.into(),
             allow_private_network: false,
+            localhost_is_docker_host: false,
             systemone_path: None,
             anthropic_version: None,
             timeout: Duration::from_secs(1),

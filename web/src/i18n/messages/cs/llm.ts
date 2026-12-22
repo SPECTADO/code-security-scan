@@ -54,6 +54,8 @@ export const llm: Record<keyof typeof en, string> = {
   "llm.base_url": "Základní adresa URL",
   "llm.base_url_help":
     "Jen https, bez přihlašovacích údajů, dotazu a fragmentu. Změna adresy nebo adaptéru odstraní uložený klíč, pokud nezadáte nový.",
+  "llm.base_url_docker_host":
+    "Tato adresa směruje na počítač, na kterém běží Docker (host.docker.internal), ne do kontejneru skeneru.",
   "llm.key": "Klíč API",
   "llm.key_help": "Uloží se zašifrovaný a už se nezobrazí.",
   "llm.key_help_stored": "Je uložený klíč končící na {hint}. Ponechte prázdné, aby zůstal.",

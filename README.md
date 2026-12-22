@@ -141,6 +141,15 @@ accepts plain `http`/`ws`, logs a warning at startup, and the UI shows a permane
 the top of every page. Without `ALLOW_UNSECURE_WEB=true` the API refuses to start with an `http`
 origin.
 
+**Ollama or another LLM server on the same machine**: inside the stack `localhost` is the
+container, not your machine. Use `http://host.docker.internal:11434` as the connector address, or
+set `LLM_LOCALHOST_IS_DOCKER_HOST=true` in `.env` so that `localhost`, `127.0.0.1` and `[::1]` in an
+LLM connector address go to the machine that runs Docker. Either way turn on *Allow private
+network* for the connector. Docker Desktop (macOS, Windows) works as is; on Linux Ollama must
+listen beyond loopback (`OLLAMA_HOST=0.0.0.0`, then keep the port closed to other machines with the
+firewall). Details: [`docs/deployment.md`](docs/deployment.md), "A local LLM provider on the Docker
+host".
+
 More (configuration reference, TLS, backups, key rotation, upgrades): [`docs/deployment.md`](docs/deployment.md).
 
 Notes: PostgreSQL is not published to the host; the bundled proxy does not support running behind

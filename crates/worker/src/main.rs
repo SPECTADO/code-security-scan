@@ -54,6 +54,14 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let scan_cfg = ScanWorkerConfig::from_env()?;
+    // ADR 0056: refuse an unreadable value at start (the LLM layer reads it once, `llm::http`).
+    if app_core::config::llm_localhost_is_docker_host()? {
+        tracing::info!(
+            "LLM_LOCALHOST_IS_DOCKER_HOST: LLM connector addresses on localhost, 127.0.0.1 or \
+             [::1] are dialled at {} (the machine that runs Docker)",
+            llm::http::DOCKER_HOST_NAME
+        );
+    }
     let pool = app_core::db::connect(&db_cfg)
         .await
         .context("connecting to PostgreSQL")?;

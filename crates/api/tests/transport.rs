@@ -36,7 +36,8 @@ async fn tls_is_required_unless_allow_unsecure_web() {
     assert_eq!(
         cfg.json(),
         json!({"insecure_transport_allowed": false, "supported_locales": ["en","cs"],
-               "ws_path": "/api/v1/ws", "ws_protocol": "css.v1", "reauth_window_secs": 600})
+               "ws_path": "/api/v1/ws", "ws_protocol": "css.v1", "reauth_window_secs": 600,
+               "llm_localhost_is_docker_host": false})
     );
     assert_eq!(cfg.header("cache-control"), Some("no-store"));
 
@@ -109,4 +110,24 @@ async fn allow_unsecure_web_accepts_plain_http_and_says_so() {
     let mut admin_client = admin.client;
     admin_client.call("me.get", json!({})).await.expect(200);
     app.finish().await;
+}
+
+/// ADR 0056: the public configuration tells the UI whether loopback LLM addresses are routed to
+/// the machine that runs Docker (the connector form shows a note); off by default.
+#[tokio::test]
+async fn public_config_says_whether_loopback_llm_addresses_go_to_the_docker_host() {
+    for on in [false, true] {
+        let Some(app) = TestApp::with(Options {
+            llm_localhost_is_docker_host: on,
+            ..Options::default()
+        })
+        .await
+        else {
+            return;
+        };
+        let cfg = app.client().get("/config").await;
+        cfg.expect(200);
+        assert_eq!(cfg.json()["llm_localhost_is_docker_host"], on);
+        app.finish().await;
+    }
 }

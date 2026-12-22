@@ -67,6 +67,8 @@ pub struct Options {
     /// migrations run, so the grant migration applies. `TestApp::pool` stays the owner's pool
     /// for fixtures and assertions.
     pub app_role: bool,
+    /// `LLM_LOCALHOST_IS_DOCKER_HOST` (ADR 0056).
+    pub llm_localhost_is_docker_host: bool,
 }
 
 impl Default for Options {
@@ -85,6 +87,7 @@ impl Default for Options {
             ws: WsLimits::default(),
             idle_timeout: Duration::from_secs(1800),
             app_role: false,
+            llm_localhost_is_docker_host: false,
         }
     }
 }
@@ -135,6 +138,7 @@ pub fn config(opts: &Options) -> ApiConfig {
         body_limit_bytes: opts.body_limit_bytes,
         request_timeout: opts.request_timeout,
         ws: opts.ws.clone(),
+        llm_localhost_is_docker_host: opts.llm_localhost_is_docker_host,
     }
 }
 

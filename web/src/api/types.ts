@@ -115,6 +115,8 @@ export interface PublicConfig {
   ws_path: string;
   ws_protocol: string;
   reauth_window_secs: number;
+  /** `LLM_LOCALHOST_IS_DOCKER_HOST=true` (ADR 0056): loopback LLM addresses go to the Docker host. */
+  llm_localhost_is_docker_host: boolean;
 }
 
 // --- setup ----------------------------------------------------------------------------------

@@ -140,6 +140,18 @@ class Static(unittest.TestCase):
         limits = w["deploy"]["resources"]["limits"]
         self.assertEqual(limits["memory"], str(2 * 1024**3))
 
+    def test_only_the_worker_knows_the_docker_host(self):
+        """ADR 0056: the worker (the only service that dials LLM providers) gets the name
+        host.docker.internal for a local provider on the machine that runs Docker; it stays on its
+        own networks, and no other service gets an extra host name."""
+        def hosts(svc):
+            return {h.replace("=", ":", 1) for h in (svc.get("extra_hosts") or [])}
+        self.assertEqual(hosts(service("worker")), {"host.docker.internal:host-gateway"})
+        self.assertEqual(set(service("worker")["networks"]), {"db", "sandbox_ctl", "egress"})
+        for name, svc in compose_config()["services"].items():
+            if name != "worker":
+                self.assertEqual(hosts(svc), set(), f"{name} must not get extra host names")
+
     def test_only_the_broker_reaches_docker(self):
         """§ 7.2: the socket proxy is on docker_socket only, and only the broker joins it; no other
         service mounts the Docker socket."""

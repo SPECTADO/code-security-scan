@@ -16,4 +16,8 @@ pub struct PublicConfig {
     pub ws_protocol: String,
     /// Length of the step-up re-authentication window in seconds.
     pub reauth_window_secs: u64,
+    /// `true` when `LLM_LOCALHOST_IS_DOCKER_HOST=true` (ADR 0056): an LLM connector address on
+    /// `localhost`, `127.0.0.1` or `[::1]` is sent to the machine that runs Docker; the connector
+    /// form says so under the address.
+    pub llm_localhost_is_docker_host: bool,
 }

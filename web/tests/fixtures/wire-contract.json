@@ -9497,6 +9497,7 @@
       "direction": "response",
       "full": {
         "insecure_transport_allowed": false,
+        "llm_localhost_is_docker_host": false,
         "reauth_window_secs": 600,
         "supported_locales": [
           "en",
@@ -9507,6 +9508,7 @@
       },
       "minimal": {
         "insecure_transport_allowed": false,
+        "llm_localhost_is_docker_host": false,
         "reauth_window_secs": 600,
         "supported_locales": [
           "en",

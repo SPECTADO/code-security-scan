@@ -224,6 +224,11 @@ export function useSession(): SessionValue {
   return v;
 }
 
+/** The public configuration, or `null` before it is loaded or outside a `SessionProvider`. */
+export function usePublicConfig(): PublicConfig | null {
+  return useContext(SessionContext)?.config ?? null;
+}
+
 /** The signed-in user (only inside full-session routes). */
 export function useMe(): MeResponse {
   const { me } = useSession();

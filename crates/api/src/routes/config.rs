@@ -14,5 +14,6 @@ pub async fn config(State(state): State<AppState>) -> Json<PublicConfig> {
         ws_path: ws::WS_PATH.into(),
         ws_protocol: ws::PROTOCOL.into(),
         reauth_window_secs: api_types::auth::REAUTH_WINDOW_SECS,
+        llm_localhost_is_docker_host: state.config.llm_localhost_is_docker_host,
     })
 }

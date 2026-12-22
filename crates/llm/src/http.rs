@@ -8,11 +8,14 @@
 //!   so it is checked here before every request.
 //! - Redirects are never followed, no proxy is used, response bodies are capped.
 //! - The deployment's own service addresses ([`StackAddresses`]) are always refused.
+//! - With `LLM_LOCALHOST_IS_DOCKER_HOST` on (ADR 0056), a loopback host (`localhost`,
+//!   `127.0.0.1`, `[::1]`) is dialled at [`DOCKER_HOST_NAME`] instead ([`dial_target`]); the name
+//!   goes through the same checked resolver, so the policy applies to the address really dialled.
 
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use app_core::net_policy::{self, AddressRefused};
@@ -22,6 +25,45 @@ use url::Url;
 
 /// Response bodies above this size are refused (§ 4.2).
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// The name of the machine that runs Docker, as seen from a container (Docker Desktop provides
+/// it; `docker-compose.yml` maps it to `host-gateway` for the worker on Linux; ADR 0056).
+pub const DOCKER_HOST_NAME: &str = "host.docker.internal";
+
+/// `LLM_LOCALHOST_IS_DOCKER_HOST` of this process (ADR 0056), read once. The worker reads it at
+/// start as well and refuses an invalid value there; here an invalid value counts as off.
+pub fn localhost_is_docker_host() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| app_core::config::llm_localhost_is_docker_host().unwrap_or(false))
+}
+
+/// Where a request for `url` is really sent (ADR 0056). `None`: to `url` itself. With the
+/// setting on and a loopback host (`localhost`, `127.0.0.1`, `[::1]`), `url` with the host
+/// replaced by [`DOCKER_HOST_NAME`] (scheme, port, path kept) and the `Host` header the admin's
+/// URL would have sent (`localhost:11434`; a local server may accept only a loopback `Host`, as
+/// Ollama does while it listens on loopback). Any other host, or the setting off: `None`.
+pub fn dial_target(url: &Url, localhost_is_docker_host: bool) -> Option<(Url, HeaderValue)> {
+    if !localhost_is_docker_host {
+        return None;
+    }
+    let loopback = match url.host()? {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        url::Host::Ipv6(v6) => v6 == Ipv6Addr::LOCALHOST,
+    };
+    if !loopback {
+        return None;
+    }
+    let host = url.host_str()?;
+    let header = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let header = HeaderValue::from_str(&header).ok()?;
+    let mut dial = url.clone();
+    dial.set_host(Some(DOCKER_HOST_NAME)).ok()?;
+    Some((dial, header))
+}
 
 /// The addresses of the deployment's own services (postgres, scan-broker, css-egress, api),
 /// resolved by the worker at start and refreshed every few minutes. Shared by every connector,
@@ -125,6 +167,8 @@ impl reqwest::dns::Resolve for PolicyResolver {
 #[derive(Debug, Clone)]
 pub struct HttpSettings {
     pub allow_private_network: bool,
+    /// Dial loopback hosts at [`DOCKER_HOST_NAME`] ([`dial_target`], ADR 0056).
+    pub localhost_is_docker_host: bool,
     pub timeout: Duration,
     pub max_body_bytes: usize,
 }
@@ -165,6 +209,7 @@ impl Reply {
 pub struct HttpTransport {
     client: reqwest::Client,
     allow_private: bool,
+    localhost_is_docker_host: bool,
     stack: StackAddresses,
     max_body: usize,
 }
@@ -173,6 +218,7 @@ impl std::fmt::Debug for HttpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpTransport")
             .field("allow_private", &self.allow_private)
+            .field("localhost_is_docker_host", &self.localhost_is_docker_host)
             .finish_non_exhaustive()
     }
 }
@@ -216,6 +262,7 @@ impl HttpTransport {
         Ok(Self {
             client,
             allow_private: settings.allow_private_network,
+            localhost_is_docker_host: settings.localhost_is_docker_host,
             stack,
             max_body: settings.max_body_bytes,
         })
@@ -243,27 +290,48 @@ impl HttpTransport {
         }
     }
 
+    /// The URL a request for `url` is sent to and the headers it carries: the one place where
+    /// the loopback routing of ADR 0056 happens, for every request of every connector (connection
+    /// test, model listing, evaluation, scans). A loopback host needs the private-network opt-in
+    /// whether it is routed or not; the routed name is resolved and checked like any other.
+    fn target(
+        &self,
+        url: &Url,
+        mut headers: HeaderMap,
+    ) -> Result<(Url, HeaderMap), TransportError> {
+        let Some((dial, host)) = dial_target(url, self.localhost_is_docker_host) else {
+            self.precheck(url)?;
+            return Ok((url.clone(), headers));
+        };
+        if !self.allow_private {
+            return Err(TransportError::Blocked(
+                "a loopback address needs the connector's private-network opt-in".into(),
+            ));
+        }
+        self.precheck(&dial)?;
+        headers.insert(reqwest::header::HOST, host);
+        Ok((dial, headers))
+    }
+
     pub async fn post_json(
         &self,
         url: &Url,
         headers: HeaderMap,
         body: &Value,
     ) -> Result<Reply, TransportError> {
-        self.precheck(url)?;
+        let (url, mut headers) = self.target(url, headers)?;
         let bytes = serde_json::to_vec(body).map_err(|e| TransportError::Other(e.to_string()))?;
-        let mut headers = headers;
         headers.insert(
             reqwest::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        let req = self.client.post(url.clone()).headers(headers).body(bytes);
+        let req = self.client.post(url).headers(headers).body(bytes);
         self.send(req).await
     }
 
     pub async fn get(&self, url: &Url, headers: HeaderMap) -> Result<Reply, TransportError> {
-        self.precheck(url)?;
-        self.send(self.client.get(url.clone()).headers(headers))
-            .await
+        let (url, headers) = self.target(url, headers)?;
+        self.send(self.client.get(url).headers(headers)).await
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Reply, TransportError> {
@@ -382,6 +450,115 @@ mod tests {
         assert_eq!(retry_after(None, Some("soon"), now), None);
         assert_eq!(retry_after(Some("x"), None, now), None);
         assert_eq!(retry_after(None, None, now), None);
+    }
+
+    fn dial(url: &str, on: bool) -> Option<(String, String)> {
+        dial_target(&Url::parse(url).unwrap(), on)
+            .map(|(u, h)| (u.to_string(), h.to_str().unwrap().to_owned()))
+    }
+
+    #[test]
+    fn loopback_hosts_are_dialled_at_the_docker_host_only_when_on() {
+        for (url, dialled, host) in [
+            (
+                "http://localhost:11434/api/chat",
+                "http://host.docker.internal:11434/api/chat",
+                "localhost:11434",
+            ),
+            (
+                "http://LOCALHOST:11434",
+                "http://host.docker.internal:11434/",
+                "localhost:11434",
+            ),
+            (
+                "http://127.0.0.1:8080/v1/models",
+                "http://host.docker.internal:8080/v1/models",
+                "127.0.0.1:8080",
+            ),
+            (
+                "http://[::1]:1234/v1",
+                "http://host.docker.internal:1234/v1",
+                "[::1]:1234",
+            ),
+            // default ports: none in the dialled URL or the Host header, as reqwest would send
+            (
+                "http://localhost/v1",
+                "http://host.docker.internal/v1",
+                "localhost",
+            ),
+            (
+                "https://127.0.0.1/v1",
+                "https://host.docker.internal/v1",
+                "127.0.0.1",
+            ),
+        ] {
+            assert_eq!(
+                dial(url, true),
+                Some((dialled.to_owned(), host.to_owned())),
+                "{url}"
+            );
+            assert_eq!(dial(url, false), None, "off: {url}");
+        }
+    }
+
+    #[test]
+    fn other_hosts_are_never_routed() {
+        for url in [
+            "https://api.openai.com/v1",
+            "http://ollama:11434",
+            "http://127.0.0.2:11434",
+            "http://10.0.0.5:11434",
+            "http://[::2]:11434",
+            "http://[::ffff:127.0.0.1]:11434",
+            "http://localhost.example.com:11434",
+            "http://my-localhost:11434",
+            "http://host.docker.internal:11434",
+        ] {
+            assert_eq!(dial(url, true), None, "{url}");
+        }
+    }
+
+    fn transport(allow_private: bool, on: bool, stack: Vec<IpAddr>) -> HttpTransport {
+        HttpTransport::new(
+            &HttpSettings {
+                allow_private_network: allow_private,
+                localhost_is_docker_host: on,
+                timeout: Duration::from_secs(1),
+                max_body_bytes: MAX_BODY_BYTES,
+            },
+            StackAddresses::new(stack),
+            Arc::new(SystemLookup),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn routing_keeps_the_policy() {
+        let url = Url::parse("http://localhost:11434/api/tags").unwrap();
+        // Without the private-network opt-in a routed loopback host is refused, as it is unrouted.
+        assert!(matches!(
+            transport(false, true, vec![]).target(&url, HeaderMap::new()),
+            Err(TransportError::Blocked(_))
+        ));
+        // With it: the request goes to the Docker host name (checked by the resolver at
+        // connect time) and keeps the admin's Host header.
+        let (dial, headers) = transport(true, true, vec![])
+            .target(&url, HeaderMap::new())
+            .unwrap();
+        assert_eq!(dial.as_str(), "http://host.docker.internal:11434/api/tags");
+        assert_eq!(headers[reqwest::header::HOST], "localhost:11434");
+        // Off: unchanged, and a loopback literal still meets the literal check.
+        let (dial, headers) = transport(true, false, vec![])
+            .target(&url, HeaderMap::new())
+            .unwrap();
+        assert_eq!(dial, url);
+        assert!(headers.get(reqwest::header::HOST).is_none());
+        let lo = Url::parse("http://127.0.0.1:11434").unwrap();
+        let own = vec!["127.0.0.1".parse().unwrap()];
+        assert!(matches!(
+            transport(true, false, own).target(&lo, HeaderMap::new()),
+            Err(TransportError::Blocked(_))
+        ));
     }
 
     #[test]

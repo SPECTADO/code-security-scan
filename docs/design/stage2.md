@@ -766,6 +766,12 @@ Re-verification requested by a resolver runs as a scan of kind `reverify` with i
   network; the UI says so. Even then, the addresses of the deployment's own services (`postgres`,
   `scan-broker`, `css-egress`, `api`, resolved at worker start and re-resolved every few minutes)
   are always refused, so a connector cannot be pointed at the stack itself.
+- `LLM_LOCALHOST_IS_DOCKER_HOST=true` (instance setting, default off, ADR 0056): a connector whose
+  host is `localhost`, `127.0.0.1` or `[::1]` is dialled at `host.docker.internal` (the machine
+  that runs Docker; compose gives the worker that name). The stored URL and the `Host` header stay
+  as typed. It needs `allow_private_network` like any loopback address, and the name goes through
+  the same resolver check, so metadata and the stack's own addresses stay refused. LLM connectors
+  only (`crates/llm/src/http.rs`), never stage URLs, git or registries.
 - Changing `base_url` or `kind` of a connector that holds a key requires step-up re-authentication
   and **clears the stored key** unless a new key is sent in the same request; otherwise a hijacked
   admin session without a recent re-auth could redirect the stored key to a host of its choice.

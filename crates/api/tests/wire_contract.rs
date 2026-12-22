@@ -714,6 +714,7 @@ fn types() -> BTreeMap<String, Value> {
             ws_path: "/api/v1/ws".into(),
             ws_protocol: "css.v1".into(),
             reauth_window_secs: 600,
+            llm_localhost_is_docker_host: false,
         },
     );
     c.add(

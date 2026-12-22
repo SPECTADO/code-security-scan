@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { useRpcMutation } from "@/api/queries";
 import type { LlmConnector, LlmConnectorKind } from "@/api/types";
+import { usePublicConfig } from "@/app/session";
 import { Spinner } from "@/components/feedback/Spinner";
 import { useToast } from "@/components/feedback/Toaster";
 import { Alert } from "@/components/ui/alert";
@@ -26,6 +27,7 @@ import {
   buildConnectorPatch,
   type ConnectorForm,
   connectorForm,
+  isLoopbackUrl,
   keyWillBeCleared,
   SYSTEMONE_PATHS,
   servesDecisionModels,
@@ -50,6 +52,7 @@ export function ConnectorDialog({
   const { t } = useI18n();
   const toast = useToast();
   const qc = useQueryClient();
+  const publicConfig = usePublicConfig();
   const editing = connector !== null;
   const [form, setForm] = useState<ConnectorForm>(() => connectorForm(connector ?? undefined));
   const [touched, setTouched] = useState(false);
@@ -109,6 +112,9 @@ export function ConnectorDialog({
   };
   const cleared = connector ? keyWillBeCleared(connector, form) : false;
   const privateAlert = form.allow_private_network;
+  // ADR 0056: the worker sends loopback addresses to the machine that runs Docker.
+  const dockerHost =
+    (publicConfig?.llm_localhost_is_docker_host ?? false) && isLoopbackUrl(form.base_url);
   const hasErrors = Object.keys(serverErrors).length > 0;
 
   return (
@@ -169,8 +175,21 @@ export function ConnectorDialog({
                 onChange={(e) => set("base_url", e.target.value)}
                 placeholder="https://api.example.com/v1"
                 aria-invalid={Boolean(fe("base_url")) || undefined}
-                aria-describedby={describedBy("lc-url", fe("base_url"), true)}
+                aria-describedby={
+                  [describedBy("lc-url", fe("base_url"), true), dockerHost ? "lc-url-docker" : ""]
+                    .filter(Boolean)
+                    .join(" ") || undefined
+                }
               />
+              {dockerHost ? (
+                <p
+                  id="lc-url-docker"
+                  data-testid="lc-url-docker-host"
+                  className="text-[0.8125rem] text-muted-foreground"
+                >
+                  {t("llm.base_url_docker_host")}
+                </p>
+              ) : null}
             </Field>
             <Field
               id="lc-key"
