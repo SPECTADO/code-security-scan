@@ -162,7 +162,9 @@ export function DecisionSection({
                           ? t("llmx.dec_pick_manual")
                           : m.decision_source === "connector"
                             ? t("llmx.dec_pick_connector")
-                            : t("llmx.dec_pick_catalogue")}
+                            : m.decision_source === "provider"
+                              ? t("llmx.dec_pick_provider")
+                              : t("llmx.dec_pick_catalogue")}
                         {m.evaluation.score !== null
                           ? ` · ${t("llmx.seat_score", { n: m.evaluation.score })}`
                           : ""}

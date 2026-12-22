@@ -40,6 +40,9 @@ pub const PRICE_SOURCE_DOMAINS: &[(&str, &[&str])] = &[
     ("mistral", &["mistral.ai"]),
     ("qwen", &["alibabacloud.com"]),
     ("llama", &["meta.com", "llama.com"]),
+    // Jev is served through OpenRouter's Decisions API only (the vendor's hosted API is not
+    // supported, § 18): OpenRouter's documented price is the vendor price we can use.
+    ("jev", &["openrouter.ai"]),
 ];
 
 /// Whether `source` is an `https://` URL on one of `family`'s vendor domains.

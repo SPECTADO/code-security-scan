@@ -152,6 +152,7 @@ pub async fn profile_tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<
     let models = crate::scan::models::DbModelProvider {
         keyring: None,
         stack: llm::StackAddresses::new(Vec::new()),
+        lookup: None,
     };
     let due = app_core::repo::profiles::deferred_due(pool, now, BATCH).await?;
     let mut n = 0;

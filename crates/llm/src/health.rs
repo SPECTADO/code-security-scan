@@ -450,6 +450,16 @@ mod tests {
             signal_of(Some(&LlmError::Blocked("private".into()))),
             Signal::Neutral
         );
+        // § 34.14: a decision model asked on chat counts against nothing: the provider's 400
+        // is an answer (resets, never counts), the local refusal is neutral.
+        assert_eq!(
+            signal_of(Some(&LlmError::DecisionModel { status: 400 })),
+            Signal::Answered
+        );
+        assert_eq!(
+            signal_of(Some(&LlmError::DecisionModel { status: 0 })),
+            Signal::Neutral
+        );
         assert!(is_out_of_rotation(&LlmError::OutOfRotation {
             class: LlmErrorClass::Auth
         }));

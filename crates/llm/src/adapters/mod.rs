@@ -57,6 +57,11 @@ pub(crate) fn error_message(body: Option<&Value>) -> String {
 /// otherwise 429 rate limited (with `Retry-After`), 408 and 5xx transient, 413 and recognised
 /// context overflows `ContextOverflow`, everything else rejected (not retried on the same model).
 pub(crate) fn status_error(reply: &Reply, message: String, context_overflow: bool) -> LlmError {
+    // A decision model asked on the chat endpoint (§ 34.14): its own harmless error, so the
+    // evaluation can say "mark it as a decision model" instead of a generic bad request.
+    if reply.status == 400 && crate::provider_error::mentions_decision_model(&message) {
+        return LlmError::DecisionModel { status: 400 };
+    }
     if (400..=499).contains(&reply.status)
         && let Some(class) =
             crate::provider_error::provider_signal(reply.status, reply.json().as_ref(), &message)
@@ -174,5 +179,14 @@ mod tests {
             status_error(&r(302, None), "x".into(), false),
             LlmError::Rejected { status: 302, .. }
         ));
+        // OpenRouter's answer for a decision model on chat/completions (2026-12-21).
+        let msg = "typesafe/jev-1.16 is a decisions model and cannot be used with the \
+                   chat/completions endpoint. Use the /api/v1/decisions endpoint instead.";
+        let e = status_error(&r(400, None), msg.into(), false);
+        assert_eq!(e, LlmError::DecisionModel { status: 400 });
+        let f = crate::provider_error::classify(&e).unwrap();
+        assert_eq!(f.class, api_types::llm::LlmErrorClass::BadRequest);
+        assert_eq!(f.http_status, Some(400));
+        assert!(f.message.is_none(), "no provider text is kept for it");
     }
 }

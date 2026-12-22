@@ -79,6 +79,10 @@ pub fn classify(e: &LlmError) -> Option<CallFailure> {
             f(class, Some(*status), Some(message))
         }
         LlmError::Transient(m) => transient(m),
+        // The provider's answer is `bad_request` (it answered: never counts against health); a
+        // local refusal before any call is ours (`other`, neutral), like `Rejected` status 0.
+        LlmError::DecisionModel { status: 0 } => f(C::Other, None, None),
+        LlmError::DecisionModel { status } => f(C::BadRequest, Some(*status), None),
         LlmError::NotImplemented(_)
         | LlmError::Budget(_)
         | LlmError::Cancelled
@@ -226,6 +230,16 @@ pub(crate) fn mentions_content_policy(message: &str) -> bool {
 }
 
 /// The model does not exist or is not available to the key.
+/// The provider says the model is a decision model its chat endpoint does not serve (OpenRouter,
+/// 2026-12-21: "typesafe/jev-1.16 is a decisions model and cannot be used with the
+/// chat/completions endpoint. Use the /api/v1/decisions endpoint instead.").
+pub(crate) fn mentions_decision_model(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("is a decisions model")
+        || m.contains("is a decision model")
+        || (m.contains("/decisions") && m.contains("chat/completions"))
+}
+
 pub(crate) fn mentions_model_not_found(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("model_not_found")

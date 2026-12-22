@@ -86,7 +86,9 @@ export const scanSettings = {
   "reasons2.model_disabled": "A selected model is disabled.",
   "reasons2.unknown_model": "A selected model does not exist.",
   "reasons2.wrong_model_kind":
-    "A selected model belongs to a connector of the wrong kind for this group.",
+    "A selected model is a decision model, which serves only the decision model section, or a chat model where a decision model is needed.",
+  "reasons2.no_decision_endpoint":
+    "This provider has no decision endpoint, so its models cannot be decision models.",
   "reasons2.not_openrouter": "Prices can only be imported from an OpenRouter connector.",
   "reasons2.section_not_allowed": "Change requests may not touch this section.",
   "reasons2.duplicate_id": "Two items have the same id.",

@@ -104,6 +104,9 @@ pub trait ModelProvider: Send + Sync {
 pub struct DbModelProvider {
     pub keyring: Option<std::sync::Arc<Keyring>>,
     pub stack: StackAddresses,
+    /// Name resolution of the connectors' hosts; `None` = the system resolver (tests point a
+    /// provider's host name at a local fake server).
+    pub lookup: Option<std::sync::Arc<dyn llm::Lookup>>,
 }
 
 #[async_trait::async_trait]
@@ -210,10 +213,15 @@ impl ModelProvider for DbModelProvider {
                         }
                         None => None,
                     };
-                    match ConnectorHandle::new(
+                    let lookup = self
+                        .lookup
+                        .clone()
+                        .unwrap_or_else(|| std::sync::Arc::new(llm::SystemLookup));
+                    match ConnectorHandle::with_lookup(
                         ConnectorConfig::from_row(&c),
                         key,
                         self.stack.clone(),
+                        lookup,
                     ) {
                         Ok(h) => Some(h),
                         Err(e) => {

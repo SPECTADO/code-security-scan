@@ -51,7 +51,8 @@ use app_core::repo::llm_spend::{self, Reserve, Settle, SpendRun};
 use app_core::secrets::{self, SecretPurpose};
 use llm::{
     ApiKey, Budget, BudgetDenied, ConnectorConfig, ConnectorHandle, Cost, LlmClient, LlmError,
-    Reservation, ResolvedGroup, ResolvedModel, RetryPolicy, StackAddresses, Usage,
+    Lookup, Reservation, ResolvedGroup, ResolvedModel, RetryPolicy, StackAddresses, SystemLookup,
+    Usage,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -77,6 +78,7 @@ pub fn register(
         keyring: env.keyring.clone(),
         stack: stack.clone(),
         retry: None,
+        lookup: None,
     };
     m.insert(k::LLM_LIST_MODELS, Arc::new(ListModels(setup.clone())));
     m.insert(k::LLM_PROBE, Arc::new(Probe(setup.clone())));
@@ -91,6 +93,9 @@ pub struct Setup {
     pub stack: StackAddresses,
     /// `None` = the client's default policy.
     pub retry: Option<RetryPolicy>,
+    /// Name resolution of the connectors' hosts; `None` = the system resolver (tests point a
+    /// provider's host name at a local fake server).
+    pub lookup: Option<Arc<dyn Lookup>>,
 }
 
 impl Setup {
@@ -121,10 +126,15 @@ impl Setup {
                 return None;
             }
         };
-        ConnectorHandle::new(
+        let lookup = self
+            .lookup
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemLookup));
+        ConnectorHandle::with_lookup(
             ConnectorConfig::from_row(c),
             key.map(ApiKey::new),
             self.stack.clone(),
+            lookup,
         )
         .map_err(|e| tracing::warn!(connector_id = %c.id, error = %e, "connector unusable"))
         .ok()
@@ -274,6 +284,11 @@ impl JobHandler for ListModels {
         let out = match listed {
             Ok(l) => {
                 repo::replace_provider_models(&mut conn, c.id, &l.models).await?;
+                // § 34.14: the listing may flag a model as a decision model that was evaluated
+                // as a chat model (or no longer flag one): evaluate it again.
+                if let Err(e) = llm_models::requeue_changed_decision_models(&ctx.pool).await {
+                    tracing::warn!(connector_id = %c.id, error = %e, "decision status not reconciled");
+                }
                 json!({"status": "ok", "models": l.models.len(), "truncated": l.truncated})
             }
             Err(class) => {
@@ -376,7 +391,9 @@ impl Work {
 struct ModelWork {
     model: LlmModelRow,
     resolved: Option<ResolvedModel>,
-    systemone: bool,
+    /// A decision model (§ 34.14, any connector kind): its decision tasks go to the provider's
+    /// decision endpoint and it gets no chat task.
+    decision_engine: bool,
     pairs: Vec<(AgentGroup, Work)>,
 }
 
@@ -507,7 +524,7 @@ impl Probe {
                         .ok()
                 });
             work.push(ModelWork {
-                systemone: c.kind == LlmConnectorKind::Systemone,
+                decision_engine: plan::is_decision_model(c.kind, &m),
                 model: m,
                 resolved,
                 pairs,
@@ -645,9 +662,9 @@ async fn probe_model(
                 skipped(ProbeOutcome::SkippedCapability)
             }
             Some(c) => match *task {
-                Work::Decision(t) if w.systemone => dprobe::run_systemone(c, t).await,
+                Work::Decision(t) if w.decision_engine => dprobe::run_systemone(c, t).await,
                 Work::Decision(t) => dprobe::run_chat(c, w.model.id, t).await,
-                Work::Chat(_) if w.systemone => skipped(ProbeOutcome::SkippedCapability),
+                Work::Chat(_) if w.decision_engine => skipped(ProbeOutcome::SkippedCapability),
                 Work::Chat(t) => probe::run_chat_task(c, *group, w.model.id, t).await,
             },
         };
@@ -704,7 +721,22 @@ async fn probe_model(
             input_tokens: result.input_tokens,
             output_tokens: result.output_tokens,
             cost_micros: budget.take_settled(),
-            checks: result.checks,
+            checks: {
+                let mut checks = result.checks;
+                // § 34.14: the provider said this is a decision model; the evaluation then asks
+                // the admin to mark it (`decision_model`).
+                if outcome == ProbeOutcome::NotRun
+                    && client
+                        .as_ref()
+                        .is_some_and(|c| c.provider_said_decision_model())
+                {
+                    checks.push((
+                        app_core::llm_setup::evaluation::DECISION_MODEL_CHECK.to_owned(),
+                        true,
+                    ));
+                }
+                checks
+            },
             created_at: time::OffsetDateTime::now_utc(),
         };
         let mut conn = pool.acquire().await?;
@@ -896,7 +928,8 @@ impl Pool {
 /// The referee's engine for one proposal (§ 34.13: the configured decision model).
 pub(crate) struct Referee {
     client: LlmClient,
-    systemone: bool,
+    /// The referee is a decision model (§ 34.14): asked on its provider's decision endpoint.
+    decision_engine: bool,
 }
 
 impl Referee {
@@ -918,7 +951,7 @@ impl Referee {
             })
             .collect();
         let role = roles::role(group);
-        let answers = if self.systemone {
+        let answers = if self.decision_engine {
             let (req, prompt) = judge::decision_request(role, &cands);
             let (resp, _) = self.client.decide(req, prompt).await.ok()?;
             judge::parse_decision(&resp.answers, &labels).ok()?
@@ -976,6 +1009,8 @@ impl Propose {
                     {
                         match self.0.handle(pool, c).await {
                             Some(h) => h.resolve(m).ok().map(|r| {
+                                let decision_engine =
+                                    matches!(r.handle, llm::ModelHandle::Decision(_));
                                 let budget =
                                     Arc::new(RunBudget::new(pool.clone(), SpendRun::Proposal(id)));
                                 Referee {
@@ -992,7 +1027,7 @@ impl Propose {
                                         LlmCallPurpose::Judge,
                                         id,
                                     ),
-                                    systemone: c.kind == LlmConnectorKind::Systemone,
+                                    decision_engine,
                                 }
                             }),
                             None => None,

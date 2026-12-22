@@ -56,6 +56,16 @@ pub struct ProviderModel {
     pub extra: Value,
 }
 
+/// The key of [`ProviderModel::extra`] that marks a decision model in the provider's listing
+/// (OpenRouter's `decisions` output modality, § 34.14); read back by `llm_models` queries
+/// (`LlmModelRow::provider_decision`).
+pub const DECISION_EXTRA_KEY: &str = "decision";
+
+/// Whether a provider listing entry's `extra` flags a decision model.
+pub fn provider_decision(extra: &Value) -> bool {
+    extra.get(DECISION_EXTRA_KEY).and_then(Value::as_bool) == Some(true)
+}
+
 /// A stored provider model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderModelRow {

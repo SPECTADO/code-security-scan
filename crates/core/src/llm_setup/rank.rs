@@ -36,7 +36,8 @@ pub struct Candidate {
     pub connector_id: Uuid,
     /// The connector is a System One decision engine (§ 18).
     pub systemone: bool,
-    /// The model is a decision model by the rule of § 34.14 (connector, catalogue or mark).
+    /// The model is a decision model by the rule of § 34.14 (connector, catalogue, provider
+    /// listing or mark): it serves the `decision` group only.
     pub decision_model: bool,
     pub model_enabled: bool,
     pub connector_enabled: bool,
@@ -121,9 +122,9 @@ fn capability(t: ModelTier) -> Option<u8> {
 /// Hard requirements (§ 30.8, `rank.v2` § 34.13); the first one broken.
 ///
 /// For the `decision` group (not ranked by `rank.v2`, but used to plan its evaluation) only a
-/// decision model qualifies; System One engines and catalogue decision engines serve no other
-/// group (`decision_engine_only`). A chat model the admin marked as a decision model still serves
-/// the chat groups it meets the requirements of (§ 34.14).
+/// decision model qualifies, and a decision model (by any source of § 34.14, the admin's mark
+/// included) serves no other group (`decision_engine_only`): it is called on the provider's
+/// decision endpoint only (corrected 2026-12-21).
 pub fn exclusion(role: &AgentRole, c: &Candidate) -> Option<ExclusionReason> {
     let f = &c.facts;
     let n = &role.needs;
@@ -136,7 +137,7 @@ pub fn exclusion(role: &AgentRole, c: &Candidate) -> Option<ExclusionReason> {
     if !c.priced {
         return Some(ExclusionReason::Unpriced);
     }
-    let engine = c.systemone || f.tier == Some(ModelTier::Decision);
+    let engine = c.systemone || c.decision_model || f.tier == Some(ModelTier::Decision);
     if role.agent_group == AgentGroup::Decision {
         if !c.decision_model {
             return Some(ExclusionReason::DecisionEngineOnly);
@@ -150,8 +151,9 @@ pub fn exclusion(role: &AgentRole, c: &Candidate) -> Option<ExclusionReason> {
     if n.tools && !f.supports_tools {
         return Some(ExclusionReason::NoTools);
     }
-    // A System One engine reports no context window or output limit; its questions are short.
-    if !c.systemone {
+    // A decision engine reports no meaningful context window or output limit; its questions
+    // are short.
+    if !engine {
         if f.context_tokens < n.min_context_tokens {
             return Some(ExclusionReason::ContextTooSmall);
         }
@@ -673,10 +675,14 @@ mod tests {
         let mut soft = cand(1, 1, ok.clone());
         soft.out_soft = true;
         assert_eq!(exclusion(r, &soft), None);
-        // A chat model marked as a decision model still serves chat groups (§ 34.14).
+        // A decision model of any source (the admin's mark included) serves no chat group: it is
+        // called on the decision endpoint only (§ 34.14, corrected 2026-12-21).
         let mut marked = cand(1, 1, ok);
         marked.decision_model = true;
-        assert_eq!(exclusion(r, &marked), None);
+        assert_eq!(
+            exclusion(r, &marked),
+            Some(ExclusionReason::DecisionEngineOnly)
+        );
     }
 
     /// D29: the `decision` group takes real decision models only; the `rank.v1` allowance "any
@@ -691,6 +697,11 @@ mod tests {
         );
         small.decision_model = true;
         assert_eq!(exclusion(d, &small), None);
+        // A decision model on an ordinary connector (OpenRouter's `typesafe/jev-1.16`) reports no
+        // useful context: the limits do not apply to it either.
+        let mut jev = cand(4, 3, facts(ModelTier::Decision, (0, 0), 1, 1));
+        jev.decision_model = true;
+        assert_eq!(exclusion(d, &jev), None);
         let mut engine = cand(3, 2, facts(ModelTier::Decision, (0, 0), 0, 0));
         engine.systemone = true;
         engine.decision_model = true;

@@ -1378,11 +1378,8 @@ pub async fn decision_model_set(
                 ensemble_models: Vec::new(),
                 max_iterations: before.as_ref().map(|r| r.max_iterations),
                 max_output_tokens: before.as_ref().and_then(|r| r.max_output_tokens),
-                decision_engine: Some(if kind == LlmConnectorKind::Systemone {
-                    DecisionEngine::Systemone
-                } else {
-                    DecisionEngine::StructuredLlm
-                }),
+                // § 34.14: every decision model is asked on its provider's decision endpoint.
+                decision_engine: Some(DecisionEngine::Systemone),
             };
             let models = super::agent_configs::models_by_id(pool, &[id]).await?;
             super::agent_configs::validate_rules(&put, &models)?;

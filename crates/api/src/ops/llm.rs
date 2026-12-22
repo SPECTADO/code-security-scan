@@ -908,17 +908,13 @@ pub async fn models_update(
     let connector = llm_connectors::get(&state.pool, current.connector_id)
         .await?
         .ok_or_else(AppError::not_found)?;
-    // § 34.14: a structured decision model needs JSON schema; the configured decision model
-    // keeps its mark while it has no other source.
-    if req.marked_decision == Some(true)
-        && connector.kind != LlmConnectorKind::Systemone
-        && !req
-            .supports_json_schema
-            .unwrap_or(current.supports_json_schema)
-    {
+    // § 34.14 (corrected 2026-12-21): a marked model is a decision model, called on its
+    // provider's decision endpoint; an `anthropic` connector has none. The configured decision
+    // model keeps its mark while it has no other source (below).
+    if req.marked_decision == Some(true) && connector.kind == LlmConnectorKind::Anthropic {
         return Err(AppError::invalid_field(
             "marked_decision",
-            "needs_json_schema",
+            "no_decision_endpoint",
         ));
     }
     let patch = LlmModelPatch {
@@ -960,7 +956,22 @@ pub async fn models_update(
     }
     // § 34.11: the first full price of a model waiting for it queues its evaluation.
     let mut queued = false;
-    if change.before.evaluation.status == EvaluationStatus::WaitingForPrice && change.after.priced()
+    // § 34.14: a model that became (or stopped being) a decision model is evaluated again with
+    // the task set of its new kind, under the usual rules (price, ceiling, automation).
+    let decision_changed = plan::is_decision_model(connector.kind, &change.before)
+        != plan::is_decision_model(connector.kind, &change.after);
+    if decision_changed {
+        let settings = setup_repo::settings(&mut tx).await?;
+        queued = !llm_models::reset_evaluation(
+            &mut tx,
+            &[p.id],
+            settings.auto_evaluate,
+            settings.evaluation_ceiling_micros,
+        )
+        .await?
+        .is_empty();
+    } else if change.before.evaluation.status == EvaluationStatus::WaitingForPrice
+        && change.after.priced()
     {
         let settings = setup_repo::settings(&mut tx).await?;
         if settings.auto_evaluate && change.after.enabled {

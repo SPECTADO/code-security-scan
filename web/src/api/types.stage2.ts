@@ -90,9 +90,10 @@ export type EvaluationReason =
   | "budget_exhausted"
   | "cancelled"
   | "no_applicable_group"
-  | "internal_error";
-/** Who says a model is a decision model (§ 34.14). */
-export type DecisionSource = "connector" | "catalogue" | "manual";
+  | "internal_error"
+  | "decision_model";
+/** Who says a model is a decision model (§ 34.14): a property of the model, on any connector. */
+export type DecisionSource = "connector" | "catalogue" | "provider" | "manual";
 /** Seat of a model in a group's chain (§ 34.10). */
 export type ModelRole = "primary" | "backup_1" | "backup_2";
 /** What a scan recorded about its models (§ 34.17). */

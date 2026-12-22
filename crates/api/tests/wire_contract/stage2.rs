@@ -1429,11 +1429,13 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         BudgetExhausted,
         Cancelled,
         NoApplicableGroup,
-        InternalError
+        InternalError,
+        DecisionModel
     }));
     all.extend(enum_values!(DecisionSource {
         Connector,
         Catalogue,
+        Provider,
         Manual
     }));
     all.extend(enum_values!(ModelRole {

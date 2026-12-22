@@ -73,8 +73,9 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     "cancelled",
     "no_applicable_group",
     "internal_error",
+    "decision_model",
   ]);
-  const DecisionSource = enumOf("DecisionSource", ["connector", "catalogue", "manual"]);
+  const DecisionSource = enumOf("DecisionSource", ["connector", "catalogue", "provider", "manual"]);
   const ModelRole = enumOf("ModelRole", ["primary", "backup_1", "backup_2"]);
   const ModelSwitchKind = enumOf("ModelSwitchKind", [
     "switched",

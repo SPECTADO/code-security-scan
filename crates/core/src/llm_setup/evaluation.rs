@@ -98,11 +98,19 @@ fn answered(o: ProbeOutcome) -> bool {
     )
 }
 
+/// The check a `not_run` probe row carries when the provider answered that the model is a
+/// decision model its chat endpoint does not serve (OpenRouter's HTTP 400 "... is a decisions
+/// model and cannot be used with the chat/completions endpoint"). Booleans only, never provider
+/// text (§ 30.7).
+pub const DECISION_MODEL_CHECK: &str = "provider_says_decision_model";
+
 /// Maps the result rows of one model's evaluation run: any group with a task that ran ->
 /// `evaluated`; otherwise the first hard refusal -> `provider_refused` with its class; a cancel ->
 /// `cancelled`; only `not_run` of other classes -> `provider_failed` with the most frequent class
-/// (ties: the first seen); every task skipped for the ceiling (the first reservation was denied)
-/// -> `budget_exhausted`; nothing recorded -> `internal_error`.
+/// (ties: the first seen), except that a provider answer "this is a decision model"
+/// ([`DECISION_MODEL_CHECK`]) gives `decision_model` without a class; every task skipped for the
+/// ceiling (the first reservation was denied) -> `budget_exhausted`; nothing recorded ->
+/// `internal_error`.
 pub fn run_outcome(rows: &[&ProbeResultRow], cancelled: bool) -> RunOutcome {
     let measured = |decision: bool| {
         rows.iter()
@@ -123,6 +131,13 @@ pub fn run_outcome(rows: &[&ProbeResultRow], cancelled: bool) -> RunOutcome {
     }
     if cancelled || rows.iter().any(|r| r.outcome == ProbeOutcome::Cancelled) {
         return not_evaluated(EvaluationReason::Cancelled, None);
+    }
+    if rows.iter().any(|r| {
+        r.checks
+            .iter()
+            .any(|(n, v)| n == DECISION_MODEL_CHECK && *v)
+    }) {
+        return not_evaluated(EvaluationReason::DecisionModel, None);
     }
     if !classes.is_empty() {
         let mut counts: HashMap<LlmErrorClass, usize> = HashMap::new();
@@ -146,6 +161,39 @@ pub fn run_outcome(rows: &[&ProbeResultRow], cancelled: bool) -> RunOutcome {
         return not_evaluated(EvaluationReason::NoApplicableGroup, None);
     }
     not_evaluated(EvaluationReason::InternalError, None)
+}
+
+/// Whether a model's last evaluation was planned under the other decision status than it has now
+/// (§ 34.14, correction of 2026-12-21), so its evaluation is reset and queued again: the model
+/// became a decision model (catalogue or listing update, the admin's mark) after it was run
+/// through the chat task set, or the other way round. `run_groups`: the groups of the run the
+/// evaluation ended with (`None` when there was no run or it is gone). A decision model's run
+/// plans the `decision` group only; any other plan was made for a chat model (or, before the
+/// correction, for a marked chat model that also got the chat tasks).
+///
+/// Only settled evaluations (`evaluated`, `not_evaluated`) are reconsidered; a queued model is
+/// planned when it is picked, a running one is left alone. A model refused with
+/// `no_applicable_group` (no run) or `decision_model` is reconsidered when it is a decision model
+/// now: it has the `decision` group to be evaluated for.
+pub fn planned_under_other_rule(
+    e: &EvaluationRow,
+    run_groups: Option<&[AgentGroup]>,
+    decision_now: bool,
+) -> bool {
+    match e.status {
+        EvaluationStatus::Evaluated | EvaluationStatus::NotEvaluated => {}
+        _ => return false,
+    }
+    if let Some(groups) = run_groups.filter(|g| !g.is_empty()) {
+        let planned_decision = groups.iter().all(|g| *g == AgentGroup::Decision);
+        return planned_decision != decision_now;
+    }
+    decision_now
+        && e.status == EvaluationStatus::NotEvaluated
+        && matches!(
+            e.reason,
+            Some(EvaluationReason::NoApplicableGroup | EvaluationReason::DecisionModel)
+        )
 }
 
 #[cfg(test)]
@@ -243,6 +291,52 @@ mod tests {
         );
         assert_eq!(outcome(&[], true), ne(R::Cancelled, None));
         assert_eq!(outcome(&[], false), ne(R::InternalError, None));
+        // The provider said "this is a decision model": its own reason, no class, so the page can
+        // ask the admin to mark it.
+        let mut said = row(Hunters, O::NotRun, Some(C::BadRequest));
+        said.checks = vec![(DECISION_MODEL_CHECK.into(), true)];
+        assert_eq!(
+            outcome(&[said, row(Hunters, O::NotRun, Some(C::BadRequest))], false),
+            ne(R::DecisionModel, None)
+        );
+    }
+
+    /// § 34.14 (correction of 2026-12-21): a model evaluated under the other decision status is
+    /// evaluated again; the upgrade case is the owner's `typesafe/jev-1.16`, run through the chat
+    /// task set and refused with `bad_request`.
+    #[test]
+    fn an_evaluation_planned_under_the_other_rule_is_redone() {
+        use AgentGroup::{Critic, Decision, Hunters};
+        let mut ne = EvaluationRow {
+            status: EvaluationStatus::NotEvaluated,
+            reason: Some(EvaluationReason::ProviderFailed),
+            error_class: Some(LlmErrorClass::BadRequest),
+            ..EvaluationRow::default()
+        };
+        let chat_plan: &[AgentGroup] = &[Hunters, Critic];
+        let decision_plan: &[AgentGroup] = &[Decision];
+        let old_marked_plan: &[AgentGroup] = &[Hunters, Decision];
+        assert!(planned_under_other_rule(&ne, Some(chat_plan), true));
+        assert!(!planned_under_other_rule(&ne, Some(chat_plan), false));
+        assert!(!planned_under_other_rule(&ne, Some(decision_plan), true));
+        assert!(planned_under_other_rule(&ne, Some(decision_plan), false));
+        assert!(planned_under_other_rule(&ne, Some(old_marked_plan), true));
+        let ev = evaluated(Some(1), None);
+        assert!(planned_under_other_rule(&ev, Some(chat_plan), true));
+        // No run: only a refusal that a decision group now answers.
+        assert!(!planned_under_other_rule(&ne, None, true));
+        ne.reason = Some(EvaluationReason::NoApplicableGroup);
+        ne.error_class = None;
+        assert!(planned_under_other_rule(&ne, None, true));
+        assert!(!planned_under_other_rule(&ne, None, false));
+        // Queued and running models are left alone.
+        for status in [EvaluationStatus::Queued, EvaluationStatus::Running] {
+            let q = EvaluationRow {
+                status,
+                ..EvaluationRow::default()
+            };
+            assert!(!planned_under_other_rule(&q, Some(chat_plan), true));
+        }
     }
 
     fn evaluated(version: Option<i16>, decision_version: Option<i16>) -> EvaluationRow {

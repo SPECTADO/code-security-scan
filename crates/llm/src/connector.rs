@@ -183,22 +183,21 @@ impl ConnectorHandle {
         })
     }
 
-    /// A decision engine of a `systemone` connector (§ 18). `Rejected` for other kinds (their
-    /// models serve the `structured_llm` engine as chat models).
+    /// A decision engine of this connector (§ 18, § 34.14), called on the connector's decision
+    /// endpoint ([`decision_endpoint`]): a `systemone` connector, or a decision model of an
+    /// `openai_compat` (OpenRouter `/decisions`) or `ollama` (`/v1/systemone`) connector.
+    /// `Rejected` for `anthropic`, which has no decision endpoint.
     pub fn decision_model(&self, model_name: &str) -> Result<Arc<dyn DecisionModel>, LlmError> {
-        match self.0.config.kind {
-            LlmConnectorKind::Systemone => Ok(Arc::new(systemone::SystemOneModel::new(
-                self.0.clone(),
-                model_name.to_owned(),
-            ))),
-            _ => Err(LlmError::Rejected {
-                status: 0,
-                message: "only a systemone connector serves decision engines".into(),
-            }),
-        }
+        decision_endpoint(&self.0.config)?;
+        Ok(Arc::new(systemone::SystemOneModel::new(
+            self.0.clone(),
+            model_name.to_owned(),
+        )))
     }
 
-    /// The [`ResolvedModel`] of `row` (a model of this connector) for a scan's group list.
+    /// The [`ResolvedModel`] of `row` (a model of this connector) for a scan's group list. The
+    /// engine follows the **model** (§ 34.14, `plan::decision_source`): a decision model gets its
+    /// provider's decision endpoint, never the chat endpoint; any other model is a chat model.
     pub fn resolve(&self, row: &LlmModelRow) -> Result<ResolvedModel, LlmError> {
         if row.connector_id != self.0.config.id {
             return Err(LlmError::Rejected {
@@ -207,11 +206,11 @@ impl ConnectorHandle {
             });
         }
         let capabilities = capabilities_of(row);
-        let handle = match self.0.config.kind {
-            LlmConnectorKind::Systemone => {
-                ModelHandle::Decision(self.decision_model(&row.model_name)?)
-            }
-            _ => ModelHandle::Chat(self.chat_model(&row.model_name, capabilities.clone())?),
+        let decision = app_core::llm_setup::plan::is_decision_model(self.0.config.kind, row);
+        let handle = if decision {
+            ModelHandle::Decision(self.decision_model(&row.model_name)?)
+        } else {
+            ModelHandle::Chat(self.chat_model(&row.model_name, capabilities.clone())?)
         };
         Ok(ResolvedModel {
             id: row.id,
@@ -222,6 +221,51 @@ impl ConnectorHandle {
             handle,
         })
     }
+}
+
+/// The decision endpoint of a connector (§ 18, § 34.14; providers' documentation read on
+/// 2026-12-21), first match:
+///
+/// - the connector's `systemone_path`, appended to the base URL;
+/// - `systemone`: `{base}/v1/systemone` (Ollama >= 0.35);
+/// - `openai_compat` talking to OpenRouter: the Decisions API, `{base}/decisions` for a base that
+///   ends in `/api/v1` (else `{base}/api/v1/decisions`), as the model listing builds `/models`;
+/// - other `openai_compat`: `{base}/systemone` (an OpenAI-compatible server exposing System One
+///   next to its `/chat/completions`, e.g. Ollama's `/v1`);
+/// - `ollama`: `{host}/v1/systemone`, with a trailing `/v1` of the base dropped first.
+///
+/// `Rejected` for `anthropic` (no decision endpoint).
+pub fn decision_endpoint(config: &ConnectorConfig) -> Result<Url, LlmError> {
+    let base = config.base_url.trim_end_matches('/');
+    let url = match (&config.systemone_path, config.kind) {
+        (Some(p), _) if p.starts_with('/') => format!("{base}{p}"),
+        (Some(p), _) => format!("{base}/{p}"),
+        (None, LlmConnectorKind::Systemone) => format!("{base}/v1/systemone"),
+        (None, LlmConnectorKind::OpenaiCompat) => {
+            if crate::listing::flavour_of(config) == Some(crate::listing::Flavour::OpenRouter) {
+                if base.ends_with("/api/v1") {
+                    format!("{base}/decisions")
+                } else {
+                    format!("{base}/api/v1/decisions")
+                }
+            } else {
+                format!("{base}/systemone")
+            }
+        }
+        (None, LlmConnectorKind::Ollama) => {
+            format!("{}/v1/systemone", base.strip_suffix("/v1").unwrap_or(base))
+        }
+        (None, LlmConnectorKind::Anthropic) => {
+            return Err(LlmError::Rejected {
+                status: 0,
+                message: "an anthropic connector has no decision endpoint".into(),
+            });
+        }
+    };
+    Url::parse(&url).map_err(|_| LlmError::Rejected {
+        status: 0,
+        message: "invalid endpoint URL".into(),
+    })
 }
 
 /// Capability flags of a stored model.
@@ -252,3 +296,81 @@ impl ModelSpec {
 
 /// The fixed seed sent where the model supports one (D6).
 pub(crate) const SEED: u64 = 1_729;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(kind: LlmConnectorKind, base: &str, path: Option<&str>) -> ConnectorConfig {
+        ConnectorConfig {
+            id: Uuid::nil(),
+            kind,
+            base_url: base.into(),
+            allow_private_network: true,
+            systemone_path: path.map(str::to_owned),
+            anthropic_version: None,
+            timeout: Duration::from_secs(1),
+            max_concurrency: 1,
+            max_body_bytes: http::MAX_BODY_BYTES,
+        }
+    }
+
+    fn url(kind: LlmConnectorKind, base: &str, path: Option<&str>) -> String {
+        decision_endpoint(&cfg(kind, base, path))
+            .unwrap()
+            .to_string()
+    }
+
+    /// § 34.14: a decision model is called on its provider's decision endpoint, joined right for
+    /// bases with and without a trailing `/v1` (or `/api/v1`) and a trailing slash.
+    #[test]
+    fn decision_endpoints_join_the_base_url() {
+        use LlmConnectorKind::*;
+        assert_eq!(
+            url(OpenaiCompat, "https://openrouter.ai/api/v1", None),
+            "https://openrouter.ai/api/v1/decisions"
+        );
+        assert_eq!(
+            url(OpenaiCompat, "https://openrouter.ai/api/v1/", None),
+            "https://openrouter.ai/api/v1/decisions"
+        );
+        assert_eq!(
+            url(OpenaiCompat, "https://openrouter.ai", None),
+            "https://openrouter.ai/api/v1/decisions"
+        );
+        assert_eq!(
+            url(OpenaiCompat, "http://ollama:11434/v1", None),
+            "http://ollama:11434/v1/systemone"
+        );
+        assert_eq!(
+            url(Ollama, "http://ollama:11434", None),
+            "http://ollama:11434/v1/systemone"
+        );
+        assert_eq!(
+            url(Ollama, "http://ollama:11434/v1", None),
+            "http://ollama:11434/v1/systemone"
+        );
+        assert_eq!(
+            url(Systemone, "http://ollama:11434", None),
+            "http://ollama:11434/v1/systemone"
+        );
+        assert_eq!(
+            url(
+                Systemone,
+                "https://openrouter.ai",
+                Some("/api/v1/systemone")
+            ),
+            "https://openrouter.ai/api/v1/systemone"
+        );
+        assert_eq!(
+            url(
+                OpenaiCompat,
+                "https://openrouter.ai/api/v1",
+                Some("/systemone")
+            ),
+            "https://openrouter.ai/api/v1/systemone",
+            "a stored path wins"
+        );
+        assert!(decision_endpoint(&cfg(Anthropic, "https://api.anthropic.com", None)).is_err());
+    }
+}

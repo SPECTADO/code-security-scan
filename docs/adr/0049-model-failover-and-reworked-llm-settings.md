@@ -68,3 +68,31 @@ Details decided by Claude, told to the owner without objection:
 - Adding a model spends money without a further click, bounded by the per-model ceiling.
 - A scan may be done partly by a backup model; results can differ in quality, and the detail
   must show which model did the work.
+
+## Correction (2026-12-21)
+Decided by the project owner (bug report) and implemented the same day.
+
+The first version decided whether a model is a decision model by its **connector** kind: only a
+`systemone` connector served decision engines, and every other model was called on its chat
+endpoint. That is wrong. Being a decision model is a property of the **model**: OpenRouter serves
+chat models on `/chat/completions` and decision models (for example `typesafe/jev-1.16`) on
+`/api/v1/decisions` through the same key and base URL, and refuses a decision model on the chat
+endpoint with HTTP 400. Such a model was evaluated as a chat model, failed every task with
+`bad_request`, and could not be chosen as the decision model.
+
+Now:
+- A model is a decision model by its `systemone` connector, the catalogue (tier `decision`, also
+  matched by name at read time), the provider's model listing (OpenRouter's `decisions` output
+  modality) or the admin's mark, on any connector kind except `anthropic`.
+- Requests are routed per model: a decision model goes only to its provider's decision endpoint
+  (OpenRouter `{base}/decisions`, another OpenAI-compatible server `{base}/systemone`, Ollama
+  `/v1/systemone`, a `systemone` connector's configured path) and is never sent to a chat
+  endpoint or placed in a chat group. A marked model is a decision model too; it no longer also
+  serves chat groups.
+- A decision model is evaluated with the decision task set only. When a model's decision status
+  changes, its evaluation is reset and queued again; the worker does this at start-up, which
+  also repairs models evaluated under the old rule.
+- The provider's "decisions model" answer is its own reason (`decision_model`) and does not count
+  against model or connector health.
+- New `decision` rows always use the decision endpoint; `structured_llm` remains only for rows
+  written before.

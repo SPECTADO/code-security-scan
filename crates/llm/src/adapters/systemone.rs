@@ -1,6 +1,16 @@
-//! `systemone`: the decision engine of § 18, `POST {base}{systemone_path}`. Request and answer
-//! shapes checked on 2026-12-20 against Ollama's `/v1/systemone` reference (Ollama >= 0.35) and
-//! OpenRouter's "Submit a System One request" reference (`POST /api/v1/systemone`):
+//! The decision engine of § 18 (`systemone` adapter): `POST` to the connector's decision
+//! endpoint ([`crate::connector::decision_endpoint`]). A decision model is a property of the
+//! model (§ 34.14): it may live on a `systemone`, `openai_compat` or `ollama` connector. Request
+//! and answer shapes checked on 2026-12-21 against the providers' documentation:
+//!
+//! - **OpenRouter Decisions API** (what we call for an OpenRouter connector):
+//!   `POST https://openrouter.ai/api/v1/decisions` (`{base}/decisions` for a base ending in
+//!   `/api/v1`), model ids such as `typesafe/jev-1.16`. OpenRouter also keeps the older
+//!   TypeSafe-SDK-compatible `POST /api/v1/systemone` (bare ids such as `jev-1.13`); we call it
+//!   only for a `systemone` connector whose `systemone_path` names it, as the docs recommend the
+//!   Decisions API for direct use.
+//! - **Ollama** (>= 0.35): `POST http://host:11434/v1/systemone`, the same body; usage without
+//!   cost.
 //!
 //! ```json
 //! {"model": "..", "state": "..",
@@ -9,11 +19,12 @@
 //! ```
 //!
 //! Answers are keyed by question name: `{"type": "noul", "noul": P(true)}`,
-//! `{"type": "score", "score": <0..n-1>, ...}`, or `{"type": "refusal"}` (OpenRouter).
-//! The parser is tolerant of shape variations (an answer list instead of a map, a probability
-//! map instead of the `noul` number) and **fails closed**: a refusal, a missing answer, an
-//! unexpected type or an out-of-range value is an error, and the caller keeps the
-//! deterministic priority.
+//! `{"type": "score", "score": <0..n-1>, ...}`, or `{"type": "refusal"}` (per question; it does
+//! not fail the request). The parser is tolerant of shape variations (an answer list instead of a
+//! map, a probability map instead of the `noul` number) and **fails closed**: a refusal, a
+//! missing answer, an unexpected type, an out-of-range value, or `"truncated": true` (the
+//! provider read only a prefix of the state, like an input too large for the model's context)
+//! is an error, and the caller keeps the deterministic priority.
 
 use std::sync::Arc;
 
@@ -26,7 +37,8 @@ use crate::connector::Connector;
 use crate::cost::parse_decimal_scaled;
 use crate::{CallContext, DecisionModel, DecisionRequest, DecisionResponse, LlmError, Usage};
 
-/// Most questions one request may carry (both providers' limit).
+/// Most questions one request carries (our own bound: OpenRouter's Decisions API states no
+/// maximum; Ollama's limit).
 pub const MAX_QUESTIONS: usize = 64;
 
 /// The ordered levels of a `score` question (0-4 suspicion, § 18).
@@ -117,6 +129,11 @@ pub(crate) fn parse_response(
     req: &DecisionRequest,
     v: &Value,
 ) -> Result<DecisionResponse, LlmError> {
+    // The provider read only a prefix of the state: the answers may miss the unit's relevant
+    // part, so this fails closed like an input too large for the model (§ 18).
+    if v.get("truncated").and_then(Value::as_bool) == Some(true) {
+        return Err(LlmError::ContextOverflow);
+    }
     let answers = v
         .get("answers")
         .ok_or_else(|| LlmError::Transient("malformed response: no answers".into()))?;
@@ -166,12 +183,7 @@ impl DecisionModel for SystemOneModel {
         cancellable(cx, async {
             let _permit = c.permits.acquire().await.map_err(|_| LlmError::Cancelled)?;
             let body = build_request(&self.model, req)?;
-            let path = c
-                .config
-                .systemone_path
-                .as_deref()
-                .unwrap_or("/v1/systemone");
-            let url = c.url(path)?;
+            let url = crate::connector::decision_endpoint(&c.config)?;
             let reply = c
                 .http
                 .post_json(&url, c.bearer(), &body)

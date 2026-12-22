@@ -157,6 +157,7 @@ fn setup() -> Setup {
             budget_poll: Duration::from_millis(5),
             budget_max_wait: Duration::from_millis(20),
         }),
+        lookup: None,
     }
 }
 

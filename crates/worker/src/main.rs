@@ -84,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
         models: Arc::new(worker::scan::models::DbModelProvider {
             keyring: keyring.clone(),
             stack: stack.clone(),
+            lookup: None,
         }),
         sources: Arc::new(worker::scan::git::GitSource::default()),
         visibility: Arc::new(worker::repo_visibility::RepoVisibilityJob::github()),
@@ -93,6 +94,20 @@ async fn main() -> anyhow::Result<()> {
     let registry: Arc<HashMap<&'static str, Arc<dyn JobHandler>>> =
         Arc::new(handlers::stage2_registry(env.clone(), stack.clone()));
     tracing::info!(worker_id = %cfg.worker_id, queues = ?cfg.queues, kinds = registry.len(), "worker started");
+
+    // § 34.14 (correction of 2026-12-21): models evaluated under the other decision status than
+    // the rule gives now (a decision model run through the chat task set before decision models
+    // were recognised per model, or after a catalogue update) are evaluated again.
+    match app_core::repo::llm_models::requeue_changed_decision_models(&pool).await {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::info!(
+                models = ids.len(),
+                "evaluation reset after a decision status change"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "decision status not reconciled"),
+    }
 
     let shutdown = tokio::spawn(async {
         #[cfg(unix)]

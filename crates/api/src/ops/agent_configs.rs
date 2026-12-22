@@ -2,8 +2,9 @@
 //!
 //! Only admins edit either (a project override is project-admin, which is a global admin). Every
 //! referenced model must exist, be enabled and have the capabilities its group needs (tools for
-//! `mapping`, `hunters`, `critic`, `test_writer`); System One models serve only the `decision`
-//! group with the `systemone` engine. The `decision` group is not set here: it has its own
+//! `mapping`, `hunters`, `critic`, `test_writer`); decision models (§ 34.14: by connector,
+//! catalogue, provider listing or the admin's mark, whatever the connector kind) serve only the
+//! `decision` group with the `systemone` engine (the provider's decision endpoint). The `decision` group is not set here: it has its own
 //! section (`llm_decision_model.set`, § 34.14). Guard order: session -> role -> project access
 //! -> validation -> write.
 
@@ -305,9 +306,12 @@ pub(crate) fn validate_rules(
             if needs_tools(g) && !m.model.supports_tools {
                 return Err(AppError::invalid_field(field, "needs_tools"));
             }
-            let systemone = m.connector_kind == LlmConnectorKind::Systemone;
+            // § 34.14 (corrected 2026-12-21): a decision model (any connector kind) serves the
+            // decision section only, on its provider's decision endpoint (engine `systemone`);
+            // a chat model never serves it that way.
+            let decision = app_core::llm_setup::plan::is_decision_model(m.connector_kind, &m.model);
             let engine_systemone = p.decision_engine == Some(DecisionEngine::Systemone);
-            if systemone != engine_systemone {
+            if decision != engine_systemone {
                 return Err(AppError::invalid_field(field, "wrong_model_kind"));
             }
             if p.decision_engine == Some(DecisionEngine::StructuredLlm)

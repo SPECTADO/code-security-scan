@@ -224,7 +224,9 @@ impl EvaluationStatus {
 crate::wire_enum! {
     /// Why a model ended `not_evaluated` (§ 34.12): the provider refused (with a hard class) or
     /// only failed, the ceiling did not allow the first call, the admin cancelled, no group can
-    /// use the model, or the worker failed.
+    /// use the model, or the worker failed. `decision_model`: the provider answered that the
+    /// model is a decision model, which is not served on the chat endpoint (§ 34.14); the admin
+    /// marks it as a decision model and it is evaluated again on the decision endpoint.
     pub enum EvaluationReason {
         ProviderRefused => "provider_refused",
         ProviderFailed => "provider_failed",
@@ -232,15 +234,18 @@ crate::wire_enum! {
         Cancelled => "cancelled",
         NoApplicableGroup => "no_applicable_group",
         InternalError => "internal_error",
+        DecisionModel => "decision_model",
     }
 }
 
 crate::wire_enum! {
-    /// Why a model counts as a decision model (§ 34.14, D29): a System One connector, the
-    /// catalogue tier `decision`, or the admin's mark.
+    /// Why a model counts as a decision model (§ 34.14, D29), a property of the model: a System
+    /// One connector, the catalogue tier `decision`, the provider's model list (OpenRouter's
+    /// `decisions` output modality), or the admin's mark.
     pub enum DecisionSource {
         Connector => "connector",
         Catalogue => "catalogue",
+        Provider => "provider",
         Manual => "manual",
     }
 }

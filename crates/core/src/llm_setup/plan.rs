@@ -65,18 +65,44 @@ pub fn tasks_for(group: AgentGroup) -> Vec<&'static str> {
         .collect()
 }
 
-/// Why a model counts as a decision model (§ 34.14, D29), first match: its connector is a System
-/// One engine, its catalogue tier is `decision`, or the admin marked it. `None`: it is not one.
+/// Why a model counts as a decision model (§ 34.14, D29, corrected 2026-12-21), first match. A
+/// decision model is a property of the **model**, not of its connector: the same provider serves
+/// chat models on its chat endpoint and decision models on its decision endpoint.
+///
+/// - `connector`: its connector is a System One engine;
+/// - `catalogue`: its stored catalogue tier is `decision`, or the compiled-in catalogue matches
+///   its name to a `decision` entry now (read at call time, so a catalogue update is seen without
+///   a new import);
+/// - `provider`: the connector's provider listing flags it ([`LlmModelRow::provider_decision`]);
+/// - `manual`: the admin marked it.
+///
+/// `None`: it is a chat model.
 pub fn decision_source(kind: LlmConnectorKind, m: &LlmModelRow) -> Option<DecisionSource> {
     if kind == LlmConnectorKind::Systemone {
         Some(DecisionSource::Connector)
-    } else if m.tier.is_some_and(|t| t.0 == ModelTier::Decision) {
+    } else if m.tier.is_some_and(|t| t.0 == ModelTier::Decision)
+        || catalogue_decision(&m.model_name)
+    {
         Some(DecisionSource::Catalogue)
+    } else if m.provider_decision {
+        Some(DecisionSource::Provider)
     } else if m.marked_decision {
         Some(DecisionSource::Manual)
     } else {
         None
     }
+}
+
+/// Whether the model is a decision model by [`decision_source`].
+pub fn is_decision_model(kind: LlmConnectorKind, m: &LlmModelRow) -> bool {
+    decision_source(kind, m).is_some()
+}
+
+/// Whether the compiled-in catalogue matches `model_name` to a `decision` entry.
+pub fn catalogue_decision(model_name: &str) -> bool {
+    super::catalogue::catalogue()
+        .match_model(model_name)
+        .is_some_and(|e| e.tier == ModelTier::Decision)
 }
 
 /// The rule's view of an imported model (no aptitude, no probe exclusion, healthy: the caller

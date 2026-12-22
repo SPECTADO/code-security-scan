@@ -129,7 +129,13 @@ decision model in `crates/api/src/ops/llm_setup.rs`. The worker's `llm.evaluate`
 (`crates/worker/src/llm_setup/evaluate.rs`) evaluates the queued models one at a time and stores
 a rule-only `rank.v2` proposal when the queue drains; the rules are pure functions in
 `app_core::llm_setup` (`rank.rs` v2, `evaluation.rs`, `proposal.rs` with the "better" rule), the
-decision task set is `agents::probe::decision`.
+decision task set is `agents::probe::decision`. Whether a model is a decision model is a
+property of the model, not of its connector (correction of 2026-12-21, migration
+`20261221000017`): `app_core::llm_setup::plan::decision_source` (connector kind, catalogue,
+provider listing flag, admin mark) decides it, `llm::ConnectorHandle::resolve` routes a decision
+model to its provider's decision endpoint (`llm::connector::decision_endpoint`), and
+`llm_models::requeue_changed_decision_models` (worker start-up, after each listing) re-queues the
+evaluation of a model whose decision status changed.
 
 ## Data flows
 

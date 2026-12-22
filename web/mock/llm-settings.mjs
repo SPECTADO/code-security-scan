@@ -91,11 +91,27 @@ export function createLlmSettingsMock(ctx) {
       return { ...own, ...conn, cause: "connector", soft_failures: 0 };
     return own;
   };
-  const isTierDecision = (m) => m.tier === "decision";
+  // Mirrors app_core::llm_setup::plan::decision_source (§ 34.14, corrected 2026-12-21): a
+  // decision model is a property of the model, on any connector. The catalogue's decision
+  // entries are matched by name, as the server does at read time.
+  const CATALOGUE_DECISION = [
+    /^typesafe\/jev-/,
+    /typesafe\/jev-latest$/,
+    /^jev-/,
+    /^liquid\/d1\.2/,
+    /^(cloudflare\/)?clef-flash/,
+    /^inception\/mercury-decide/,
+    /^nimble(:|$)/,
+    /^tev1(:|$)/,
+  ];
+  const isTierDecision = (m) =>
+    m.tier === "decision" ||
+    CATALOGUE_DECISION.some((re) => re.test(m.model_name.trim().toLowerCase()));
   const decisionSourceOf = (m) => {
     const c = core().connectors.find((x) => x.id === m.connector_id);
     if (c?.kind === "systemone") return "connector";
     if (isTierDecision(m)) return "catalogue";
+    if (m.extra?.decision === true) return "provider";
     return marked.has(m.id) ? "manual" : null;
   };
   const unpriced = (m) => m.price_input === null || m.price_output === null;
@@ -429,7 +445,7 @@ export function createLlmSettingsMock(ctx) {
   function candidatesFor(group) {
     const tools = CHAT_GROUPS.find(([g]) => g === group)?.[1];
     return core()
-      .models.filter((m) => m.enabled && !unpriced(m) && !isTierDecision(m))
+      .models.filter((m) => m.enabled && !unpriced(m) && decisionSourceOf(m) === null)
       .filter((m) => !tools || m.supports_tools)
       .filter((m) => connHealth.get(m.connector_id)?.state !== "out_hard")
       .filter((m) => modelHealthOf(m).state !== "out_hard")
@@ -596,6 +612,9 @@ export function createLlmSettingsMock(ctx) {
     ext.onModelUpdated = (m, patch) => {
       ensureSeed();
       if ("marked_decision" in patch) {
+        const conn = core().connectors.find((x) => x.id === m.connector_id);
+        if (patch.marked_decision && conn?.kind === "anthropic")
+          throw fieldError("marked_decision", "no_decision_endpoint");
         if (
           patch.marked_decision === false &&
           decisionModelId === m.id &&
@@ -604,8 +623,28 @@ export function createLlmSettingsMock(ctx) {
           throw err(409, "conflict", {
             fields: [{ field: "marked_decision", reason: "in_use_as_decision_model" }],
           });
+        const wasDecision = decisionSourceOf(m) !== null;
         if (patch.marked_decision) marked.add(m.id);
         else marked.delete(m.id);
+        // A change of the decision status redoes the evaluation under the usual rules.
+        if (wasDecision !== (decisionSourceOf(m) !== null)) {
+          const e = evalOf(m);
+          Object.assign(e, {
+            score: null,
+            groups: [],
+            version: null,
+            decision_version: null,
+            evaluated_at: null,
+          });
+          if (!settings.auto_evaluate || !m.enabled) {
+            Object.assign(e, { status: "none", reason: null, error_class: null });
+          } else if (unpriced(m)) {
+            Object.assign(e, { status: "waiting_for_price", reason: null, error_class: null });
+          } else {
+            queue(m, settings.ceiling);
+            startTimer();
+          }
+        }
         publishAdmin("llm_settings.updated", {});
       }
       const nowPriced =

@@ -42,6 +42,7 @@ pub fn register(
     let models: Arc<dyn ModelProvider> = Arc::new(DbModelProvider {
         keyring: env.keyring.clone(),
         stack: stack.clone(),
+        lookup: None,
     });
     register_with(m, env, models);
 }

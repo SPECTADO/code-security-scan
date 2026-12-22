@@ -26,6 +26,7 @@ const OWN: Record<string, MessageKey> = {
   model_disabled: "reasons2.model_disabled",
   unknown_model: "reasons2.unknown_model",
   wrong_model_kind: "reasons2.wrong_model_kind",
+  no_decision_endpoint: "reasons2.no_decision_endpoint",
   not_openrouter: "reasons2.not_openrouter",
   section_not_allowed: "reasons2.section_not_allowed",
   duplicate_id: "reasons2.duplicate_id",

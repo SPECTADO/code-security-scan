@@ -226,15 +226,21 @@ fn openrouter_prices(pricing: Option<&Value>) -> Prices {
     }
 }
 
-async fn list_openrouter(handle: &ConnectorHandle) -> Result<Listing, ModelListError> {
-    let base = handle.0.base.as_str().trim_end_matches('/').to_owned();
-    let mut url = if base.ends_with("/api/v1") {
-        endpoint(handle, "/models")?
-    } else {
-        endpoint(handle, "/api/v1/models")?
-    };
+/// Whether an OpenRouter model entry names `decisions` among its output modalities (a decision
+/// model, served on the Decisions API only, § 34.14).
+fn openrouter_decision(m: &Value) -> bool {
+    m.pointer("/architecture/output_modalities")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("decisions")))
+}
+
+/// One OpenRouter listing query (`url` and its `links.next` pages on the same origin) into `out`.
+async fn openrouter_pages(
+    handle: &ConnectorHandle,
+    mut url: Url,
+    out: &mut Collector,
+) -> Result<(), ModelListError> {
     let origin = url.origin();
-    let mut out = Collector::new();
     for _ in 0..MAX_PAGES {
         let v = get_json(handle, &url, handle.0.bearer()).await?;
         let data = v
@@ -253,6 +259,13 @@ async fn list_openrouter(handle: &ConnectorHandle) -> Result<Listing, ModelListE
             let has_params = m.get("supported_parameters").is_some_and(Value::is_array);
             let flag =
                 |names: &[&str]| has_params.then(|| names.iter().any(|n| params.contains(n)));
+            let mut extra = Map::new();
+            if openrouter_decision(m) {
+                extra.insert(
+                    app_core::repo::llm_setup::DECISION_EXTRA_KEY.into(),
+                    Value::Bool(true),
+                );
+            }
             out.push(ProviderModel {
                 model_name: id.to_owned(),
                 display_name: display(m.get("name")),
@@ -264,7 +277,7 @@ async fn list_openrouter(handle: &ConnectorHandle) -> Result<Listing, ModelListE
                 supports_sampling_params: flag(&["temperature"]),
                 prices: openrouter_prices(m.get("pricing")),
                 weights_digest: None,
-                extra: json!({}),
+                extra: extra_of(extra),
             });
         }
         if out.full() {
@@ -276,6 +289,35 @@ async fn list_openrouter(handle: &ConnectorHandle) -> Result<Listing, ModelListE
             _ => break,
         }
     }
+    Ok(())
+}
+
+/// OpenRouter's list: the default listing holds text models only, so decision models are asked
+/// for first with `output_modalities=decisions` (§ 34.14; a model is flagged a decision model
+/// only when its `architecture.output_modalities` names `decisions`). That query is best effort:
+/// when it fails, the default listing alone decides the outcome.
+async fn list_openrouter(handle: &ConnectorHandle) -> Result<Listing, ModelListError> {
+    let base = handle.0.base.as_str().trim_end_matches('/').to_owned();
+    let url = if base.ends_with("/api/v1") {
+        endpoint(handle, "/models")?
+    } else {
+        endpoint(handle, "/api/v1/models")?
+    };
+    let mut out = Collector::new();
+    let mut decisions = url.clone();
+    decisions
+        .query_pairs_mut()
+        .append_pair("output_modalities", "decisions");
+    if let Err(class) = openrouter_pages(handle, decisions, &mut out).await {
+        tracing::debug!(error = %class.as_str(), "decision model listing unavailable");
+    }
+    // Only the decision models of that query are kept from it: a server that ignores the
+    // parameter answers with its text models, which the default listing reads again below.
+    out.models
+        .retain(|m| app_core::repo::llm_setup::provider_decision(&m.extra));
+    out.seen = out.models.iter().map(|m| m.model_name.clone()).collect();
+    out.truncated = false;
+    openrouter_pages(handle, url, &mut out).await?;
     Ok(out.done())
 }
 
@@ -798,14 +840,95 @@ mod tests {
         let q = &l.models[2];
         assert_eq!(q.supports_seed, Some(true));
         assert_eq!(q.supports_json_schema, Some(true));
+        // This fake ignores `output_modalities`: no text model is flagged a decision model.
+        assert!(
+            l.models
+                .iter()
+                .all(|m| !app_core::repo::llm_setup::provider_decision(&m.extra))
+        );
         // the off-origin next link was not followed; the key went only as a bearer header
+        // (two pages of the decision query, which this fake answers with its text list, and two
+        // of the default listing)
         let seen = f.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[0].target, "/api/v1/models?output_modalities=decisions");
         assert!(
             seen.iter()
                 .all(|s| s.headers["authorization"] == format!("Bearer {KEY}"))
         );
         assert!(seen.iter().all(|s| !s.target.contains(KEY)));
+    }
+
+    /// § 34.14: OpenRouter's default list hides decision models; they are asked for with the
+    /// `decisions` output modality, appear in the stored list and carry the decision flag.
+    #[tokio::test]
+    async fn openrouter_lists_decision_models_and_flags_them() {
+        let decisions = json!({"data": [
+            {"id": "typesafe/jev-1.16", "name": "TypeSafe: Jev 1.16", "context_length": 32768,
+             "architecture": {"input_modalities": ["text"], "output_modalities": ["decisions"]},
+             "pricing": {"prompt": "0.000000021", "completion": "0"}},
+            {"id": "liquid/d1.2", "architecture": {"output_modalities": ["decisions"]},
+             "pricing": {"prompt": "0.00000005", "completion": "0"}}
+        ]});
+        let text = json!({"data": [
+            {"id": "openai/gpt-5.5", "architecture": {"output_modalities": ["text"]},
+             "pricing": {"prompt": "0.000005", "completion": "0.00003"}}
+        ]});
+        let f = fake(vec![
+            (
+                "/api/v1/models?output_modalities=decisions",
+                200,
+                decisions.to_string(),
+            ),
+            ("/api/v1/models", 200, text.to_string()),
+        ])
+        .await;
+        let h = handle(
+            LlmConnectorKind::OpenaiCompat,
+            &format!("{}/api/v1", f.base),
+        );
+        let l = list_models_as(&h, Flavour::OpenRouter).await.unwrap();
+        let flagged: Vec<(&str, bool)> = l
+            .models
+            .iter()
+            .map(|m| {
+                (
+                    m.model_name.as_str(),
+                    app_core::repo::llm_setup::provider_decision(&m.extra),
+                )
+            })
+            .collect();
+        assert_eq!(
+            flagged,
+            [
+                ("typesafe/jev-1.16", true),
+                ("liquid/d1.2", true),
+                ("openai/gpt-5.5", false)
+            ]
+        );
+        assert_eq!(l.models[0].prices.input, Some(21_000));
+        assert_eq!(l.models[0].prices.output, Some(0));
+    }
+
+    /// The decision query is best effort: when it fails, the default listing still succeeds.
+    #[tokio::test]
+    async fn openrouter_listing_survives_a_failing_decision_query() {
+        let text = json!({"data": [{"id": "openai/gpt-5.5"}]});
+        let f = fake(vec![
+            (
+                "/api/v1/models?output_modalities=decisions",
+                400,
+                "{}".into(),
+            ),
+            ("/api/v1/models", 200, text.to_string()),
+        ])
+        .await;
+        let h = handle(
+            LlmConnectorKind::OpenaiCompat,
+            &format!("{}/api/v1", f.base),
+        );
+        let l = list_models_as(&h, Flavour::OpenRouter).await.unwrap();
+        assert_eq!(l.models.len(), 1);
     }
 
     #[tokio::test]

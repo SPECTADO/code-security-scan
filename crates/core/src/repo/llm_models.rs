@@ -49,6 +49,10 @@ pub struct LlmModelRow {
     pub weights_digest: Option<String>,
     /// The admin marked the model as a decision model (§ 34.14).
     pub marked_decision: bool,
+    /// The connector's stored provider listing flags this model as a decision model (OpenRouter's
+    /// `decisions` output modality, `llm_provider_models.extra.decision`), read at query time so
+    /// a later listing is seen without an import (§ 34.14).
+    pub provider_decision: bool,
     pub evaluation: EvaluationRow,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -151,7 +155,11 @@ const COLUMNS: &str = "id, connector_id, model_name, display_name, context_token
     price_updated_at, price_as_of, param_sources, catalogue_entry, catalogue_version, family, tier,
     tier_source, enabled, weights_digest, marked_decision, evaluation_status, evaluation_reason,
     evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id,
-    evaluation_version, evaluation_decision_version, evaluated_at, created_at, updated_at";
+    evaluation_version, evaluation_decision_version, evaluated_at, created_at, updated_at,
+    EXISTS (SELECT 1 FROM llm_provider_models p
+             WHERE p.connector_id = llm_models.connector_id
+               AND p.model_name = llm_models.model_name
+               AND p.extra @> '{\"decision\": true}'::jsonb) AS provider_decision";
 
 #[derive(FromRow)]
 struct RawRow {
@@ -192,6 +200,7 @@ struct RawRow {
     evaluated_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    provider_decision: bool,
 }
 
 fn unknown(what: &str, v: &str) -> AppError {
@@ -273,6 +282,7 @@ impl TryFrom<RawRow> for LlmModelRow {
             enabled: r.enabled,
             weights_digest: r.weights_digest,
             marked_decision: r.marked_decision,
+            provider_decision: r.provider_decision,
             evaluation,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -687,6 +697,127 @@ pub async fn queue_evaluation(
     .bind(ceiling)
     .fetch_all(conn)
     .await?)
+}
+
+/// Resets the evaluation of `ids` and queues it again under the usual rules (§ 34.11, § 34.12):
+/// with the automation on an enabled, priced model becomes `queued` with the settings' ceiling,
+/// an unpriced one `waiting_for_price`; otherwise (automation off, model disabled) `none`. The
+/// earlier result is dropped (reason, class, versions, `evaluated_at`): it was measured under the
+/// other decision status (§ 34.14). Only settled or waiting models change (`none`,
+/// `waiting_for_price`, `queued`, `evaluated`, `not_evaluated`); a `running` one is left alone.
+/// Returns the ids now `queued` (the caller kicks the job after commit). Column grants: the
+/// worker may run this too (only `evaluation_*` and `evaluated_at` are written).
+pub async fn reset_evaluation(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    auto_evaluate: bool,
+    ceiling: i64,
+) -> AppResult<Vec<Uuid>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE llm_models
+            SET evaluation_status = x.status,
+                evaluation_reason = NULL, evaluation_error_class = NULL,
+                evaluation_requested_at = CASE WHEN x.status = 'queued'
+                                               THEN clock_timestamp() END,
+                evaluation_ceiling_micros = CASE WHEN x.status = 'queued' THEN $3
+                                                 ELSE llm_models.evaluation_ceiling_micros END,
+                evaluation_version = NULL, evaluation_decision_version = NULL,
+                evaluated_at = NULL
+           FROM (SELECT id,
+                        CASE WHEN NOT $2 THEN 'none'
+                             WHEN price_input IS NULL OR price_output IS NULL
+                                  THEN 'waiting_for_price'
+                             WHEN NOT enabled THEN 'none'
+                             ELSE 'queued' END AS status
+                   FROM llm_models WHERE id = ANY($1)) x
+          WHERE llm_models.id = x.id
+            AND llm_models.evaluation_status IN
+                ('none', 'waiting_for_price', 'queued', 'evaluated', 'not_evaluated')
+         RETURNING llm_models.id, llm_models.evaluation_status",
+    )
+    .bind(ids)
+    .bind(auto_evaluate)
+    .bind(ceiling)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, s)| s == "queued")
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// Puts back into the queue every model whose settled evaluation was planned under the other
+/// decision status than the rule gives now (§ 34.14, correction of 2026-12-21;
+/// [`crate::llm_setup::evaluation::planned_under_other_rule`]): a model that a catalogue update,
+/// a new provider listing or the admin's mark made a decision model after it was run through the
+/// chat task set, and the other way round. Run by the worker at start-up (the upgrade of models
+/// evaluated before the correction) and after each provider listing, and by the API when the
+/// admin changes a mark. Kicks `llm.evaluate` when a model was queued. Returns the ids reset.
+pub async fn requeue_changed_decision_models(pool: &PgPool) -> AppResult<Vec<Uuid>> {
+    use crate::llm_setup::{evaluation, plan};
+    let models = list_all(pool).await?;
+    let kinds: HashMap<Uuid, crate::domain::LlmConnectorKind> = super::llm_connectors::list(pool)
+        .await?
+        .into_iter()
+        .map(|c| (c.id, c.kind))
+        .collect();
+    let run_ids: Vec<Uuid> = models.iter().filter_map(|m| m.evaluation.run_id).collect();
+    let runs: Vec<(Uuid, Vec<String>)> =
+        sqlx::query_as("SELECT id, groups FROM llm_probe_runs WHERE id = ANY($1)")
+            .bind(&run_ids)
+            .fetch_all(pool)
+            .await?;
+    let runs: HashMap<Uuid, Vec<crate::domain::AgentGroup>> = runs
+        .into_iter()
+        .map(|(id, g)| {
+            (
+                id,
+                g.iter()
+                    .filter_map(|s| crate::domain::AgentGroup::parse(s))
+                    .collect(),
+            )
+        })
+        .collect();
+    let changed: Vec<Uuid> = models
+        .iter()
+        .filter(|m| {
+            let Some(kind) = kinds.get(&m.connector_id) else {
+                return false;
+            };
+            let groups = m
+                .evaluation
+                .run_id
+                .and_then(|r| runs.get(&r))
+                .map(Vec::as_slice);
+            evaluation::planned_under_other_rule(
+                &m.evaluation,
+                groups,
+                plan::is_decision_model(*kind, m),
+            )
+        })
+        .map(|m| m.id)
+        .collect();
+    if changed.is_empty() {
+        return Ok(changed);
+    }
+    let mut tx = pool.begin().await?;
+    let settings = super::llm_setup::settings(&mut tx).await?;
+    let queued = reset_evaluation(
+        &mut tx,
+        &changed,
+        settings.auto_evaluate,
+        settings.evaluation_ceiling_micros,
+    )
+    .await?;
+    tx.commit().await?;
+    if !queued.is_empty() {
+        kick_evaluation(pool).await?;
+    }
+    Ok(changed)
 }
 
 /// API: an unpriced model added with the automation on waits for its price (§ 34.11).

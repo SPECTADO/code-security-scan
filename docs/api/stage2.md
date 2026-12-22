@@ -44,8 +44,10 @@ schedules,scans,findings,threat_models}.rs`.
   `no_usable_model`, `missing_model`).
 - `agent_configs.put` checks every model: it exists (`unknown_model`), it and its connector are
   enabled (`model_disabled`), it supports tools for `mapping`, `hunters`, `critic`, `test_writer`
-  (`needs_tools`); System One models serve only `decision` with the `systemone` engine
-  (`wrong_model_kind`); `structured_llm` needs JSON Schema support (`needs_json_schema`).
+  (`needs_tools`); decision models (by connector, catalogue, provider listing or mark, on any
+  connector kind) serve only `decision` with the `systemone` engine, i.e. their provider's
+  decision endpoint, and a chat model never does (`wrong_model_kind`); `structured_llm` needs
+  JSON Schema support (`needs_json_schema`).
   Ensembles only for `hunters` and `critic`; `decision_engine` only (and required) for `decision`.
 - A model is *usable* when it and its connector are enabled and it has input and output prices.
 
@@ -319,18 +321,25 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
     running; `better_groups` lists the groups that differ from the global assignment and where
     the proposed primary scores at least 5 above the current one, an empty place is filled, or
     a current model is `out_hard`, disabled, unpriced or gone. Nothing is applied by itself.
-- **Decision model.** A model is a decision model by its `systemone` connector, its catalogue
-  tier `decision` or `marked_decision` (`llm_models.update`; a model of another kind needs JSON
-  schema support: `marked_decision`, `needs_json_schema`; unmarking the configured decision
-  model while it has no other source: `conflict` with field error `{field: "marked_decision",
-reason: "in_use_as_decision_model"}`).
-  `llm_models.list` has `marked_decision` and `decision_source` (`connector`, `catalogue`,
-  `manual`, or `null`). `llm_decision_model.set {model_id|null}` writes the global `decision` row
-  (primary only, engine from the connector kind; `model_id`, `unknown_model` /
-  `not_a_decision_model`) or deletes it with `null`, and returns the decision section. Decision
-  models are evaluated with their own task set (`decision.classify`, `decision.reach`,
-  `decision.suspicion`, `decision_probe_version` 1) and, when they meet a chat group's needs,
-  that group's tasks too.
+- **Decision model** (a property of the model, not of its connector; corrected 2026-12-21). A
+  model is a decision model by its `systemone` connector, its catalogue tier `decision` (also
+  matched by name at read time, so `typesafe/jev-*`, `liquid/d1.2*`, `nimble`, `tev1`, ... are
+  recognised on `openai_compat` and `ollama` connectors without a new import), the provider's
+  model listing (OpenRouter's `decisions` output modality) or `marked_decision`
+  (`llm_models.update`; not for an `anthropic` connector, which has no decision endpoint:
+  `marked_decision`, `no_decision_endpoint`; unmarking the configured decision model while it
+  has no other source: `conflict` with field error `{field: "marked_decision", reason:
+  "in_use_as_decision_model"}`). A change of a model's decision status resets its evaluation and
+  queues it again under the usual rules. `llm_models.list` has `marked_decision` and
+  `decision_source` (`connector`, `catalogue`, `provider`, `manual`, or `null`).
+  `llm_decision_model.set {model_id|null}` writes the global `decision` row (primary only,
+  engine `systemone`: the provider's decision endpoint; `model_id`, `unknown_model` /
+  `not_a_decision_model`) or deletes it with `null`, and returns the decision section. A
+  decision model is called only on its provider's decision endpoint (OpenRouter
+  `{base}/decisions`, Ollama `/v1/systemone`, a `systemone` connector's `systemone_path`) and is
+  evaluated with the decision task set only (`decision.classify`, `decision.reach`,
+  `decision.suspicion`, `decision_probe_version` 1); it is never offered or accepted in a chat
+  group.
 - **Evaluation.** `llm_settings.get` returns `auto_evaluate` (default on),
   `evaluation_ceiling_micros` (default 500000) with its bounds (50000-5000000), the roles,
   `catalogue_version`, `probe_version`, `decision_probe_version`, `rank_rule_version`, `counts`
@@ -358,7 +367,8 @@ reason: "in_use_as_decision_model"}`).
   - `llm_models.list` has `evaluation`: `status` (`none`, `waiting_for_price`, `queued`,
     `running`, `evaluated`, `not_evaluated`, `outdated`), `reason` and `error_class` with
     `not_evaluated` (`provider_refused` / `provider_failed` with a class, `budget_exhausted`,
-    `cancelled`, `no_applicable_group`, `internal_error`), `waiting_for_provider` (queued while
+    `cancelled`, `no_applicable_group`, `internal_error`, `decision_model`: the provider
+    answered that the model is a decision model, so the page asks the admin to mark it), `waiting_for_provider` (queued while
     its connector is out), `score` (rounded mean of the measured groups' aptitudes, never for
     `not_evaluated`) and `groups`, `run_id`, versions, `evaluated_at`, `requested_at`,
     `ceiling_micros`.

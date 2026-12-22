@@ -38,6 +38,7 @@ export const REASON_KEY: Record<EvaluationReason, MessageKey> = {
   cancelled: "llmx.er_cancelled",
   no_applicable_group: "llmx.er_no_applicable_group",
   internal_error: "llmx.er_internal_error",
+  decision_model: "llmx.er_decision_model",
 };
 
 /** Progress of the running evaluation, from the run (`llm_probe.get`); indeterminate until known. */

@@ -2004,12 +2004,19 @@ the same check `scans.start` makes; a tools-only schedule needs none.
 
 ## 18. Decision layer (optional; ADR 0016)
 
-- **Engines:** (a) `systemone` connector: `POST {base}{systemone_path}` with `model`, `state`
-  (the fenced unit summary as a string), `questions` (named, max 64); verified for Ollama >= 0.35
-  (`/v1/systemone`) and documented for OpenRouter (`/api/v1/systemone`, § 29.1 item 16; response details not
-  confirmed: the adapter's parser is tolerant and tested against recorded samples of both).
-  (b) `structured_llm`: any chat model answering the same questions through a JSON Schema with
-  probabilities in `[0,1]`.
+- **Engines:** (a) a **decision model** (§ 34.14; a property of the model, on any connector
+  kind except `anthropic`), called on its provider's decision endpoint with `model`, `state` (the
+  fenced unit summary as a string), `questions` (named; at most 64 by our own bound, OpenRouter
+  states none): OpenRouter's Decisions API `POST {base}/decisions` (`https://openrouter.ai/api/v1/decisions`)
+  for an `openai_compat` OpenRouter connector, `{base}/systemone` for another `openai_compat`
+  server, `POST {host}/v1/systemone` for `ollama` (>= 0.35), and `{base}{systemone_path}` for a
+  `systemone` connector (`/v1/systemone`, or OpenRouter's older TypeSafe-compatible
+  `/api/v1/systemone`). Checked against both providers' documentation on 2026-12-21; the
+  adapter's parser is tolerant and fails closed (a per-question `refusal`, a missing answer,
+  `"truncated": true`). A decision model is never sent to a chat endpoint.
+  (b) `structured_llm`: a chat model answering the same questions through a JSON Schema with
+  probabilities in `[0,1]`; only for a `decision` row written before decision models were
+  recognised per model (no new row is written with it).
 - **Questions used** (first pass): one `noul` per Hunter class ("is this unit relevant to <class>"),
   `noul` "does attacker-controlled input reach this unit", `score` 0-4 suspicion. `noul` is yes/no
   with `P(true)`; there is no "unknown" answer, so unknown is a band: `0.35 <= P <= 0.65` counts as
@@ -4115,8 +4122,8 @@ fenced as data, ADR 0035):
 | `report_cs` | writes a finding description in Czech within length limits (fields present, lengths kept, Czech diacritics present) | `reporter` |
 | `test_go` | writes a Go test for the planted flaw that compiles in form (package, `func Test`, imports used; no run) | `test_writer` |
 
-`decision` models on a `systemone` connector answer `classify` through the System One questions
-(§ 18), other models through the structured schema.
+Decision models (§ 34.14, on any connector) are not given this set; the decision task set of
+§ 34.14 replaces it (corrected 2026-12-21).
 
 **Scoring.** Every task yields named boolean checks (`checks`, never model text) and a score
 0-100: schema valid 40, correct answer 50, within the task's output cap 10 (a task without a
@@ -4151,9 +4158,9 @@ Pure function in `crates/core/src/llm_setup/` over facts only (`CandidateFacts`,
 deterministic, table-tested. **Hard requirements** exclude a candidate with a reason: model or
 connector disabled; unpriced (`unpriced`); a `tools` group and `supports_tools = false`
 (`no_tools`); context or output below the group's minimum (`context_too_small`,
-`output_too_small`); for `decision`: neither a `systemone` connector nor tier `decision` nor
-(`supports_json_schema` and tier `small`/`efficient`) (`not_decision_engine`); for every other
-group: a `systemone` connector or tier `decision` (`decision_engine_only`); the latest probe of
+`output_too_small`; a decision model skips both checks); for `decision`: not a decision model
+(§ 34.14: connector, catalogue, provider listing or mark) (`not_decision_engine`); for every other
+group: a decision model (`decision_engine_only`); the latest probe of
 the pair ended `schema_invalid` on `schema` (`probe_schema_failed`).
 
 **Score** (0-100) = 100 x (0.45 A + 0.25 T + 0.15 C + 0.10 X + 0.05 L), plus 5 for a `critic`
@@ -4343,8 +4350,8 @@ Decisions and deviations made while building (none changes the wire contract):
   model that is missing, disabled or unusable fails every group closed with
   `judge_failed_rule_used`. `llm_setup.update` accepts as judge an enabled model on an enabled
   connector that is a `systemone` model or supports JSON schema (`needs_json_schema` otherwise).
-- **Apply.** The decision group's engine follows its primary model (`systemone` connector ->
-  `systemone`, otherwise `structured_llm`); a group not in the proposal is refused (`groups`,
+- **Apply.** The decision group's engine is `systemone` (its primary is a decision model, asked on
+  its provider's decision endpoint, § 34.14; corrected 2026-12-21); a group not in the proposal is refused (`groups`,
   `not_in_proposal`); models must be priced (`model_unpriced`). The validation duplicates
   `agent_configs::validate` (private in a module B1 does not own).
 - **Wizard state.** `llm_probe.start` and `llm_setup.propose` also record the new run and proposal
@@ -6099,12 +6106,40 @@ is newer than the last apply. Nothing is written to `agent_group_configs` until 
 
 ### 34.14 Decision model
 
-- **Recognised as a decision model** (`LlmModel.decision_source`): `connector` (a `systemone`
-  connector), `catalogue` (catalogue tier `decision`), or `manual` (`marked_decision = true`, set by
-  the admin with `llm_models.update`). Only such models are offered and accepted. The former
-  `rank.v1` allowance "any small or efficient model with JSON schema" is removed (D29: real decision
-  models only). Unmarking the configured decision model is refused (`conflict`,
+- **Recognised as a decision model** (`LlmModel.decision_source`; corrected 2026-12-21: a
+  property of the **model**, not of its connector, because one provider serves chat models on its
+  chat endpoint and decision models on its decision endpoint): `connector` (a `systemone`
+  connector), `catalogue` (the stored catalogue tier `decision`, or the compiled-in catalogue
+  matches the model name to a `decision` entry at read time: `typesafe/jev-*`, `liquid/d1.2*`,
+  `cloudflare/clef-flash*`, `inception/mercury-decide*`, `nimble`, `tev1`), `provider` (the
+  connector's stored listing flags it: OpenRouter's `GET /models?output_modalities=decisions`,
+  `architecture.output_modalities` containing `decisions`, kept as
+  `llm_provider_models.extra.decision`), or `manual` (`marked_decision = true`, set by the admin
+  with `llm_models.update`; refused for an `anthropic` connector, `no_decision_endpoint`). Only
+  such models are offered and accepted for the decision section, and a decision model is never
+  offered or accepted in any other group (`decision_engine_only` in the proposal,
+  `wrong_model_kind` in `agent_configs.put` and `llm_assignment.apply`). The former `rank.v1`
+  allowance "any small or efficient model with JSON schema" is removed (D29: real decision models
+  only). Unmarking the configured decision model is refused (`conflict`,
   `in_use_as_decision_model`).
+- **Routing per model.** `ConnectorHandle::resolve` gives a decision model its provider's
+  decision endpoint (§ 18 (a)) and a chat model the chat endpoint; a decision model asked as a
+  chat model is refused before any HTTP call (`LlmError::DecisionModel`). A provider answer that
+  the model is a decision model (OpenRouter's HTTP 400 "... is a decisions model and cannot be
+  used with the chat/completions endpoint") maps to the same error with status 400: class
+  `bad_request`, which never counts against model or connector health (§ 34.4), and an
+  evaluation that ran into it ends `not_evaluated` / `decision_model` ("mark it as a decision
+  model").
+- **Status changes.** When a model's decision status changes (marked or unmarked by hand, or
+  recognised after a catalogue or listing update), its evaluation is reset (result, versions,
+  `evaluated_at`) and queued again under the usual rules (priced and enabled with the automation
+  on: `queued` with the settings' ceiling; unpriced: `waiting_for_price`; otherwise `none`). The
+  API does it on `llm_models.update`; the worker at start-up and after each provider listing
+  compares every settled evaluation with the rule (a run that planned only `decision` belongs to
+  a decision model, any other plan to a chat model) and resets the ones planned under the other
+  status (`llm_models::requeue_changed_decision_models`). This is also the upgrade of models
+  evaluated as chat models before the correction (migration `20261221000017` only adds the
+  reason `decision_model`).
 - **Storage.** The global `decision` row of `agent_group_configs` (primary only, no backups,
   `decision_engine` derived from the connector kind as in § 30.16). Set by `llm_decision_model.set
   {model_id | null}`; `null` deletes the global row. Existing rows are kept even when their model
@@ -6114,10 +6149,11 @@ is newer than the last apply. Nothing is written to `agent_group_configs` until 
   `crates/agents/prompts/probe/decision/`, fixed synthetic units): `classify` (the existing
   relevance yes/no on two units with known answers), `reach` ("does attacker-controlled input reach
   this unit", one yes and one no unit), `suspicion` (the 0-4 suspicion score for three units whose
-  order is known; correct when the order is kept). `systemone` models answer through System One
-  questions, others through the structured schema. Scoring as § 30.7. Decision models get only this
-  set, plus the chat group tasks when they also meet a chat group's hard requirements (a manually
-  marked chat model). The chat task set no longer plans the `decision` group.
+  order is known; correct when the order is kept). Decision models answer through decision
+  questions on their provider's decision endpoint (corrected 2026-12-21; a chat model never gets
+  this set, and never through the decision endpoint). Scoring as § 30.7. Decision models get only
+  this set (a manually marked model too: it is a decision model, served only on the decision
+  endpoint). The chat task set no longer plans the `decision` group.
 - **No backups; fixed rule.** In a scan the decision call uses the one model through health: when it
   is missing or not available, the call fails closed and the deterministic priority decides (§ 18,
   unchanged), and the scan writes one `decision_fixed_rule` event (§ 34.17) per out episode. The

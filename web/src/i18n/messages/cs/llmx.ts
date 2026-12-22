@@ -85,6 +85,8 @@ export const llmx: Record<keyof typeof en, string> = {
   "llmx.er_cancelled": "Zrušeno",
   "llmx.er_no_applicable_group": "Žádná skupina agentů tento model nemůže použít",
   "llmx.er_internal_error": "Hodnocení selhalo uvnitř systému",
+  "llmx.er_decision_model":
+    "Podle poskytovatele jde o rozhodovací model. Označte ho jako rozhodovací a ohodnotí se jako takový",
 
   "llmx.act_enter_price": "Zadat cenu",
   "llmx.act_reevaluate": "Ohodnotit znovu",
@@ -237,6 +239,7 @@ export const llmx: Record<keyof typeof en, string> = {
   "llmx.dec_pick_catalogue": "rozpoznán katalogem",
   "llmx.dec_pick_connector": "obsluhuje ho rozhodovací stroj",
   "llmx.dec_pick_manual": "označen ručně",
+  "llmx.dec_pick_provider": "označen v seznamu modelů poskytovatele",
   "llmx.dec_pick_note":
     "Chybí tu nějaký model? Otevřete ho v seznamu modelů a označte jako rozhodovací. Pak se ohodnotí rozhodovacími úlohami.",
 

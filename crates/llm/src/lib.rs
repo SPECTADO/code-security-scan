@@ -246,6 +246,14 @@ pub enum LlmError {
         class: LlmErrorClass,
         message: String,
     },
+    /// The model is a decision model (§ 18, § 34.14): its provider serves it on the decision
+    /// endpoint only, never on chat. `status` 0: refused before any HTTP call (a decision model
+    /// asked as a chat model); 400: the provider answered so (OpenRouter: "... is a decisions
+    /// model and cannot be used with the chat/completions endpoint"). Class `bad_request` for the
+    /// provider's answer and `other` for the local refusal: neither counts against model or
+    /// connector health (§ 34.4); not retried on the same model.
+    #[error("decision model: served on the decision endpoint only (status {status})")]
+    DecisionModel { status: u16 },
     /// Every model of the group failed; `(model name, reason)` per model.
     #[error("all models failed")]
     Exhausted(Vec<(String, String)>),
@@ -311,8 +319,10 @@ pub struct GroupResult {
     pub model_ids: Vec<Uuid>,
 }
 
-/// The engine behind one configured model: a chat model, or a decision engine (`systemone`
-/// connectors, § 18; the `structured_llm` engine is a chat model answering a JSON Schema).
+/// The engine behind one configured model: a chat model, or a decision engine (§ 18): any model
+/// that is a decision model by the rule of § 34.14, whatever its connector kind, called on its
+/// provider's decision endpoint. The `structured_llm` engine is a chat model answering a JSON
+/// Schema.
 #[derive(Clone)]
 pub enum ModelHandle {
     Chat(Arc<dyn ChatModel>),

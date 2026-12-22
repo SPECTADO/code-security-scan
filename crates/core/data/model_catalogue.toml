@@ -25,7 +25,7 @@
 # 3.6/3.8 flash (a price change on 2027-01-01 is already announced), and every model the pages do
 # not list.
 
-version = "2026-12-21"
+version = "2026-12-21.1"
 
 [[family]]
 id = "claude"
@@ -73,6 +73,20 @@ open_weights = true
 id = "mistral"
 name = "Mistral"
 vendor = "Mistral AI"
+open_weights = false
+
+# Decision models (§ 18, § 34.14): tier `decision` makes a model a decision model whatever its
+# connector, and it is then called on the provider's decision endpoint, never on chat.
+[[family]]
+id = "jev"
+name = "Jev"
+vendor = "TypeSafe"
+open_weights = false
+
+[[family]]
+id = "decision-engines"
+name = "Decision engines"
+vendor = "various (see the entries)"
 open_weights = false
 
 # --- Claude -------------------------------------------------------------------------------
@@ -974,3 +988,66 @@ family = "mistral"
 match = ["mistral*", "ministral*", "mistralai/*"]
 examples = ["mistral-small-latest", "mistral:7b", "ministral-8b-latest", "mistralai/mistral-nemo"]
 tier = "small"
+
+# --- Decision models (§ 18, § 34.14) ---------------------------------------------------------
+
+# Read on 2026-12-21 from OpenRouter's Decisions API documentation and model list
+# (`GET /api/v1/models?output_modalities=decisions`). Jev is served through OpenRouter only (the
+# vendor's own hosted API is not supported, § 18), so its OpenRouter price is the documented
+# one; the other decision models carry no price here (OpenRouter's list supplies it).
+
+[[model]]
+id = "jev-1.16"
+family = "jev"
+match = ["typesafe/jev-1.16"]
+examples = ["typesafe/jev-1.16"]
+tier = "decision"
+
+[model.prices]
+input = 21000
+output = 0
+as_of = "2026-12-21"
+source = "https://openrouter.ai/typesafe/jev-1.16"
+
+[[model]]
+id = "jev"
+family = "jev"
+match = ["typesafe/jev-*", "*typesafe/jev-latest", "jev-*"]
+examples = ["typesafe/jev-1.13", "~typesafe/jev-latest", "jev-1.13"]
+tier = "decision"
+
+[[model]]
+id = "liquid-d1"
+family = "decision-engines"
+match = ["liquid/d1.2*"]
+examples = ["liquid/d1.2", "liquid/d1.2-ultra"]
+tier = "decision"
+
+[[model]]
+id = "clef-flash"
+family = "decision-engines"
+match = ["cloudflare/clef-flash*", "clef-flash*"]
+examples = ["cloudflare/clef-flash"]
+tier = "decision"
+
+[[model]]
+id = "mercury-decide"
+family = "decision-engines"
+match = ["inception/mercury-decide*"]
+examples = ["inception/mercury-decide"]
+tier = "decision"
+
+# Ollama (>= 0.35) decision models, served on `/v1/systemone`.
+[[model]]
+id = "nimble"
+family = "decision-engines"
+match = ["nimble", "nimble:*"]
+examples = ["nimble", "nimble:latest"]
+tier = "decision"
+
+[[model]]
+id = "tev1"
+family = "decision-engines"
+match = ["tev1", "tev1:*"]
+examples = ["tev1", "tev1:0.8b"]
+tier = "decision"

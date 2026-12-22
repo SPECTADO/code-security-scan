@@ -51,7 +51,8 @@ pub fn suggest(
                     connector_id: Uuid::nil(),
                     systemone: kind == LlmConnectorKind::Systemone,
                     decision_model: kind == LlmConnectorKind::Systemone
-                        || tier == ModelTier::Decision,
+                        || tier == ModelTier::Decision
+                        || crate::repo::llm_setup::provider_decision(&p.extra),
                     model_enabled: true,
                     connector_enabled: true,
                     // An unknown price is not held against a suggestion: the admin can enter

@@ -92,6 +92,10 @@ struct Inner {
     /// receives `Exhausted` (whose reasons are text) reports as the class. Not shared with
     /// derived clients.
     last_failure: std::sync::Mutex<Option<api_types::llm::LlmErrorClass>>,
+    /// Whether the provider answered a call of this client that the model is a decision model
+    /// (§ 34.14, [`LlmError::DecisionModel`] with an HTTP status). Not shared with derived
+    /// clients.
+    said_decision_model: AtomicBool,
     /// Whether a backup (chain position 1 or 2) answered a call of this client: a Critic verdict
     /// it produced is not cached (§ 34.7). Not shared with derived clients.
     backup_answered: AtomicBool,
@@ -150,8 +154,10 @@ fn next_after(e: &LlmError) -> Next {
         | LlmError::SchemaInvalid(_)
         | LlmError::NotImplemented(_) => Next::Stop,
         LlmError::ContextOverflow => Next::LargerContext,
-        // A local refusal (a decision engine in a chat group, an oversized body): try the next.
+        // A local refusal (an oversized body): try the next.
         LlmError::Rejected { status: 0, .. } => Next::Fallback,
+        // A decision model in a chat chain (§ 34.14): it cannot answer; try the next.
+        LlmError::DecisionModel { .. } => Next::Fallback,
         // § 33.3: missing credit, a bad key and an unknown model fall back to the next model; a
         // prompt problem (content policy, bad request, anything else) surfaces.
         LlmError::Rejected { .. } | LlmError::Provider { .. } => {
@@ -553,6 +559,9 @@ impl Inner {
             self.log_failure(group, m, attempt, f);
             *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.class);
         }
+        if matches!(failed, Some(LlmError::DecisionModel { status }) if *status != 0) {
+            self.said_decision_model.store(true, Ordering::SeqCst);
+        }
         let call = NewLlmCall {
             scan_id: self.scan_id,
             task_id: self.task_id,
@@ -810,11 +819,10 @@ impl Inner {
         meta: CallMeta,
     ) -> Result<ChatResponse, LlmError> {
         let ModelHandle::Chat(chat) = &m.handle else {
+            // § 34.14: a decision model is never sent to a chat endpoint; refused before any
+            // HTTP call.
             self.release(m, meta.trial).await;
-            return Err(LlmError::Rejected {
-                status: 0,
-                message: "a decision engine cannot serve a chat group".into(),
-            });
+            return Err(LlmError::DecisionModel { status: 0 });
         };
         let mut req = req.clone();
         req.max_output_tokens = req
@@ -1155,6 +1163,7 @@ impl LlmClient {
                 roles: Arc::default(),
                 served: Arc::default(),
                 last_failure: Default::default(),
+                said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
             }),
         }
@@ -1202,6 +1211,13 @@ impl LlmClient {
         self.rebuild(|i| i.log_payloads = enabled)
     }
 
+    /// Whether a provider answered a call made through this client that the model is a decision
+    /// model its chat endpoint does not serve (§ 34.14), for a caller that got
+    /// [`LlmError::Exhausted`] (the evaluation then says "mark it as a decision model").
+    pub fn provider_said_decision_model(&self) -> bool {
+        self.inner.said_decision_model.load(Ordering::SeqCst)
+    }
+
     /// The class of the latest classified failed call made through this client (§ 33.5), for a
     /// caller that got [`LlmError::Exhausted`]; `None` before any.
     pub fn last_failure_class(&self) -> Option<api_types::llm::LlmErrorClass> {
@@ -1235,6 +1251,7 @@ impl LlmClient {
                 roles: shared.roles.clone(),
                 served: shared.served.clone(),
                 last_failure: Default::default(),
+                said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
             },
         };
@@ -1269,6 +1286,7 @@ impl LlmClient {
                 roles: i.roles.clone(),
                 served: i.served.clone(),
                 last_failure: Default::default(),
+                said_decision_model: AtomicBool::new(false),
                 backup_answered: AtomicBool::new(false),
             }),
         }

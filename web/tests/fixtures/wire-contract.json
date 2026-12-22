@@ -249,6 +249,7 @@
     "DecisionSource": [
       "connector",
       "catalogue",
+      "provider",
       "manual"
     ],
     "ErrorCode": [
@@ -294,7 +295,8 @@
       "budget_exhausted",
       "cancelled",
       "no_applicable_group",
-      "internal_error"
+      "internal_error",
+      "decision_model"
     ],
     "EvaluationStatus": [
       "none",

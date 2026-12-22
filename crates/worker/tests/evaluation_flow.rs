@@ -152,6 +152,7 @@ fn setup() -> Setup {
             budget_poll: Duration::from_millis(5),
             budget_max_wait: Duration::from_millis(20),
         }),
+        lookup: None,
     }
 }
 
@@ -416,17 +417,6 @@ fn competent(path: &str, body: &Value) -> (u16, String) {
     )
 }
 
-/// The competent model of the probe tests, plus the decision suspicion task.
-fn competent_decider(path: &str, body: &Value) -> (u16, String) {
-    if path.ends_with("/chat/completions") && text_of(body).contains("rate how suspicious") {
-        return chat(
-            json!({"scores": [{"unit": "U1", "score": 4}, {"unit": "U2", "score": 1},
-                                      {"unit": "U3", "score": 0}]}),
-        );
-    }
-    competent(path, body)
-}
-
 async fn queue(db: &TempDb, ids: &[Uuid]) {
     let mut conn = db.pool.acquire().await.unwrap();
     let q = llm_models::queue_evaluation(&mut conn, ids, 1_000_000)
@@ -611,10 +601,301 @@ async fn refusals_and_unusable_models_end_not_evaluated_without_a_score() {
     db.drop_db().await;
 }
 
+/// A decision model on an ordinary connector: answers every decision question right on the
+/// decision endpoint (`/decisions` or `/systemone`) and refuses chat/completions the way
+/// OpenRouter does for `typesafe/jev-1.16` (HTTP 400).
+fn decider(path: &str, body: &Value) -> (u16, String) {
+    if path.ends_with("/chat/completions") {
+        return (
+            400,
+            json!({"error": {"code": 400, "message": format!("{} is a decisions model and \
+                   cannot be used with the chat/completions endpoint. Use the /api/v1/decisions \
+                   endpoint instead.", body["model"].as_str().unwrap_or("x"))}})
+            .to_string(),
+        );
+    }
+    if !(path.ends_with("/decisions") || path.ends_with("/systemone")) {
+        return (404, "{}".into());
+    }
+    let mut answers = serde_json::Map::new();
+    for (name, q) in body["questions"].as_object().cloned().unwrap_or_default() {
+        assert_eq!(q["type"], "noul", "{q}");
+        let p = if name.starts_with("u1_") {
+            0.95
+        } else if name.starts_with("u2_") {
+            0.05
+        } else {
+            0.0
+        };
+        answers.insert(name, json!({"type": "noul", "noul": p, "confidence": 0.8}));
+    }
+    (
+        200,
+        json!({"id": "gen-1", "model": body["model"], "answers": answers,
+               "usage": {"input_tokens": 300, "output_tokens": 0, "cost": 0.0000063}})
+        .to_string(),
+    )
+}
+
+/// Every host name resolves to the loopback address of the fake server, so a connector can name
+/// `openrouter.ai` (OpenRouter-flavoured) and still reach it.
+struct Loopback;
+
+impl llm::Lookup for Loopback {
+    fn lookup(
+        &self,
+        _host: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::io::Result<Vec<std::net::IpAddr>>> + Send>,
+    > {
+        Box::pin(async { Ok(vec!["127.0.0.1".parse().unwrap()]) })
+    }
+}
+
+/// The owner's model as the bug left it: `typesafe/jev-1.16` on an `openai_compat` OpenRouter
+/// connector, no catalogue entry, no tier, no mark.
+async fn owners_model(db: &TempDb, fake: &Fake) -> (Uuid, Uuid) {
+    let c = connector(
+        db,
+        "openai_compat",
+        &format!("http://openrouter.ai:{}/api/v1", fake.addr.port()),
+    )
+    .await;
+    let m: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens, \
+           max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params, \
+           supports_seed, price_input, price_output, price_source) \
+         VALUES ($1, 'typesafe/jev-1.16', 'TypeSafe: Jev 1.16', 32768, 16, false, false, false, \
+                 false, 21000, 0, 'openrouter') RETURNING id",
+    )
+    .bind(c)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    (c, m)
+}
+
+async fn evaluate_via_openrouter(db: &TempDb) -> Value {
+    let mut s = setup();
+    s.lookup = Some(Arc::new(Loopback));
+    Evaluate(s)
+        .run(&db.ctx(), &job(k::LLM_EVALUATE, json!({})))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Asserts the model was evaluated with the decision task set only, all of it measured.
+async fn assert_decision_only(db: &TempDb, m: Uuid) {
+    let e = status(db, m).await;
+    assert_eq!(e.status, EvaluationStatus::Evaluated, "{e:?}");
+    assert_eq!(e.decision_version, Some(1));
+    assert_eq!(e.version, None, "no chat task set for a decision model");
+    let run = repo::get_probe_run(&db.pool, e.run_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.groups, vec![AgentGroup::Decision]);
+    let results = repo::probe_results(&db.pool, run.id).await.unwrap();
+    let mut tasks: Vec<&str> = results.iter().map(|r| r.task_id.as_str()).collect();
+    tasks.sort_unstable();
+    assert_eq!(
+        tasks,
+        ["decision.classify", "decision.reach", "decision.suspicion"]
+    );
+    for r in &results {
+        assert_eq!(r.agent_group, AgentGroup::Decision);
+        assert_eq!(r.outcome, ProbeOutcome::Passed, "{r:?}");
+    }
+}
+
+/// § 34.14 (correction of 2026-12-21), the owner's bug: adding `typesafe/jev-1.16` and running
+/// its evaluation ends `evaluated` with the decision tasks only, asked on OpenRouter's
+/// `/api/v1/decisions`; no request reaches `/chat/completions` (which answers 400 for it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_openrouter_decision_model_is_evaluated_on_the_decisions_endpoint() {
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(decider)).await;
+    let (_, m) = owners_model(&db, &fake).await;
+    queue(&db, &[m]).await;
+    let out = evaluate_via_openrouter(&db).await;
+    assert_eq!(out["evaluated"], 1, "{out}");
+    assert_decision_only(&db, m).await;
+    assert!(fake.chat_calls().is_empty(), "no chat call at all");
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "one decision request per task");
+    for s in &seen {
+        assert_eq!(s.path, "/api/v1/decisions");
+        assert_eq!(s.body["model"], "typesafe/jev-1.16");
+        assert_eq!(s.headers["authorization"], format!("Bearer {KEY}"));
+    }
+    db.drop_db().await;
+}
+
+/// The upgrade: the owner's model was evaluated as a chat model before the correction and ended
+/// `not_evaluated` / `provider_failed` / `bad_request`. The worker's start-up reconciliation
+/// queues it again (no delete needed), and it is then evaluated on the decision endpoint. A chat
+/// model and a System One model evaluated under the right rule are left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_model_evaluated_as_chat_is_reset_and_evaluated_again() {
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(decider)).await;
+    let (c, m) = owners_model(&db, &fake).await;
+    let chat = model(&db, c, "openai/gpt-5.5", Some("gpt")).await;
+    let so = connector(&db, "openai_compat", &format!("http://{}", fake.addr)).await;
+    sqlx::query(
+        "UPDATE llm_connectors SET kind = 'systemone', systemone_path = '/v1/systemone' \
+         WHERE id = $1",
+    )
+    .bind(so)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let engine = model(&db, so, "nimble", None).await;
+    // Runs as the old rule planned them, each settled.
+    let mut conn = db.pool.acquire().await.unwrap();
+    for (id, groups, status) in [
+        (
+            m,
+            vec![AgentGroup::Mapping, AgentGroup::Hunters, AgentGroup::Critic],
+            "not_evaluated",
+        ),
+        (chat, vec![AgentGroup::Hunters], "not_evaluated"),
+        (engine, vec![AgentGroup::Decision], "not_evaluated"),
+    ] {
+        let run = repo::insert_probe_run(
+            &mut conn,
+            &NewProbeRun {
+                model_ids: vec![id],
+                decision_version: None,
+                groups,
+                probe_version: 1,
+                origin: ProbeOrigin::Auto,
+                cost_ceiling_micros: 500_000,
+                requested_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        repo::finish_probe_run(
+            &mut conn,
+            run.id,
+            ProbeRunStatus::Partial,
+            &["tasks_failed"],
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE llm_models SET evaluation_status = $2, evaluation_reason = 'provider_failed', \
+               evaluation_error_class = 'bad_request', evaluation_run_id = $3 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(run.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    drop(conn);
+    // Start-up, as the worker role.
+    let reset = llm_models::requeue_changed_decision_models(&db.worker)
+        .await
+        .unwrap();
+    assert_eq!(reset, vec![m], "only the decision model evaluated as chat");
+    let e = status(&db, m).await;
+    assert_eq!(e.status, EvaluationStatus::Queued);
+    assert_eq!((e.reason, e.error_class), (None, None));
+    assert_eq!(
+        status(&db, chat).await.status,
+        EvaluationStatus::NotEvaluated
+    );
+    assert_eq!(
+        status(&db, engine).await.status,
+        EvaluationStatus::NotEvaluated
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM jobs WHERE kind = 'llm.evaluate'").await,
+        1,
+        "the evaluation job is kicked"
+    );
+    // A second start-up changes nothing.
+    assert!(
+        llm_models::requeue_changed_decision_models(&db.worker)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let out = evaluate_via_openrouter(&db).await;
+    assert_eq!(out["evaluated"], 1, "{out}");
+    assert_decision_only(&db, m).await;
+    assert!(fake.chat_calls().is_empty());
+    db.drop_db().await;
+}
+
+/// A model the provider's chat endpoint calls a decision model, unknown to the catalogue and not
+/// marked, ends `not_evaluated` / `decision_model` (no class), so the settings page asks the admin
+/// to mark it; that 400 counts against neither model nor connector health.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_providers_decision_model_answer_asks_for_the_mark() {
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(decider)).await;
+    let c = connector(&db, "openai_compat", &fake.base()).await;
+    let m = model(&db, c, "acme/unknown-decider", None).await;
+    queue(&db, &[m]).await;
+    let out = evaluate(&db, 1).await;
+    assert_eq!(out["not_evaluated"], 1, "{out}");
+    let e = status(&db, m).await;
+    assert_eq!(e.status, EvaluationStatus::NotEvaluated);
+    assert_eq!(e.reason, Some(EvaluationReason::DecisionModel));
+    assert_eq!(e.error_class, None);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM llm_model_health WHERE state <> 'healthy'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM llm_connector_health").await,
+        0
+    );
+    // The admin marks it (as `llm_models.update` does): reset, then evaluated on `/v1/systemone`.
+    sqlx::query("UPDATE llm_models SET marked_decision = true WHERE id = $1")
+        .bind(m)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        llm_models::requeue_changed_decision_models(&db.worker)
+            .await
+            .unwrap(),
+        vec![m]
+    );
+    let chat_before = fake.chat_calls().len();
+    let out = evaluate(&db, 1).await;
+    assert_eq!(out["evaluated"], 1, "{out}");
+    assert_decision_only(&db, m).await;
+    assert_eq!(
+        fake.chat_calls().len(),
+        chat_before,
+        "no chat call after the mark"
+    );
+    assert!(
+        fake.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.path == "/v1/systemone")
+    );
+    db.drop_db().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_decision_model_gets_the_decision_task_set() {
     let db = db_or_skip!();
-    let fake = Fake::start(Arc::new(competent_decider)).await;
+    let fake = Fake::start(Arc::new(decider)).await;
     let c = connector(&db, "openai_compat", &fake.base()).await;
     let m = model(&db, c, "marked-decider", None).await;
     sqlx::query("UPDATE llm_models SET marked_decision = true WHERE id = $1")
@@ -629,10 +910,10 @@ async fn a_decision_model_gets_the_decision_task_set() {
     assert_eq!(e.status, EvaluationStatus::Evaluated);
     assert_eq!(e.decision_version, Some(1));
     assert_eq!(
-        e.version,
-        Some(1),
-        "a marked chat model also serves chat groups"
+        e.version, None,
+        "a marked model is a decision model: no chat groups (§ 34.14, corrected 2026-12-21)"
     );
+    assert!(fake.chat_calls().is_empty());
     let run = repo::get_probe_run(&db.pool, e.run_id.unwrap())
         .await
         .unwrap()
@@ -785,5 +1066,71 @@ async fn kick_keeps_one_queued_job_and_one_follow_up() {
     assert_eq!(all.len(), 2, "{all:?}");
     assert_eq!(all[1].0.as_deref(), Some("llm.evaluate:next"));
     assert_eq!(all[1].1, "queued");
+    db.drop_db().await;
+}
+
+/// Records nothing (the scan's recorder writes `llm_calls`; not under test here).
+struct NullRecorder;
+
+#[async_trait::async_trait]
+impl llm::CallRecorder for NullRecorder {
+    async fn record(
+        &self,
+        _: app_core::repo::scans::NewLlmCall,
+        _: Option<(Value, Option<Value>)>,
+    ) -> Result<i64, llm::LlmError> {
+        Ok(1)
+    }
+}
+
+/// § 18 / § 34.14: the scan's decision layer resolves the configured decision model through the
+/// scan's model provider (`DbModelProvider`, as at scan start) and asks it through
+/// `LlmClient::decide`: for the owner's `typesafe/jev-1.16` on an OpenRouter connector that is
+/// `POST /api/v1/decisions`, never chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_scan_decision_layer_asks_the_decisions_endpoint() {
+    use worker::scan::models::{DbModelProvider, ModelProvider};
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(decider)).await;
+    let (_, m) = owners_model(&db, &fake).await;
+    sqlx::query(
+        "INSERT INTO agent_group_configs (agent_group, primary_model_id, decision_engine) \
+         VALUES ('decision', $1, 'systemone')",
+    )
+    .bind(m)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let provider = DbModelProvider {
+        keyring: Some(keyring()),
+        stack: StackAddresses::default(),
+        lookup: Some(Arc::new(Loopback)),
+    };
+    let snapshot = provider.snapshot(&db.worker, Uuid::new_v4()).await.unwrap();
+    let groups = provider.groups(&db.worker, &snapshot).await.unwrap();
+    let decision = groups
+        .iter()
+        .find(|g| g.group == AgentGroup::Decision)
+        .expect("decision group resolved");
+    assert_eq!(decision.models.len(), 1);
+    assert!(matches!(
+        decision.models[0].handle,
+        llm::ModelHandle::Decision(_)
+    ));
+    let client = llm::LlmClient::new(
+        groups,
+        Arc::new(llm::budget::InMemoryBudget::new(1_000_000, None)),
+        Arc::new(NullRecorder),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let (req, prompt) =
+        agents::probe::decision::decision_request(agents::probe::decision::DecisionTask::Reach);
+    let (resp, model) = client.decide(req, prompt).await.unwrap();
+    assert_eq!(model, m);
+    assert_eq!(resp.answers.len(), 2);
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/api/v1/decisions");
+    assert!(fake.chat_calls().is_empty());
     db.drop_db().await;
 }

@@ -38,6 +38,9 @@ async fn connector(admin: &mut Client, name: &str, kind: &str) -> Uuid {
         body["base_url"] = json!("https://ollama.example.com");
         body.as_object_mut().unwrap().remove("key");
     }
+    if kind == "anthropic" {
+        body["anthropic_version"] = json!("2023-06-01");
+    }
     let r = admin.call("llm_connectors.create", body).await;
     r.expect(200);
     r.json()["id"].as_str().unwrap().parse().unwrap()
@@ -548,6 +551,7 @@ async fn assignment_and_the_decision_model() {
     let m1 = id_of(&create_model(a, c, "model-one", Some(1)).await);
     let m2 = id_of(&create_model(a, c, "model-two", Some(1)).await);
     let m3 = id_of(&create_model(a, other, "model-three", Some(1)).await);
+    let m4 = id_of(&create_model(a, other, "model-four", Some(1)).await);
 
     // No proposal yet.
     let r = a.call("llm_assignment.get", json!({})).await;
@@ -571,18 +575,29 @@ async fn assignment_and_the_decision_model() {
     .await
     .expect_field(400, "agent_group", "decision_model_section");
 
-    // The decision model: only a decision model; marking needs JSON schema.
+    // The decision model: only a decision model; an ordinary chat model is refused.
     a.call("llm_decision_model.set", json!({"model_id": m1}))
         .await
         .expect_field(400, "model_id", "not_a_decision_model");
+    // § 34.14 (correction of 2026-12-21): marking makes it a decision model (no JSON schema
+    // needed: it is asked on the decision endpoint), and its evaluation is redone.
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'not_evaluated',            evaluation_reason = 'provider_failed', evaluation_error_class = 'bad_request'          WHERE id = $1",
+    )
+    .bind(m1)
+    .execute(&app.pool)
+    .await
+    .unwrap();
     let r = a
         .call(
             "llm_models.update",
-            json!({"id": m1, "patch": {"marked_decision": true}}),
+            json!({"id": m1, "patch": {"marked_decision": true, "supports_json_schema": false}}),
         )
         .await;
     r.expect(200);
     assert_eq!(r.json()["decision_source"], "manual");
+    assert_eq!(r.json()["evaluation"]["status"], "queued", "{}", r.text());
+    assert!(r.json()["evaluation"]["reason"].is_null());
     let r = a
         .call("llm_decision_model.set", json!({"model_id": m1}))
         .await;
@@ -597,7 +612,17 @@ async fn assignment_and_the_decision_model() {
     .fetch_one(&app.pool)
     .await
     .unwrap();
-    assert_eq!(engine, "structured_llm");
+    assert_eq!(
+        engine, "systemone",
+        "a decision model is asked on its decision endpoint"
+    );
+    // A decision model serves no chat group: refused as a hand edit.
+    a.call(
+        "agent_configs.put",
+        json!({"agent_group": "reporter", "primary_model_id": m1}),
+    )
+    .await
+    .expect_field(400, "primary_model_id", "wrong_model_kind");
     let r = a
         .call(
             "llm_models.update",
@@ -695,9 +720,13 @@ async fn assignment_and_the_decision_model() {
     )
     .await
     .expect_field(400, "groups", "decision_model_section");
-    // The admin swaps the backups: written as confirmed, recorded hand-picked.
+    // A decision model is never accepted in a chat group, not even from a stored proposal.
+    a.call("llm_assignment.apply", apply(ready.id, m2, vec![m1, m3]))
+        .await
+        .expect_field(400, "backup_model_ids", "wrong_model_kind");
+    // The admin changes the backups: written as confirmed, recorded hand-picked.
     let r = a
-        .call("llm_assignment.apply", apply(ready.id, m2, vec![m1, m3]))
+        .call("llm_assignment.apply", apply(ready.id, m2, vec![m4, m3]))
         .await;
     r.expect(200);
     let rep = r.json()["global"]
@@ -708,7 +737,7 @@ async fn assignment_and_the_decision_model() {
         .cloned()
         .unwrap();
     assert_eq!(rep["primary"]["id"], m2.to_string(), "{rep}");
-    assert_eq!(rep["backups"][0]["id"], m1.to_string(), "{rep}");
+    assert_eq!(rep["backups"][0]["id"], m4.to_string(), "{rep}");
     assert_eq!(rep["backups"][1]["id"], m3.to_string(), "{rep}");
     let summary: Value =
         sqlx::query_scalar("SELECT summary FROM audit_log WHERE action = 'llm_assignment.apply'")
@@ -776,5 +805,78 @@ async fn assignment_and_the_decision_model() {
         r.json()["decision_model"]["warning"],
         "not_a_decision_model"
     );
+    app.finish().await;
+}
+
+/// § 34.14 (correction of 2026-12-21), the owner's case: `typesafe/jev-1.16` on an
+/// `openai_compat` (OpenRouter) connector is a decision model by the catalogue, without a stored
+/// catalogue entry, without JSON schema and without a mark, and can be set as the decision model;
+/// a model the provider listing flags is one too; an anthropic model cannot be marked.
+#[tokio::test]
+async fn a_decision_model_on_an_ordinary_connector_is_settable() {
+    let Some(app) = app().await else { return };
+    let mut admin = setup_admin(&app).await;
+    let a = &mut admin.client;
+    let c = connector(a, "openrouter", "openai_compat").await;
+    let jev = id_of(&create_model(a, c, "typesafe/jev-1.16", Some(21_000)).await);
+    // As the owner's row: no catalogue entry, no tier, no JSON schema, evaluated as chat.
+    sqlx::query(
+        "UPDATE llm_models SET catalogue_entry = NULL, catalogue_version = NULL, tier = NULL,            tier_source = NULL, supports_json_schema = false, supports_tools = false,            evaluation_status = 'not_evaluated', evaluation_reason = 'provider_failed',            evaluation_error_class = 'bad_request' WHERE id = $1",
+    )
+    .bind(jev)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let r = a.call("llm_models.list", json!({"connector_id": c})).await;
+    r.expect(200);
+    let listed = r.json();
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == jev.to_string())
+        .cloned()
+        .unwrap();
+    assert_eq!(row["decision_source"], "catalogue", "{row}");
+    let r = a
+        .call("llm_decision_model.set", json!({"model_id": jev}))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["decision_source"], "catalogue");
+    assert!(r.json()["warning"].is_null());
+    let engine: String = sqlx::query_scalar(
+        "SELECT decision_engine FROM agent_group_configs          WHERE agent_group = 'decision' AND project_id IS NULL",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(engine, "systemone");
+
+    // A model only the provider's listing flags.
+    let flagged = id_of(&create_model(a, c, "acme/decider-2", Some(1)).await);
+    let mut listing = pm("acme/decider-2");
+    listing.extra = json!({"decision": true});
+    seed_list(&app, c, &[listing]).await;
+    let r = a
+        .call("llm_decision_model.set", json!({"model_id": flagged}))
+        .await;
+    r.expect(200);
+    assert_eq!(r.json()["decision_source"], "provider");
+
+    // An ordinary chat model is still refused.
+    let chat = id_of(&create_model(a, c, "openai/gpt-5.5", Some(1)).await);
+    a.call("llm_decision_model.set", json!({"model_id": chat}))
+        .await
+        .expect_field(400, "model_id", "not_a_decision_model");
+
+    // An anthropic connector has no decision endpoint: its models cannot be marked.
+    let an = connector(a, "anthropic", "anthropic").await;
+    let claude = id_of(&create_model(a, an, "claude-opus-5-5", Some(1)).await);
+    a.call(
+        "llm_models.update",
+        json!({"id": claude, "patch": {"marked_decision": true}}),
+    )
+    .await
+    .expect_field(400, "marked_decision", "no_decision_endpoint");
     app.finish().await;
 }

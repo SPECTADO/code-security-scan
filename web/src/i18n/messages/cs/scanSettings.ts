@@ -89,7 +89,9 @@ export const scanSettings: Record<keyof typeof en, string> = {
   "reasons2.model_disabled": "Vybraný model je vypnutý.",
   "reasons2.unknown_model": "Vybraný model neexistuje.",
   "reasons2.wrong_model_kind":
-    "Vybraný model patří ke konektoru nevhodného druhu pro tuto skupinu.",
+    "Vybraný model je rozhodovací, a slouží tedy jen v části rozhodovacího modelu, nebo jde o chatovací model tam, kde je potřeba rozhodovací.",
+  "reasons2.no_decision_endpoint":
+    "Tento poskytovatel nemá rozhodovací rozhraní, jeho modely proto nemohou být rozhodovací.",
   "reasons2.not_openrouter": "Ceny lze importovat jen z konektoru OpenRouter.",
   "reasons2.section_not_allowed": "Žádost o změnu se nesmí týkat této sekce.",
   "reasons2.duplicate_id": "Dvě položky mají stejné id.",

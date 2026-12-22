@@ -7,9 +7,10 @@
 //! - `decision.suspicion`: a 0-4 suspicion score for three units whose order is known; correct
 //!   when the order is kept (U1 above U3, and U1 >= U2 >= U3).
 //!
-//! A System One engine answers through decision questions (probabilities; for `suspicion` the
-//! probability that a unit is suspicious takes the place of the score); every other decision
-//! model answers through the structured schema. Scoring as the other probe tasks (§ 30.7):
+//! A decision model (§ 34.14, whatever its connector kind) answers through decision questions on
+//! its provider's decision endpoint (probabilities; for `suspicion` the probability that a unit
+//! is suspicious takes the place of the score); the structured schema is kept for a chat model in
+//! a `structured_llm` row written before decision models were recognised per model. Scoring as the other probe tasks (§ 30.7):
 //! schema valid 40, correct 50, within the output cap 10; `passed` from 60.
 
 use std::time::Instant;
@@ -212,7 +213,8 @@ pub async fn run_chat(client: &LlmClient, model_id: Uuid, task: DecisionTask) ->
     }
 }
 
-/// Runs one decision task on a System One engine (the client's `decision` group holds it).
+/// Runs one decision task on a decision engine (the client's `decision` group holds it; asked on
+/// the provider's decision endpoint, § 34.14).
 pub async fn run_systemone(client: &LlmClient, task: DecisionTask) -> TaskResult {
     let started = Instant::now();
     let (req, prompt) = decision_request(task);

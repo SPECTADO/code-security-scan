@@ -86,6 +86,8 @@ export const llmx = {
   "llmx.er_cancelled": "Cancelled",
   "llmx.er_no_applicable_group": "No agent group can use this model",
   "llmx.er_internal_error": "The evaluation failed inside this system",
+  "llmx.er_decision_model":
+    "The provider says this is a decision model. Mark it as a decision model to evaluate it as one",
 
   "llmx.act_enter_price": "Enter price",
   "llmx.act_reevaluate": "Re-evaluate",
@@ -240,6 +242,7 @@ export const llmx = {
   "llmx.dec_pick_catalogue": "recognised by the catalogue",
   "llmx.dec_pick_connector": "served by a decision engine",
   "llmx.dec_pick_manual": "marked by hand",
+  "llmx.dec_pick_provider": "marked by the provider's model list",
   "llmx.dec_pick_note":
     "A model is missing here? Open it in the list of models and mark it as a decision model. It is then evaluated with decision tasks.",
 
