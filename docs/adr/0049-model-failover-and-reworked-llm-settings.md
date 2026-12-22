@@ -96,3 +96,20 @@ Now:
   against model or connector health.
 - New `decision` rows always use the decision endpoint; `structured_llm` remains only for rows
   written before.
+
+## Correction (2026-12-22)
+Decided by the project owner (bug report) and implemented the same day.
+
+The recognition sources above missed a decision model served by Ollama: `GET /api/tags` carries no
+capabilities, so the provider listing never flagged it (the model `laya` ended `not_evaluated` /
+`no_applicable_group`). The Ollama listing now also asks `POST /api/show` per model and treats the
+capability `decision` as the provider's flag (the same `extra.decision` as OpenRouter's `decisions`
+output modality); models whose capabilities are known and include neither `completion` nor
+`decision` are not listed. The catalogue gains the `laya` family. A model imported earlier is
+picked up by the next listing (connector refresh), which resets and queues its evaluation.
+
+## Amended by ADR 0057 (2026-12-22)
+Models that are out for good (provider disabled or deleted, model deleted, `insufficient_credit`,
+`auth`, `model_not_found`) are now taken out of the global assignment and the decision model
+setting, with a recorded note per place; a new proposal is needed. Models out for a time stay in
+their places. The settings page has three tabs. See ADR 0057 and `docs/design/stage2.md` § 34.29.

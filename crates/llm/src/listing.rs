@@ -24,7 +24,7 @@ use app_core::domain::ModelListError;
 use app_core::llm_setup::import::{clean_text, name_ok};
 use app_core::repo::llm_connectors::LlmConnectorRow;
 use app_core::repo::llm_models::Prices;
-use app_core::repo::llm_setup::ProviderModel;
+use app_core::repo::llm_setup::{DECISION_EXTRA_KEY, ProviderModel};
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -42,6 +42,9 @@ pub const MAX_MODELS: usize = app_core::repo::llm_setup::MAX_PROVIDER_MODELS;
 pub const MAX_PAGES: usize = 10;
 /// Most Ollama models asked for details (`/api/show`).
 pub const MAX_OLLAMA_SHOW: usize = 50;
+/// The `/api/show` capability of a decision model (a model that answers on the decision endpoint,
+/// § 34.14).
+const DECISION_CAPABILITY: &str = "decision";
 /// Longest display name kept.
 pub const MAX_DISPLAY: usize = 200;
 /// Largest `extra` object kept, bytes (the table's CHECK is 4096).
@@ -496,12 +499,36 @@ fn apply_show(m: &mut ProviderModel, show: &Value) -> bool {
         .get("capabilities")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).collect());
-    if let Some(caps) = &caps {
-        if caps.contains(&"embedding") && !caps.contains(&"completion") {
+    let mut extra = m.extra.as_object().cloned().unwrap_or_default();
+    if let Some(caps) = caps.as_ref().filter(|c| !c.is_empty()) {
+        // Known capabilities with neither text completion nor decisions (embedding, reranking,
+        // ...): not a model an agent can talk to.
+        if !caps.contains(&"completion") && !caps.contains(&DECISION_CAPABILITY) {
             return false;
         }
         m.supports_tools = Some(caps.contains(&"tools"));
+        let list: Vec<Value> = caps
+            .iter()
+            .take(16)
+            .filter_map(|c| short(Some(&Value::String((*c).to_owned()))))
+            .collect();
+        extra.insert("capabilities".into(), Value::Array(list));
+        if caps.contains(&DECISION_CAPABILITY) {
+            extra.insert(DECISION_EXTRA_KEY.into(), Value::Bool(true));
+        }
     }
+    for (key, ptr) in [
+        ("family", "/details/family"),
+        ("parameter_size", "/details/parameter_size"),
+        ("quantization_level", "/details/quantization_level"),
+    ] {
+        if !extra.contains_key(key)
+            && let Some(v) = short(show.pointer(ptr))
+        {
+            extra.insert(key.into(), v);
+        }
+    }
+    m.extra = extra_of(extra);
     if let Some(info) = show.get("model_info").and_then(Value::as_object) {
         let arch = info
             .get("general.architecture")
@@ -1080,6 +1107,91 @@ mod tests {
             .await
             .unwrap();
         assert!(l.models.is_empty(), "embedding-only models are dropped");
+    }
+
+    #[tokio::test]
+    async fn ollama_show_capabilities_flag_decision_models() {
+        // /api/tags knows nothing about the model (empty details); /api/show does.
+        let show = json!({"capabilities": ["decision"],
+                          "details": {"family": "laya", "parameter_size": "421.28M", "runner": "mlx"},
+                          "model_info": {"general.architecture": "laya"}});
+        let f = fake(vec![
+            (
+                "/api/tags",
+                200,
+                json!({"models": [{"name": "laya:latest", "details": {}}]}).to_string(),
+            ),
+            ("/api/show", 200, show.to_string()),
+        ])
+        .await;
+        let l = list_models(&handle(LlmConnectorKind::Ollama, &f.base))
+            .await
+            .unwrap();
+        assert_eq!(l.models.len(), 1);
+        let x = &l.models[0].extra;
+        assert!(app_core::repo::llm_setup::provider_decision(x));
+        assert_eq!(x["capabilities"], json!(["decision"]));
+        assert_eq!(x["family"], "laya");
+        assert_eq!(x["parameter_size"], "421.28M");
+
+        // A chat model is not flagged; its capabilities are kept.
+        let show = json!({"capabilities": ["completion", "tools", "thinking"]});
+        let f = fake(vec![
+            (
+                "/api/tags",
+                200,
+                json!({"models": [{"name": "qwen3:8b"}]}).to_string(),
+            ),
+            ("/api/show", 200, show.to_string()),
+        ])
+        .await;
+        let l = list_models(&handle(LlmConnectorKind::Ollama, &f.base))
+            .await
+            .unwrap();
+        assert!(!app_core::repo::llm_setup::provider_decision(
+            &l.models[0].extra
+        ));
+        assert_eq!(
+            l.models[0].extra["capabilities"],
+            json!(["completion", "tools", "thinking"])
+        );
+
+        // Known capabilities without completion or decision: not a model for agents.
+        let f = fake(vec![
+            (
+                "/api/tags",
+                200,
+                json!({"models": [{"name": "rerank:1"}]}).to_string(),
+            ),
+            (
+                "/api/show",
+                200,
+                json!({"capabilities": ["rerank"]}).to_string(),
+            ),
+        ])
+        .await;
+        let l = list_models(&handle(LlmConnectorKind::Ollama, &f.base))
+            .await
+            .unwrap();
+        assert!(l.models.is_empty());
+
+        // A failed show keeps the model as listed by tags.
+        let f = fake(vec![
+            (
+                "/api/tags",
+                200,
+                json!({"models": [{"name": "laya:latest"}]}).to_string(),
+            ),
+            ("/api/show", 500, "{}".into()),
+        ])
+        .await;
+        let l = list_models(&handle(LlmConnectorKind::Ollama, &f.base))
+            .await
+            .unwrap();
+        assert_eq!(l.models.len(), 1);
+        assert!(!app_core::repo::llm_setup::provider_decision(
+            &l.models[0].extra
+        ));
     }
 
     #[tokio::test]

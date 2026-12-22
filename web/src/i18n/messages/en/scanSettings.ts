@@ -312,4 +312,7 @@ export const scanSettings = {
   "scan_settings.time_zone": "Time zone",
   "scan_settings.time_zone_help": "An IANA name such as Europe/Prague or UTC.",
   "scan_settings.use_browser_tz": "Use {tz}",
+  "reasons2.out_of_rotation":
+    "This model is out of rotation for good (the provider refuses it). Put it back first or choose another model.",
+  "reasons2.used_by_project_override": "A project's own model configuration still uses it.",
 } as const;

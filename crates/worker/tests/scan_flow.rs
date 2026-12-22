@@ -1200,8 +1200,8 @@ async fn a_full_scan_stops_when_the_provider_refuses_for_credit_and_its_continua
     let (_, partial, _, _) = scan_end(&db, scan).await;
     assert!(partial.contains(&"tasks_failed".to_owned()), "{partial:?}");
 
-    // § 34.8: while the only model of the needed groups is out for a hard refusal, a start is
-    // refused (`models_out_of_rotation`) ...
+    // § 34.29: the refusal took the only model out of every global place (seven open removals),
+    // so a start is refused: the groups have no usable model ...
     let block = app_core::availability::model_block(
         &db.pool,
         project,
@@ -1213,12 +1213,20 @@ async fn a_full_scan_stops_when_the_provider_refuses_for_credit_and_its_continua
     assert!(
         matches!(
             block,
-            Some(app_core::availability::ModelBlock::ModelsOutOfRotation(_))
+            Some(app_core::availability::ModelBlock::NoUsableModels(_))
         ),
         "{block:?}"
     );
-    // ... until an admin tops up the credit and puts the connector back; then the continuation
-    // calls the provider again.
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM llm_assignment_removals \
+          WHERE resolved_at IS NULL AND reason = 'insufficient_credit'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(open, 7);
+    // ... until an admin tops up the credit, puts the connector back (which returns no model to
+    // its places) and assigns the model again; then the continuation calls the provider again.
     models.behaviour.top_up();
     let admin = seed_admin(&db).await;
     let mut c = db.pool.acquire().await.unwrap();
@@ -1232,6 +1240,27 @@ async fn a_full_scan_stops_when_the_provider_refuses_for_credit_and_its_continua
     .unwrap()
     .expect("was out");
     drop(c);
+    assert!(
+        app_core::availability::model_block(
+            &db.pool,
+            project,
+            app_core::domain::ScanKind::Full,
+            false
+        )
+        .await
+        .unwrap()
+        .is_some(),
+        "put back does not restore the places"
+    );
+    sqlx::query(
+        "INSERT INTO agent_group_configs (project_id, agent_group, primary_model_id) \
+         SELECT NULL, g, $1 FROM unnest(ARRAY['mapping', 'planner', 'first_pass', \
+           'hunters', 'critic', 'reporter', 'test_writer']) AS g",
+    )
+    .bind(models.model.id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(
         app_core::availability::model_block(
             &db.pool,

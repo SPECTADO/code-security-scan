@@ -484,6 +484,38 @@ export interface DiscardAssignmentParams {
   proposal_id: Uuid;
 }
 
+/** Why a model left a place of the global assignment: it is out for good (§ 34.29). */
+export type RemovalReason =
+  | "provider_disabled"
+  | "provider_deleted"
+  | "model_deleted"
+  | "insufficient_credit"
+  | "auth"
+  | "model_not_found";
+/** The place a removed model had in its group. */
+export type AssignmentPlace = "primary" | "backup_1" | "backup_2" | "ensemble";
+
+/** A place of the global assignment (or the global decision model) that lost its model and that
+ * no person has written since (§ 34.29.2). Names are snapshots; ids are `null` once deleted;
+ * `removed_by = null`: removed by the system. */
+export interface AssignmentRemoval {
+  id: Uuid;
+  agent_group: AgentGroup;
+  place: AssignmentPlace;
+  model_id: Uuid | null;
+  model_name: string;
+  connector_id: Uuid | null;
+  connector_name: string;
+  reason: RemovalReason;
+  removed_at: Timestamp;
+  removed_by: UserRef | null;
+}
+
+/** `llm_assignment.removals`: the open removals, newest first, at most 200. */
+export interface AssignmentRemovals {
+  removals: AssignmentRemoval[];
+}
+
 /** Models per evaluation state (§ 34.12); `missing` = enabled, priced and never evaluated. */
 export interface EvaluationCounts {
   none: number;

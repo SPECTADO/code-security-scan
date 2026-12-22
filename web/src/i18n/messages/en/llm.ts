@@ -115,7 +115,7 @@ export const llm = {
   "llm.delete_model_title": "Delete model {name}?",
   "llm.delete_model_text": "The model is removed from this connector.",
   "llm.delete_model_conflict":
-    "An agent group configuration references this model. Remove it from the groups first.",
+    "A project's own configuration still uses this model. Change it in that project first. Nothing was deleted.",
   "llm.import_prices": "Import prices",
   "llm.import_started": "Price import started. Prices appear here when the worker has finished.",
   "llm.import_failed": "The price import could not be started.",

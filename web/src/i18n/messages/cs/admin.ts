@@ -367,6 +367,8 @@ export const admin: Record<keyof typeof en, string> = {
   "admin.audit.action.llm_assignment.discard": "Návrh přidělení modelů zahozen",
   "admin.audit.action.llm_assignment.auto_propose": "Navrženo lepší přidělení modelů",
   "admin.audit.action.llm_decision_model.set": "Rozhodovací model nastaven",
+  "admin.audit.action.llm_assignment.remove": "Modely odebrány z přiřazení",
+  "admin.audit.action.llm_connector.clear_failure": "Chyba poskytovatele vynulována",
   "admin.audit.action.project.profile_refresh": "Vyžádáno obnovení profilu projektu",
   "admin.audit.action.project.profile_cancel": "Běh profilu projektu zrušen",
   "admin.audit.action.project.profile_model_run": "Profil projektu popsán modelem",

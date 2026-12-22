@@ -16,6 +16,7 @@ use api_types::llm::{
     ModelHealth, UpdateLlmConnectorParams, UpdateLlmConnectorRequest, UpdateLlmModelParams,
     UpdateLlmModelRequest,
 };
+use api_types::llm_setup::RemovalReason;
 use api_types::ws::stage2_events as ev;
 use api_types::{IdParams, NoParams, OkResponse};
 use app_core::audit::{self, AuditEvent};
@@ -30,6 +31,7 @@ use app_core::repo::llm_connectors::{self, LlmConnectorPatch, LlmConnectorRow, N
 use app_core::repo::llm_models::{
     self, HealthFlags, LlmModelPatch, LlmModelRow, NewLlmModel, Prices,
 };
+use app_core::repo::llm_removals;
 use app_core::repo::llm_setup::{self as setup_repo, LlmSettingsRow};
 use app_core::secrets::{self, SecretPurpose};
 use app_core::{AppError, AppResult, RequestContext};
@@ -90,6 +92,7 @@ fn connector_dto(
         enabled: r.enabled,
         model_count: r.model_count,
         last_failure,
+        failure_cleared_at: r.failure_cleared_at,
         // § 34.3: from `llm_connector_health` (admin view, with the provider's sanitised text).
         health: app_core::repo::llm_health::connector_health(health.connectors.get(&r.id), |id| {
             user_ref(users, Some(id))
@@ -100,7 +103,10 @@ fn connector_dto(
     }
 }
 
-async fn connector_view(state: &AppState, r: &LlmConnectorRow) -> AppResult<LlmConnector> {
+pub(crate) async fn connector_view(
+    state: &AppState,
+    r: &LlmConnectorRow,
+) -> AppResult<LlmConnector> {
     let health = app_core::repo::llm_health::snapshot(&state.pool).await?;
     let back_by = health.connectors.get(&r.id).and_then(|h| h.back_by);
     let users = user_refs(&state.pool, [r.created_by, back_by]).await?;
@@ -311,18 +317,35 @@ pub async fn connectors_create(
 }
 
 /// Whether an update needs a recent step-up: a key is sent (set or removed), the endpoint is
-/// redirected (`base_url` or `kind` sent) or private networks are turned on (§ 4.8, § 21.1).
+/// redirected (`base_url` or `kind` sent), private networks are turned on (§ 4.8, § 21.1), or
+/// the connector is disabled (`enabled: false` empties its places like a delete, § 34.29.4).
 /// It fires whenever such a field is sent, even with the stored value (WP1 gate).
 pub(crate) fn update_needs_step_up(p: &UpdateLlmConnectorRequest) -> bool {
     p.key.is_some()
         || p.base_url.is_some()
         || p.kind.is_some()
         || p.allow_private_network == Some(true)
+        || p.enabled == Some(false)
+}
+
+/// Writes the events of a removal from the global assignment (§ 34.29.9) with the API's
+/// in-process delivery.
+pub(crate) async fn removal_events(
+    state: &AppState,
+    conn: &mut PgConnection,
+    removed: &llm_removals::Removed,
+) -> AppResult<Vec<crate::state::PendingEvent>> {
+    let mut pending = Vec::new();
+    for (name, data) in removed.events() {
+        pending.push(state.notify(conn, name, None, data).await?);
+    }
+    Ok(pending)
 }
 
 /// `llm_connectors.update` — admin, +reauth if key is sent, allow_private_network is turned on,
-/// or base_url/kind change. Changing `base_url` or `kind` clears the stored key unless a new key
-/// is sent.
+/// base_url/kind change, or `enabled: false` is sent. Changing `base_url` or `kind` clears the
+/// stored key unless a new key is sent. Disabling an enabled connector takes its models out of
+/// the global assignment (reason `provider_disabled`, § 34.29.4) in the same transaction.
 pub async fn connectors_update(
     state: &AppState,
     who: &Authenticated,
@@ -392,6 +415,10 @@ pub async fn connectors_update(
     let redirected = base_url != current.base_url || kind != current.kind;
 
     let mut tx = state.pool.begin().await?;
+    if req.enabled == Some(false) {
+        // § 34.29.3: the assignment lock before the connector row.
+        llm_removals::lock_assignment(&mut tx).await?;
+    }
     let key = match &req.key {
         Some(Some(k)) => Some(Some(seal_key(&mut tx, state, k).await?)),
         Some(None) => Some(None),
@@ -427,13 +454,33 @@ pub async fn connectors_update(
         after.insert("key_replaced".into(), true.into());
     }
     let mut pending = Vec::new();
+    let removed = if change.before.enabled && !change.after.enabled {
+        let models = llm_removals::models_of_connector(&mut tx, p.id).await?;
+        let removed = llm_removals::remove_models(
+            &mut tx,
+            ctx,
+            &models,
+            RemovalReason::ProviderDisabled,
+            &who.actor(),
+            Some(p.id),
+        )
+        .await?;
+        pending.extend(removal_events(state, &mut tx, &removed).await?);
+        Some(removed)
+    } else {
+        None
+    };
     if !after.is_empty() {
+        let mut summary = json!({ "before": before, "after": after });
+        if let Some(r) = &removed {
+            summary["removed_places"] = r.places.len().into();
+        }
         audit::record(
             &mut *tx,
             ctx,
             &AuditEvent::new(who.actor(), actions::LLM_CONNECTOR_UPDATE)
                 .target("llm_connector", p.id)
-                .summary(json!({ "before": before, "after": after })),
+                .summary(summary),
         )
         .await?;
         pending.push(
@@ -452,8 +499,10 @@ pub async fn connectors_update(
     connector_view(state, &change.after).await
 }
 
-/// `llm_connectors.delete` — admin+reauth. `conflict` while a group configuration references
-/// one of its models; the trigger deletes the key.
+/// `llm_connectors.delete` — admin+reauth. `conflict` (`used_by_project_override`) while a
+/// project override uses one of its models; otherwise its models leave the global assignment
+/// (reason `provider_deleted`, § 34.29.4) and the connector is deleted, in one transaction; the
+/// trigger deletes the key.
 pub async fn connectors_delete(
     state: &AppState,
     who: &Authenticated,
@@ -466,27 +515,34 @@ pub async fn connectors_delete(
     let row = llm_connectors::get(&state.pool, p.id)
         .await?
         .ok_or_else(AppError::not_found)?;
-    if !llm_connectors::delete(&mut tx, p.id).await? {
+    let Some(removed) = llm_connectors::delete(&mut tx, ctx, p.id, &who.actor()).await? else {
         return Err(AppError::not_found());
-    }
+    };
     audit::record(
         &mut *tx,
         ctx,
         &AuditEvent::new(who.actor(), actions::LLM_CONNECTOR_DELETE)
             .target("llm_connector", p.id)
-            .summary(json!({ "before": connector_fields(&row), "after": null })),
+            .summary(json!({
+                "before": connector_fields(&row),
+                "after": null,
+                "removed_places": removed.places.len(),
+            })),
     )
     .await?;
-    let pending = state
-        .notify(
-            &mut tx,
-            ev::LLM_CONNECTOR_DELETED,
-            None,
-            json!({ "connector_id": p.id }),
-        )
-        .await?;
+    let mut pending = removal_events(state, &mut tx, &removed).await?;
+    pending.push(
+        state
+            .notify(
+                &mut tx,
+                ev::LLM_CONNECTOR_DELETED,
+                None,
+                json!({ "connector_id": p.id }),
+            )
+            .await?,
+    );
     tx.commit().await?;
-    state.emit([pending]);
+    state.emit(pending);
     Ok(OkResponse::OK)
 }
 
@@ -703,7 +759,8 @@ fn model_fields(m: &LlmModelRow) -> Map<String, Value> {
     }
 }
 
-/// `llm_models.list` — admin; `not_found` for an unknown connector.
+/// `llm_models.list` — admin; `not_found` for an unknown connector, `[]` for a disabled one
+/// (§ 34.29.1: its models leave the list until the provider is enabled again).
 pub async fn models_list(
     state: &AppState,
     who: &Authenticated,
@@ -711,9 +768,12 @@ pub async fn models_list(
     p: LlmModelListQuery,
 ) -> AppResult<Vec<LlmModel>> {
     who.require_admin()?;
-    llm_connectors::get(&state.pool, p.connector_id)
+    let connector = llm_connectors::get(&state.pool, p.connector_id)
         .await?
         .ok_or_else(AppError::not_found)?;
+    if !connector.enabled {
+        return Ok(Vec::new());
+    }
     let rows = llm_models::list_for_connector(&state.pool, p.connector_id).await?;
     model_views(&state.pool, &rows).await
 }
@@ -1018,7 +1078,9 @@ pub async fn models_update(
         .remove(0))
 }
 
-/// `llm_models.delete` — admin; `conflict` while a group configuration references it.
+/// `llm_models.delete` — admin; `conflict` (`used_by_project_override`) while a project override
+/// uses it; otherwise it leaves the global assignment (reason `model_deleted`, § 34.29.4) and is
+/// deleted, in one transaction.
 pub async fn models_delete(
     state: &AppState,
     who: &Authenticated,
@@ -1030,27 +1092,34 @@ pub async fn models_delete(
         .await?
         .ok_or_else(AppError::not_found)?;
     let mut tx = state.pool.begin().await?;
-    if !llm_models::delete(&mut tx, p.id).await? {
+    let Some(removed) = llm_models::delete(&mut tx, ctx, p.id, &who.actor()).await? else {
         return Err(AppError::not_found());
-    }
+    };
     audit::record(
         &mut *tx,
         ctx,
         &AuditEvent::new(who.actor(), actions::LLM_MODEL_DELETE)
             .target("llm_model", p.id)
-            .summary(json!({ "before": model_fields(&row), "after": null })),
+            .summary(json!({
+                "before": model_fields(&row),
+                "after": null,
+                "removed_places": removed.places.len(),
+            })),
     )
     .await?;
-    let pending = state
-        .notify(
-            &mut tx,
-            ev::LLM_MODEL_UPDATED,
-            None,
-            json!({ "connector_id": row.connector_id, "model_id": p.id }),
-        )
-        .await?;
+    let mut pending = removal_events(state, &mut tx, &removed).await?;
+    pending.push(
+        state
+            .notify(
+                &mut tx,
+                ev::LLM_MODEL_UPDATED,
+                None,
+                json!({ "connector_id": row.connector_id, "model_id": p.id }),
+            )
+            .await?,
+    );
     tx.commit().await?;
-    state.emit([pending]);
+    state.emit(pending);
     Ok(OkResponse::OK)
 }
 
@@ -1120,11 +1189,17 @@ mod tests {
                 allow_private_network: Some(true),
                 ..Default::default()
             },
+            // § 34.29.4: disabling empties the provider's places like a delete.
+            UpdateLlmConnectorRequest {
+                enabled: Some(false),
+                ..Default::default()
+            },
         ] {
             assert!(update_needs_step_up(&p), "{p:?}");
         }
         let off = UpdateLlmConnectorRequest {
             allow_private_network: Some(false),
+            enabled: Some(true),
             name: Some("x".into()),
             ..Default::default()
         };

@@ -1269,6 +1269,11 @@ pub async fn assignment_apply(
         super::agent_configs::validate(put, &models)?;
     }
     let mut tx = pool.begin().await?;
+    // § 34.29.5: the assignment lock, then the health of every model it places.
+    app_core::repo::llm_removals::lock_assignment(&mut tx).await?;
+    for put in &params {
+        super::agent_configs::refuse_out_of_rotation(&mut tx, put).await?;
+    }
     if !repo::mark_applied(&mut tx, prop.id, who.user.id).await? {
         return Err(AppError::conflict("the proposal is not ready"));
     }
@@ -1330,6 +1335,14 @@ pub async fn assignment_apply(
             .collect();
         applied.push(json!({ "agent_group": put.agent_group, "seats": seats }));
     }
+    // § 34.29.2: applying a proposal resolves the open removals of the groups it writes.
+    app_core::repo::llm_removals::resolve(
+        &mut tx,
+        &groups,
+        who.user.id,
+        api_types::llm_setup::RemovalResolvedVia::ProposalApplied,
+    )
+    .await?;
     audit::record(
         &mut *tx,
         ctx,
@@ -1380,7 +1393,16 @@ pub async fn decision_model_set(
     match p.model_id {
         None => {
             let mut tx = pool.begin().await?;
+            app_core::repo::llm_removals::lock_assignment(&mut tx).await?;
             let removed = agent_configs::delete_global(&mut tx, AgentGroup::Decision).await?;
+            // § 34.29.2: confirming "none" resolves an open removal of the decision model.
+            let resolved = app_core::repo::llm_removals::resolve(
+                &mut tx,
+                &[AgentGroup::Decision],
+                who.user.id,
+                api_types::llm_setup::RemovalResolvedVia::DecisionModelSet,
+            )
+            .await?;
             audit::record(
                 &mut *tx,
                 ctx,
@@ -1392,11 +1414,20 @@ pub async fn decision_model_set(
                     })),
             )
             .await?;
-            let pending = state
-                .notify(&mut tx, ev::AGENT_CONFIG_UPDATED, None, json!({}))
-                .await?;
+            let mut pending = vec![
+                state
+                    .notify(&mut tx, ev::AGENT_CONFIG_UPDATED, None, json!({}))
+                    .await?,
+            ];
+            if resolved > 0 {
+                pending.push(
+                    state
+                        .notify(&mut tx, ev::LLM_ASSIGNMENT_UPDATED, None, json!({}))
+                        .await?,
+                );
+            }
             tx.commit().await?;
-            state.emit([pending]);
+            state.emit(pending);
         }
         Some(id) => {
             let m = Models::load(pool, &[id]).await?;

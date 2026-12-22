@@ -6125,10 +6125,16 @@ is newer than the last apply. Nothing is written to `agent_group_configs` until 
   chat endpoint and decision models on its decision endpoint): `connector` (a `systemone`
   connector), `catalogue` (the stored catalogue tier `decision`, or the compiled-in catalogue
   matches the model name to a `decision` entry at read time: `typesafe/jev-*`, `liquid/d1.2*`,
-  `cloudflare/clef-flash*`, `inception/mercury-decide*`, `nimble`, `tev1`), `provider` (the
+  `cloudflare/clef-flash*`, `inception/mercury-decide*`, `nimble`, `tev1`, `laya`), `provider` (the
   connector's stored listing flags it: OpenRouter's `GET /models?output_modalities=decisions`,
   `architecture.output_modalities` containing `decisions`, kept as
-  `llm_provider_models.extra.decision`), or `manual` (`marked_decision = true`, set by the admin
+  `llm_provider_models.extra.decision`; **2026-12-22:** for an `ollama` connector the listing asks
+  `POST /api/show` per model after `GET /api/tags` (at most 50, two at a time; a failed call keeps
+  the model as `/api/tags` lists it) and a `capabilities` list containing `decision` sets the same
+  `extra.decision` flag, because `/api/tags` carries no capabilities; `extra.capabilities` and,
+  when `/api/tags` lacks them, `family`, `parameter_size` and `quantization_level` are stored too. A model whose
+  capabilities are known and contain neither `completion` nor `decision` (embedding, reranking)
+  is not listed, so it is never offered to an agent group), or `manual` (`marked_decision = true`, set by the admin
   with `llm_models.update`; refused for an `anthropic` connector, `no_decision_endpoint`). Only
   such models are offered and accepted for the decision section, and a decision model is never
   offered or accepted in any other group (`decision_engine_only` in the proposal,
@@ -6270,7 +6276,8 @@ level, a person must see what happened"):
 - **Partial reasons** as today (`llm_refused`, `llm_unreachable`), and the failures table of § 33.7
   (provider message for global admins only). Admins get a link to the LLM settings.
 
-**LLM settings** (`/admin/llm`, admin), one page, four sections:
+**LLM settings** (`/admin/llm`, admin), one page, four sections (since § 34.29, ADR 0057: three
+tabs, and models out for good leave the assignment):
 
 1. **Providers:** name, kind, health badge with reason and time, last failure, model count,
    "List models", "Put back into rotation" when out.
@@ -6841,6 +6848,504 @@ only the short backoff (up to 2 s, then up to 4 s), so a per-minute limit can ma
 row give up within seconds and take a single-model group out for 10 minutes. The masking also
 hides the word after `key:` or `token:` when it is not a secret ("Missing required key:
 messages"). Both are recorded in ADR 0055 for the owner to confirm.
+
+### 34.29 Three tabs, removals from the assignment, reset error (ADR 0057, D33)
+
+Design step of 2026-12-22 (Claude). Binding: D33 (`BRIEF.md`), ADR 0057, which amends ADR 0049.
+The owner approved sample screens of the page (three tabs, provider boxes, filters, emptied places
+with a note) against `web/mock`; this subsection is the server contract for them and the contract
+for two builders, "backend" and "web" (§ 34.29.10). A builder who needs a change to it stops and
+asks.
+
+#### 34.29.1 What changes
+
+- **Out for good leaves the assignment.** Six triggers remove a model from every place of the
+  **global** assignment (`agent_group_configs` rows with `project_id IS NULL`: primary, backups,
+  ensemble) and from the global decision model row: provider disabled, provider deleted, model
+  deleted, and a hard refusal that takes the model's provider (`insufficient_credit`, `auth`) or
+  the model itself (`model_not_found`) out of rotation. Each removed place is recorded and shown in
+  the emptied place until a person writes that group again.
+- **Out for a time stays.** `out_soft` (soft failures, rate limit) and a trial after it leave the
+  model in its place; failover skips it as § 34.7 says. The page shows it greyed with "Out of
+  rotation until HH:MM".
+- **Reset error.** A provider's past error label can be cleared (`llm_connectors.clear_failure`);
+  putting a provider back into rotation clears it too.
+- **Models of a disabled provider** are no longer returned by `llm_models.list`. Enabling the
+  provider again returns them to the list, never to their old places.
+- **Deleting is no longer blocked by the global assignment**; a project override still blocks it.
+
+Facts from the code (2026-12-22) that this builds on:
+
+- `llm_connectors.delete` (admin + step-up) refuses with `conflict` ("a model of this connector is
+  used by an agent group configuration") while **any** `agent_group_configs` row, global or project
+  override, uses one of the connector's models as primary, backup or ensemble member
+  (`repo::llm_connectors::delete`). `llm_models.delete` (admin, no step-up) is refused through the
+  `ON DELETE RESTRICT` foreign keys of the three chain columns, mapped to `conflict`; an ensemble
+  reference has no foreign key. Project-override references keep blocking both (below); global
+  references are removed instead, and the ensemble is now checked for models too.
+- `llm_connectors.update {enabled: false}` needs no step-up today and leaves every place as it is.
+  A running scan's resolved groups drop the models of a disabled connector only on a replica that
+  builds the scan's client after the change (`worker::scan::models::groups`).
+- `LlmConnector.last_failure` is derived from `llm_calls` (the newest failed call with a class,
+  § 33.8); `llm_calls` is append-only, so a reset cannot delete it, only hide it.
+- `agent_configs.put` and `llm_assignment.apply` share `validate_rules`, which already refuses a
+  deleted model (`unknown_model`) and a disabled model or connector (`model_disabled`); they accept
+  a model that is `out_hard`.
+
+#### 34.29.2 Data model (migration `20261222000021_assignment_removals_and_reset_error.sql`)
+
+```sql
+CREATE TABLE llm_assignment_removals (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  agent_group     text NOT NULL,      -- AgentGroup values (CHECK)
+  place           text NOT NULL CHECK (place IN ('primary','backup_1','backup_2','ensemble')),
+  model_id        uuid NULL REFERENCES llm_models ON DELETE SET NULL,
+  model_name      text NOT NULL,      -- snapshot at removal (1..200 characters)
+  connector_id    uuid NULL REFERENCES llm_connectors ON DELETE SET NULL,
+  connector_name  text NOT NULL,      -- snapshot at removal (1..128 characters)
+  reason          text NOT NULL CHECK (reason IN ('provider_disabled','provider_deleted',
+                    'model_deleted','insufficient_credit','auth','model_not_found')),
+  removed_at      timestamptz NOT NULL DEFAULT now(),
+  removed_by      uuid NULL REFERENCES users ON DELETE SET NULL,  -- NULL: the system
+  resolved_at     timestamptz NULL,
+  resolved_by     uuid NULL REFERENCES users ON DELETE SET NULL,
+  resolved_via    text NULL CHECK (resolved_via IN ('hand_edit','proposal_applied','decision_model_set')),
+  CHECK ((resolved_at IS NULL) = (resolved_via IS NULL)),
+  CHECK (place <> 'ensemble' OR agent_group IN ('hunters','critic')),
+  CHECK (agent_group <> 'decision' OR place = 'primary')
+);
+CREATE INDEX llm_assignment_removals_open_idx
+  ON llm_assignment_removals (agent_group, removed_at DESC) WHERE resolved_at IS NULL;
+ALTER TABLE llm_connectors
+  ADD COLUMN failure_cleared_at timestamptz NULL,
+  ADD COLUMN failure_cleared_by uuid NULL REFERENCES users ON DELETE SET NULL;
+```
+
+- **What a row means.** One model left one place of one global group at `removed_at`, for
+  `reason`, by `removed_by` (an admin) or by the system (`NULL`). Names are snapshots, so the note
+  stays readable after the model or provider is deleted (the ids then become `NULL`).
+- **Open and resolved.** A row is open while `resolved_at IS NULL`. All open rows of a group are
+  resolved, in the same transaction, when a person writes that group's global configuration:
+  `agent_configs.put` for the global row (`hand_edit`), `llm_assignment.apply` that lists the group
+  (`proposal_applied`), `llm_decision_model.set` with a model or with `null` for `decision`
+  (`decision_model_set`). `resolved_by` is that person. A system write (another removal), putting a
+  model or provider back, a successful trial and enabling a provider again resolve nothing.
+  Resolved rows are kept (they are few: a group has at most 11 places, and a removed place can only
+  be filled again by a write that resolves it); the audit log keeps the history as well.
+- **`failure_cleared_at`** hides a provider's error from before that time: `last_failure` is
+  returned only when its `at` is later, and the web shows a failed connection test only when
+  `last_tested_at` is later.
+- **Worker guard** `agent_group_configs_worker_guard` (BEFORE UPDATE OR DELETE, like
+  `threat_model_versions_worker_guard`): for `scanner_worker` only global rows may be updated or
+  deleted, an update may change only `primary_model_id`, `backup1_model_id`, `backup2_model_id`,
+  `ensemble_models` (and `updated_at` through its trigger), and the new chain must be a subset of
+  the old chain and the new ensemble a subset of the old ensemble: the worker can take models out,
+  never put one in.
+- **Grants** (migration, `deploy/postgres/db-roles.sh`, `deploy/tests/expected_privileges.json`,
+  `crates/core/tests/privileges.rs`): `scanner_app` `llm_assignment_removals` SELECT, INSERT,
+  UPDATE (resolved_at, resolved_by, resolved_via); `scanner_worker` `llm_assignment_removals`
+  SELECT, INSERT, and `agent_group_configs` SELECT, UPDATE (primary_model_id, backup1_model_id,
+  backup2_model_id, ensemble_models), DELETE (was SELECT). `llm_connectors` is unchanged for both
+  (the API already has UPDATE; the worker never clears a failure).
+- **Schema test** `crates/core/tests/assignment_removals_schema.rs`: CHECK values against
+  `RemovalReason`, `AssignmentPlace`, `RemovalResolvedVia` and `AgentGroup`; the three
+  constraints; the worker guard (the worker can drop a backup and delete a global row; it cannot
+  add a model, swap in an ensemble model, change `max_iterations` or touch a project override);
+  the worker's and the API's grants.
+
+#### 34.29.3 The removal procedure
+
+One function in `crates/core/src/repo/llm_removals.rs` (new), used by the API and the worker,
+always inside the caller's transaction:
+
+`remove_models(tx, models: &[Uuid], reason: RemovalReason, actor: Option<Uuid>) -> Removed`
+
+1. `SELECT pg_advisory_xact_lock(<one constant key for the assignment>)`. Every write of global
+   places takes the same lock first: this procedure, `llm_assignment.apply`, the global
+   `agent_configs.put`, `llm_decision_model.set`. So a model taken out cannot be put back by an
+   apply that read its health a moment earlier: either the removal waits for the apply and then
+   removes the model again, or the apply waits and then sees the model out (§ 34.29.5).
+2. Lock the global rows that use any of `models` (chain or ensemble), in `agent_group` order
+   (`FOR UPDATE`).
+3. Per row: the chain without the removed models keeps its order and moves up (backup 1 becomes
+   primary when the primary went), the ensemble loses the removed models. A row whose chain is
+   empty is **deleted**, and the ensemble models it still had are removed with it (they get rows
+   with the same reason, because they leave their place too). Insert one removal row per removed
+   place, with the place the model **had** and the names read now.
+4. Supersede every `ready` proposal (`llm_setup_proposals`, admin and automatic) whose content
+   names a removed model in any place: `status = 'superseded'`. `better_proposal_id` then no longer
+   points to it, and the page offers "Propose" instead.
+5. When at least one place was removed or one proposal superseded: one audit entry
+   `llm_assignment.remove` (actor: the admin, or system) with `{reason, connector_id?, model_ids,
+   places: [{agent_group, place, model_id}], deleted_groups, superseded_proposals}`, and the events
+   `llm_assignment.updated {}`, `agent_config.updated {scope_project_id: null}` when a row changed,
+   `llm_settings.updated {}` when the decision row went. Otherwise nothing is written.
+
+`Removed` returns the places, the deleted groups and the superseded proposal ids (the callers put
+the count into their own audit entry). The procedure is idempotent: models no longer in a place
+are skipped.
+
+#### 34.29.4 Triggers, exact rules
+
+| trigger | who, where | models | reason | also |
+|---|---|---|---|---|
+| provider disabled | `llm_connectors.update` sending `enabled: false` while the connector is enabled | every model of the connector | `provider_disabled` | needs a recent step-up whenever `enabled: false` is sent (the rule of deleting a connector; `update_needs_step_up` fires on the field as for the key); the connector's audit entry `llm_connector.update` adds `removed_places: n` |
+| provider deleted | `llm_connectors.delete` (admin + step-up, unchanged) | every model of the connector | `provider_deleted` | first refused with `conflict`, field error `{field: "id", reason: "used_by_project_override"}` while a project override uses one of the models (chain or ensemble); then the removal, then the delete, one transaction; `llm_connector.delete` adds `removed_places: n` |
+| model deleted | `llm_models.delete` (admin, no step-up, unchanged) | the model | `model_deleted` | the same project-override refusal; then removal and delete; `llm_model.delete` adds `removed_places: n` |
+| provider refused for good | worker, `repo::llm_health::record`, on every transition of a connector row **into** `out_hard` (from `healthy`, or a failed trial) | every model of the connector | its class: `insufficient_credit` or `auth` | in the health transition's transaction, actor system; the assignment lock is taken **before** the health row lock whenever the signal can take the row out for good (a hard signal or a trial result), the order the API uses before a connector or model row (§ 34.29.14) |
+| model refused for good | worker, the same, model row into `out_hard` | the model | `model_not_found` | as above |
+| reconciliation | worker start-up, once per process | models of a disabled connector; models whose own or connector row is `out_hard`, or `trial` with a hard class | as the rows above | catches places written before this change and any place a race left; idempotent, actor system; one pass per reason (disabled providers first), so a model is recorded at the place it held when its pass ran (the chain moved up after an earlier pass) |
+
+Not a trigger: `out_soft` (and its trial), a rate limit, disabling a single model
+(`llm_models.update {enabled: false}`; the scan snapshot skips it and the writes refuse it, as
+today), a failed connection test, a trial claim.
+
+The warning before disable and delete is the web's (§ 34.29.8); the server does not ask twice.
+
+#### 34.29.5 Writes that place models refuse models out for good
+
+`agent_configs.put` for a **global** row, `llm_assignment.apply` and `llm_decision_model.set`
+refuse a model whose own health row or connector row is `out_hard`, or `trial` with a hard class:
+`validation_failed`, field as today (`primary_model_id`, `backup_model_ids`, `ensemble_models`;
+`model_id` for the decision model), reason `out_of_rotation`. They read health after taking the
+advisory lock (§ 34.29.3 step 1). A deleted model (`unknown_model`) and a disabled model or
+connector (`model_disabled`) are refused as before; after the lock the write checks again that no
+model or connector was disabled while it waited (`model_disabled`), so a disable that ran its
+removal first cannot be undone by a write validated before it (gate, § 34.29.16). A project override (`agent_configs.put` with
+`project_id`) is not refused: it is the project admin's choice, and failover skips such a model.
+
+#### 34.29.6 What happens elsewhere
+
+- **Decision model.** The global `decision` row is a group like the others: when its model is
+  removed, the row is deleted (it has no backups), one removal row with `agent_group = decision`,
+  `place = primary` is written, and `llm_settings.updated` is sent. The fixed rule decides from then
+  on (§ 34.14, § 18). `llm_settings.get` shows no decision model; the open removal is the note
+  under it. Choosing a new model (or confirming "none" with `null`) resolves it.
+- **Project-level overrides** are never changed by a removal. Deleting a provider or model they use
+  stays refused (`used_by_project_override`). Disabling a provider or a hard refusal leaves them as
+  they are: the scan snapshot already skips models of a disabled connector, and failover skips a
+  model out of rotation. The override editor shows such a model as unusable.
+- **Running scans** keep the configuration they started with (`config_snapshot.models`, § 4.9);
+  a removal changes only the stored assignment.
+  - A model taken out by a hard refusal is skipped by health in every running scan (§ 34.7), the
+    next chain model answers, `switched` is written, and an exhausted group ends the scan `partial`
+    as § 34.8 says. The removal does not change this.
+  - A model whose provider was disabled or deleted, or which was deleted: a replica that already
+    built the scan's client keeps calling it until the scan ends (as before this change); a replica
+    that builds the client later drops it from the chain, and the rest of the chain serves. The
+    admin can cancel the scan. (Open question 1.)
+  - A continuation is a new scan: it reads the assignment as it is then (§ 32.4).
+- **Pending proposals.** A `ready` proposal that names a removed model is superseded (§ 34.29.3
+  step 4). A proposal still `queued` or `running` finishes as usual; ranking already excludes
+  `out_hard` models and disabled ones, and if it still names a removed model (a race),
+  `llm_assignment.apply` refuses that model (§ 34.29.5). Removals do not create a proposal by
+  themselves; the banner's "Propose" calls `llm_assignment.propose`.
+- **Put back and trial.** Putting a model or provider back, or a successful trial, returns it to
+  rotation, not to its places.
+
+#### 34.29.7 Methods
+
+All admin-only (`forbidden` for others, `unauthenticated` without a session), WebSocket only, no
+new REST endpoint. Provider text stays admin-only, as before.
+
+| method | change | params -> result | errors |
+|---|---|---|---|
+| `llm_assignment.removals` | **new**, admin | `NoParams` -> `AssignmentRemovals {removals: Vec<AssignmentRemoval>}`: the open rows, newest first, at most 200 | - |
+| `llm_connectors.clear_failure` | **new**, admin | `IdParams` -> `LlmConnector` (after the reset) | `not_found`; `conflict` with `{field: "id", reason: "connector_out"}` while the connector row is not `healthy` (use `llm_connectors.put_back`) |
+| `llm_connectors.put_back` | changed | unchanged (`IdParams` -> `ConnectorHealth`) | also sets `failure_cleared_at`, its audit entry adds `failure_cleared: true`, and it also sends `llm_connector.updated` |
+| `llm_connectors.update` | changed | unchanged | step-up when `enabled: false` is sent; disabling removes (§ 34.29.4) |
+| `llm_connectors.delete` | changed | unchanged | `conflict` + `used_by_project_override` instead of the general conflict; global places are removed |
+| `llm_models.delete` | changed | unchanged | as above |
+| `llm_models.list` | changed | unchanged (`LlmModelListQuery` -> `Vec<LlmModel>`) | a disabled connector gives `[]` (an unknown one stays `not_found`) |
+| `llm_connectors.list`, `.get` | changed | `LlmConnector` + `failure_cleared_at: Option<Timestamp>`; `last_failure` only when newer than it | - |
+| `agent_configs.put` (global), `llm_assignment.apply`, `llm_decision_model.set` | changed | unchanged | `validation_failed` reason `out_of_rotation`; they resolve open removals (§ 34.29.2) |
+
+`clear_failure` with nothing to clear (no `last_failure` and no failed test newer than the last
+reset) returns the connector unchanged, writes no audit entry and sends no event. It reads the
+connector's health row with a share lock in its own transaction, so a refusal the worker is
+recording at that moment is waited for and then answers `connector_out` (gate, § 34.29.16). The
+reset only sets `failure_cleared_at`; it never changes the health row, so it cannot bring a failing
+provider back into rotation.
+
+Types (`crates/api-types/src/llm_setup.rs`, mirrored in `web/src/api/types.onboarding.ts` and
+`schema.onboarding.ts`):
+
+```rust
+wire_enum! RemovalReason { ProviderDisabled => "provider_disabled", ProviderDeleted => "provider_deleted",
+  ModelDeleted => "model_deleted", InsufficientCredit => "insufficient_credit", Auth => "auth",
+  ModelNotFound => "model_not_found" }
+wire_enum! AssignmentPlace { Primary => "primary", Backup1 => "backup_1", Backup2 => "backup_2",
+  Ensemble => "ensemble" }
+wire_enum! RemovalResolvedVia { HandEdit => "hand_edit", ProposalApplied => "proposal_applied",
+  DecisionModelSet => "decision_model_set" }      // storage only, not on the wire
+struct AssignmentRemoval { id, agent_group: AgentGroup, place: AssignmentPlace,
+  model_id: Option<Uuid>, model_name: String, connector_id: Option<Uuid>, connector_name: String,
+  reason: RemovalReason, removed_at: Timestamp, removed_by: Option<UserRef> }
+struct AssignmentRemovals { removals: Vec<AssignmentRemoval> }
+LlmConnector.failure_cleared_at: Option<Timestamp>
+```
+
+#### 34.29.8 What a person sees (the web)
+
+The sample screens are the reference; the web builder wires them to these methods:
+
+- **Tab "Providers and decision model".** Provider boxes; a label for out (credit, key, other, for
+  a time, trial), "Had an error" (a `last_failure` while healthy) and a failed test; Details shows
+  the error (class, HTTP status, time, provider text for admins). "Reset error" calls
+  `llm_connectors.put_back` while the provider is out and `llm_connectors.clear_failure` when it is
+  back. The tab badge counts providers that are out now (`health.state != healthy`), not "Had an
+  error". The decision model block sits under the providers and shows an open `decision` removal.
+- **Disable and delete dialogs** list, before the step-up, the global places and the decision model
+  that hold the provider's models (from `agent_configs.get`), and say that a new proposal is
+  needed. A `used_by_project_override` refusal is shown in words.
+- **Tab "Models".** Filters with counts: All, Working and ready, Out of rotation, Not evaluated.
+  The list comes from `llm_models.list` per enabled connector (the server returns nothing for a
+  disabled one). Rows of out models are short: a label and a link to the provider's Details.
+- **Tab "Assignment to agent groups".** An emptied place shows the open removal ("Removed: X ·
+  provider · reason · when"); a banner offers "Propose" while any removal is open. A model out for
+  a time stays, greyed, with "Out of rotation until HH:MM". `sampleApi.ts` is replaced by typed calls
+  of `llm_assignment.removals` and `llm_connectors.clear_failure`; the sample's reason
+  `out_temporary` and field `seat` are dropped (the wire has `place` and `removed_at`).
+- Live updates through the existing events: `llm_assignment.updated` and `agent_config.updated`
+  invalidate `llm_assignment.removals`; `llm_connector.updated` invalidates the connector list.
+
+#### 34.29.9 Audit and events
+
+- New audit actions: `llm_assignment.remove` (admin or system, § 34.29.3) and
+  `llm_connector.clear_failure` (admin; `{error_class, http_status, failure_at, test_failed}`; never
+  the provider text). Changed summaries: `llm_connector.update` and `llm_connector.delete` and
+  `llm_model.delete` add `removed_places`; `llm_connector.put_back` adds `failure_cleared`. Disable
+  stays `llm_connector.update` with `after.enabled = false`.
+- No new event. `llm_assignment.updated {}` (admins) after a removal or a resolution;
+  `agent_config.updated {scope_project_id: null}` when global rows changed; `llm_settings.updated`
+  when the decision row went; `llm_connector.updated {connector_id}` after a reset; the existing
+  `llm_connector.deleted`, `llm_model.updated`, `llm_health.changed` as before. All go to the admins
+  topic, which the settings page already subscribes to.
+
+#### 34.29.10 Work split and frozen paths
+
+Step 0 (this contract, record in § 34.29.13) lays the migration, the schema test, the privilege files, the
+types, the audit actions, the method rows (pending), `stage2_authz`, the wire-contract examples and
+fixture, the `web/src/api/**` mirror with the event invalidations, and `docs/api/ws-protocol.md`.
+After it these paths are frozen: the migration, `crates/core/tests/assignment_removals_schema.rs`,
+`crates/core/tests/privileges.rs`, `deploy/postgres/db-roles.sh`,
+`deploy/tests/expected_privileges.json`, `crates/api-types/**`, `crates/api/src/ws/methods.rs`,
+`crates/api/tests/stage2_authz.rs`, `crates/api/tests/wire_contract*.rs` with the fixture,
+`web/src/api/**`, `docs/api/ws-protocol.md`.
+
+| | backend | web |
+|---|---|---|
+| owns | `crates/**` except the frozen paths: new `crates/core/src/repo/llm_removals.rs` (procedure, list, resolve, reconcile); `repo/llm_connectors.rs` (`last_failures` after the reset, `clear_failure`, the project-override check, delete), `repo/llm_models.rs` (list without disabled connectors, delete), `repo/llm_health.rs` (removal on a transition into `out_hard`, reset on put back), `repo/agent_configs.rs`; `crates/api/src/ops/llm_removals.rs` (the two methods, now stubs), `ops/llm.rs` (disable step-up and removal, delete, list), `ops/llm_health.rs` (put back), `ops/agent_configs.rs`, `ops/llm_setup.rs` (apply, decision model, `out_of_rotation`, resolution); `crates/worker/src/` start-up reconciliation; tests below; `migrations/**` and `deploy/**` only through the lead; `docs/api/stage2.md`; § 34.29.14 record | `web/**` except `web/src/api/**` and the fixture: the three tabs, `ProviderBox.tsx`, filters, emptied places, dialogs, `sampleApi.ts` replaced by typed calls, `logic.ts` types moved to the wire types, `web/mock/**` (the two methods in the wire shape, `failure_cleared_at`, step-up on disable), i18n en and cs, Vitest and e2e; `docs/frontend.md`; § 34.29.15 record |
+| asks | nobody | backend through `web/mock` until it lands |
+
+Tests the backend adds (each seen failing without its rule): the procedure (move-up, a deleted row
+with its ensemble, names kept after delete, idempotent, proposals superseded, one audit entry and
+the events); each trigger (disable needs step-up and removes; delete refused by a project override
+and otherwise removes then deletes; a 402 in a scan takes the connector out and removes its models
+from the global rows as `scanner_worker`; `model_not_found` removes one model; `out_soft` removes
+nothing); resolution by put, apply and decision set, not by put back or enable; `out_of_rotation`
+refusals and the race (an apply and a removal in parallel leave no out model in place); reset error
+(hidden `last_failure`, `connector_out` conflict, nothing-to-clear is quiet, put back clears);
+`llm_models.list` of a disabled connector; reconciliation at start-up; and a scan flow: a full scan
+running with primary A (provider P) and backup B (provider Q), P answers 402: the scan switches to
+B and completes, the global row then holds B as primary with an open removal for A; a second scan
+started afterwards uses B first; a scan running while P is disabled completes with its snapshot.
+
+#### 34.29.11 Decisions made in design
+
+1. **Remaining models move up; an emptied group has no global row.** The database requires a
+   primary (§ 34.10), and the chain order already decides who serves; moving up changes nothing for
+   failover while the removed model was out anyway. The note records the place the model had.
+2. **A removal is resolved by any write of that group by a person, not by filling the place.** The
+   admin may decide that one backup is enough; the sample used the same rule.
+3. **Ensemble members are removed too**, with the place `ensemble`; a deleted row's remaining
+   ensemble models are removed with it.
+4. **Ready proposals naming a removed model are superseded.** They were computed for a state that no
+   longer exists; applying them would fail anyway.
+5. **Global writes refuse models out for good (`out_of_rotation`)**, and every global write takes
+   one advisory lock, so a race cannot leave a removed model in place.
+6. **Disabling a provider needs a step-up**, like deleting it: it now empties places in the same
+   way. Deleting a model keeps its existing rule (no step-up).
+7. **The worker removes in the health transition's transaction**, with a column grant and a guard
+   trigger that only allows taking models out of global rows; the alternative, a job run by the API,
+   does not exist (the API runs no jobs).
+8. **A start-up reconciliation** handles places written before this change and anything a crash
+   left; it is idempotent.
+9. **The reset hides, it does not delete**: `llm_calls` is append-only, and the history stays for
+   the scan detail.
+10. **Running scans keep their snapshot** (§ 4.9); only health decides what a running scan skips.
+11. **No new event**; the existing admin events carry the change.
+
+#### 34.29.12 Open questions for the owner
+
+1. **Should disabling or deleting a provider also stop calls of scans that are already running?**
+   Today a running scan keeps its configuration, so a replica that already built the scan's client
+   keeps calling the disabled provider until the scan ends. Stopping it would need the health view
+   to treat such models as out (a small change in the worker, and a reason in the switch line).
+
+#### 34.29.13 Implementation record of the contract step (2026-12-22)
+
+Laid in code by Claude:
+- Migration `20261222000021_assignment_removals_and_reset_error.sql` (table, index, reset columns,
+  worker guard, the complete grant list again), `deploy/postgres/db-roles.sh`,
+  `deploy/tests/expected_privileges.json`, `crates/core/tests/privileges.rs` pointing to the new
+  migration, and the schema test `crates/core/tests/assignment_removals_schema.rs` (3 tests).
+- Types `RemovalReason`, `AssignmentPlace`, `RemovalResolvedVia`, `AssignmentRemoval`,
+  `AssignmentRemovals` (`api-types/src/llm_setup.rs`) and `LlmConnector.failure_cleared_at`; audit
+  actions `llm_assignment.remove` and `llm_connector.clear_failure` (with en/cs labels and the
+  audit filter list in the web).
+- The two methods in `crates/api/src/ws/methods.rs`, pending in `ops::llm_removals::PENDING`, with
+  final guards (admin); the access label of `llm_connectors.update` names the new step-up case;
+  `stage2_authz` counts 88 stage-2 methods; wire-contract examples and the regenerated fixture;
+  the `web/src/api/**` mirror (types, schema, method map) and the event invalidations
+  (`llm_assignment.updated` and `agent_config.updated` refresh `llm_assignment.removals`;
+  `llm_connector.updated` refreshes `llm_models.list`); `docs/api/ws-protocol.md`;
+  `ARCHITECTURE.md`; ADR 0057, D33, the note in ADR 0049.
+- Two web test fixtures (`wp9-forms.test.tsx`, `wp9-logic.test.ts`) gained
+  `failure_cleared_at: null` so the type check passes.
+
+Placeholders (builder backend): `ops::llm_removals::{removals, clear_failure}` are stubs;
+`ops::llm::connector_dto` sends `failure_cleared_at: None`; `update_needs_step_up` does not yet
+fire on `enabled: false` (the label and the protocol document already say it does). No behaviour
+of § 34.29.3-§ 34.29.6 is built.
+
+Left to the web builder: `web/src/features/admin/llm/settings/sampleApi.ts` still calls the two
+methods untyped and expects the sample's shape (`seat`, `at`, reason `out_temporary`); replacing
+it needs the `logic.ts` types, `AssignmentSection.tsx` and the mock changed together, so it stays
+with the web builder. `web/mock/**` does not send `failure_cleared_at` yet.
+
+#### 34.29.14 Implementation record of builder "backend" (2026-12-22)
+
+Built by Claude:
+- `crates/core/src/repo/llm_removals.rs` (new): `lock_assignment` (one advisory lock,
+  `hashtextextended('llm_assignment', 0)`), `remove_models` (§ 34.29.3: lock, rows `FOR UPDATE` in
+  `agent_group` order, move-up, delete of an emptied row with its ensemble, one removal row per
+  place, supersede, one audit entry; returns `Removed` with the events), `publish_events` (worker),
+  `hard_out_among` (§ 34.29.5), `resolve`, `list_open`, `models_of_connector`, `reason_for_class`
+  and `reconcile` (start-up, actor system, idempotent). `repo::agent_configs` gained
+  `lock_global_using`, `shrink_global`, `delete_global_by_id` and `override_uses`.
+- `repo::llm_connectors::delete` and `repo::llm_models::delete` now take the request context and
+  the actor: assignment lock, the row(s) `FOR UPDATE`, the project-override refusal
+  (`used_by_project_override`, chain or ensemble), the removal, the delete, one transaction; they
+  return the `Removed` (`None` when absent). `clear_failure` and `failure_cleared_at` on the row;
+  `last_failures` returns the newest failure only when it is newer than the reset.
+- `repo::llm_health::record`: a transition `Out` that ends in `out_hard` removes the connector's
+  models (or the model) in the same transaction and publishes the events with the commit.
+- API: `ops::llm` (disable step-up and removal, delete, `llm_models.list` of a disabled connector,
+  `failure_cleared_at`), `ops::llm_health::connector_put_back` (reset, `failure_cleared: true`,
+  `llm_connector.updated`), `ops::agent_configs::write` and `refuse_out_of_rotation`,
+  `ops::llm_setup` (apply, decision model `null`), `ops::llm_removals` (both methods; `PENDING`
+  is empty). Worker: `reconcile` after the decision-status reconciliation in `main.rs`.
+
+Choices and deviations from § 34.29.1-§ 34.29.9:
+- **Lock order.** § 34.29.4 says the worker removes "after the health row lock". Built: the worker
+  takes the assignment lock **before** it ensures and locks the health row, whenever the signal can
+  take the row out for good (a hard signal or the result of a trial). Reason: the API takes the
+  assignment lock before it locks a connector or model row, and the worker's removal row has a
+  foreign key to the model (a key-share lock on it); the other order could deadlock with a delete.
+  Soft signals and answers take no assignment lock.
+- **Project-override rule found in the code (kept).** Before this change any reference, global or
+  override, blocked both deletes: the connector delete checked chain and ensemble of every row; the
+  model delete checked the same in `repo::llm_models::delete` (and the chain foreign keys are
+  `ON DELETE RESTRICT` as well). Now only project overrides block (chain or ensemble), with the field
+  error `used_by_project_override`; global places are removed first.
+- **Names.** `model_name` is `llm_models.model_name` (the provider's model id), `connector_name`
+  the connector's name, both cut to the column limits.
+- **Supersede** looks at the models passed to the procedure (the models that are out for good),
+  not only at those that had a place; a ready proposal naming any of them is superseded.
+- **Resolution event.** A person's write that resolved at least one removal also sends
+  `llm_assignment.updated {}` (apply already sends it).
+- **Audit target** of `llm_assignment.remove`: `llm_assignment` / `global`.
+- **Running scans (open question 1 unchanged).** A hard-out model is skipped by health in running
+  scans as before; a disabled or deleted provider's model keeps being called by a replica that
+  already built the scan's client. Tested: a scan whose primary's provider answers 402 completes on
+  backup 1 and leaves backup 1 as the global primary with seven open removals (one per chat group)
+  written as `scanner_worker`; the next snapshot of the production provider starts on backup 1 as
+  primary; a scan running while its primary's provider is disabled completes.
+
+- **Consequence for a start (§ 34.8).** When the only model of a needed group is taken out for
+  good, the global row goes with it, so a scan start is now refused with `no_usable_models`
+  (`not_configured` in `agent_configs.get`) instead of `models_out_of_rotation`; putting the
+  provider back does not lift it, a person's assignment (or an applied proposal) does.
+  `models_out_of_rotation` still appears for project overrides, which are never changed. The test
+  `scan_flow::a_full_scan_stops_when_the_provider_refuses_for_credit_and_its_continuation_runs`
+  was changed to this behaviour.
+
+Tests: `crates/api/tests/assignment_removals_ops.rs` (6), three new tests in
+`crates/worker/tests/failover_flow.rs`, unit tests in `repo::llm_removals` (5) and the extended
+step-up test in `ops::llm`; `crates/llm/tests/repo_llm.rs` follows the new delete signatures.
+Each rule's test was seen failing with the rule taken out (disable step-up, list of a disabled
+connector, resolution, reset filter, put-back reset, supersede, project-override check,
+`out_of_rotation` in the global put and in apply, the hard-out removal, reconciliation of a
+disabled provider). Not tested: the events on the wire (the event list is unit-tested; the API
+tests do not subscribe), and the race test is not deterministic (it passes without the apply's
+own refusal because the supersede covers that order; the apply refusal has its own deterministic
+check).
+
+#### 34.29.15 Implementation record of builder "web" (2026-12-22)
+
+Built by Claude from the owner-approved sample screens:
+- `sampleApi.ts` is gone. `llm_assignment.removals` and `llm_connectors.clear_failure` are typed calls; the
+  sample types (`SlotRemoval`, reason `out_temporary`, field `seat`) are replaced by the wire types
+  (`place`, `removed_at`). `removalsOfGroup` puts each open removal on an empty place of its group
+  (ensemble removals under the group, the decision removal under the decision model).
+- The three refinements: an out model whose provider is out is a short row (label and a link that opens
+  the provider's details from the Models tab); the tab badge counts only providers out now
+  (`providerOutNow`); nothing returns to an old place by itself.
+- "Reset error" calls `put_back` while the provider is out and `clear_failure` otherwise, also for a failed
+  test (`testFailedOpen` honours `failure_cleared_at`). Provider boxes show `model_count` (a disabled
+  provider lists no models). Disable and delete dialogs list global places (ensemble included) and the
+  decision model; deleting a model lists its places; `used_by_project_override` is shown in words.
+- Mock (`web/mock/**`) follows the contract: wire shapes, `failure_cleared_at`, step-up on `enabled: false`,
+  `used_by_project_override`, `out_of_rotation` on global writes, the removal procedure (move up, empty row
+  deleted, ready proposals superseded), resolution by a person's write, `llm_models.list` empty for a
+  disabled provider, dev helpers `mock.llm_health.*` (also `POST /mock/llm-health`).
+- Walks: `e2e-llm-settings.mjs` (plain and `--flows`), `e2e-provider-errors.mjs`, `e2e-wp9.mjs`,
+  `e2e-wp10.mjs` (refills the assignment after re-enabling providers, as a person must),
+  `e2e-access-archive.mjs` (opens the assignment tab). Unit tests: `tests/llm-settings-tabs.test.tsx`.
+- Not covered: nothing in the web shows what a running scan does after a removal (design § 34.29.6).
+
+#### 34.29.16 Gate record (2026-12-23)
+
+Independent review by Claude of the whole uncommitted batch (owner's sample screens, the Ollama
+decision-model fix, the contract step, both builders). Two defects found and fixed, each first
+seen failing in a test:
+- **A provider disabled while a global write waited for the assignment lock was not refused.**
+  `agent_configs.put` (global), `llm_assignment.apply` and `llm_decision_model.set` validate
+  `enabled` before they take the lock; after it they only checked health. A write validated just
+  before a disable placed the disabled provider's model after the disable's removal had run, and
+  it stayed until the next worker start. Fix: `refuse_out_of_rotation` checks again under the lock
+  (`repo::llm_removals::disabled_among`, `model_disabled`). Test:
+  `assignment_removals_ops::a_global_write_waiting_for_the_lock_refuses_a_provider_disabled_meanwhile`
+  (was 200 with the model placed).
+- **"Reset error" could hide a refusal recorded at the same moment.** `clear_failure` read health
+  outside its transaction, so a refusal the worker was committing gave 200 and the new failure was
+  hidden behind the reset. Fix: the health row is read under `FOR SHARE` in the reset's
+  transaction (the same order as `put_back`: health row, then connector row). Test:
+  `assignment_removals_ops::reset_error_waits_for_a_health_change_in_flight_and_then_refuses` (was
+  200).
+
+Also done: the § 34.29.4 lock-order cell now says what is built (§ 34.29.14); § 34.14 names
+`quantization_level`; the reconciliation row says that a model is recorded at the place it held
+when its reason's pass ran. New upgrade test `crates/core/tests/assignment_removals_upgrade.rs`
+(seeded at `20261222000020`: the migration removes nothing by itself; the start-up reconciliation
+removes exactly the places of a disabled provider, a credit-refused provider and a
+`model_not_found` model, deletes the emptied decision row, keeps the soft-out model and the project
+override, supersedes the proposal, audits as the system, and a second run changes nothing). One
+lint warning from the web builder (an unused mock parameter) removed.
+
+Checked and kept: admin-only and 401/403 on both new methods; step-up on `enabled: false` and on
+connector delete; audit entries for disable, delete, reset, put back and every automatic removal;
+provider text only in admin views; no REST endpoint; wire fixture current; events refresh the
+page. The project-override rule as found: before, any reference (global or override, chain or
+ensemble) refused both deletes; now only an override refuses (chain or ensemble), with
+`used_by_project_override`. The Ollama fix only touches the `ollama` listing (`apply_show`); other
+connector kinds are unchanged.
+
+Open (unchanged): question 1 of § 34.29.12 (a running scan keeps calling a disabled provider on a
+replica that already built its client). After a credit refusal of a group's only model, a scan
+start now says `no_usable_models` instead of `models_out_of_rotation` (§ 34.29.14); the start
+screen does not yet point to the removals banner.
 
 ## 35. Repository access check, archived projects, readable map, model swap, large-schema fallback
 

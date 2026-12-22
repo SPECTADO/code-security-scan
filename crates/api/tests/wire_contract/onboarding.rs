@@ -279,6 +279,25 @@ fn ex_apply_assignment_params() -> ApplyAssignmentParams {
 fn ex_discard_assignment_params() -> DiscardAssignmentParams {
     DiscardAssignmentParams { proposal_id: id(9) }
 }
+fn ex_assignment_removal() -> AssignmentRemoval {
+    AssignmentRemoval {
+        id: id(9),
+        agent_group: AgentGroup::Hunters,
+        place: AssignmentPlace::Backup1,
+        model_id: Some(id(9)),
+        model_name: "x".into(),
+        connector_id: Some(id(9)),
+        connector_name: "x".into(),
+        reason: RemovalReason::InsufficientCredit,
+        removed_at: ts(),
+        removed_by: Some(user_ref()),
+    }
+}
+fn ex_assignment_removals() -> AssignmentRemovals {
+    AssignmentRemovals {
+        removals: vec![ex_assignment_removal()],
+    }
+}
 fn ex_evaluation_counts() -> EvaluationCounts {
     EvaluationCounts {
         none: 1,
@@ -622,6 +641,20 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Superseded,
         Cancelled
     }));
+    all.extend(enum_values!(RemovalReason {
+        ProviderDisabled,
+        ProviderDeleted,
+        ModelDeleted,
+        InsufficientCredit,
+        Auth,
+        ModelNotFound
+    }));
+    all.extend(enum_values!(AssignmentPlace {
+        Primary,
+        Backup1,
+        Backup2,
+        Ensemble
+    }));
     all.extend(enum_values!(ProbeOrigin { Manual, Auto }));
     all.extend(enum_values!(ProposalOrigin { Admin, Auto }));
     all.extend(enum_values!(RankMethod { Rule, Referee }));
@@ -815,6 +848,8 @@ pub(super) fn add_types(c: &mut Contract) {
         Rq,
         ex_discard_assignment_params(),
     );
+    c.add("AssignmentRemoval", Rs, ex_assignment_removal());
+    c.add("AssignmentRemovals", Rs, ex_assignment_removals());
     c.add("EvaluationCounts", Rs, ex_evaluation_counts());
     c.add("DecisionModelSummary", Rs, ex_decision_model_summary());
     c.add("LlmSettings", Rs, ex_llm_settings());

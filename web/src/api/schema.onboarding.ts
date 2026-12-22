@@ -86,6 +86,7 @@ export interface OnboardingDeps {
   ModelHealth: Schema<S.ModelHealth>;
   ModelEvaluation: Schema<S.ModelEvaluation>;
   ConnectorHealth: Schema<S.ConnectorHealth>;
+  LlmConnector: Schema<S.LlmConnector>;
 }
 
 export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
@@ -481,6 +482,35 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   const DiscardAssignmentParams = obj("DiscardAssignmentParams", {
     proposal_id: req(str),
   });
+  const RemovalReason = enumOf("RemovalReason", [
+    "provider_disabled",
+    "provider_deleted",
+    "model_deleted",
+    "insufficient_credit",
+    "auth",
+    "model_not_found",
+  ]);
+  const AssignmentPlace = enumOf("AssignmentPlace", [
+    "primary",
+    "backup_1",
+    "backup_2",
+    "ensemble",
+  ]);
+  const AssignmentRemoval = obj("AssignmentRemoval", {
+    id: req(str),
+    agent_group: req(c.AgentGroup),
+    place: req(AssignmentPlace),
+    model_id: nul(str),
+    model_name: req(str),
+    connector_id: nul(str),
+    connector_name: req(str),
+    reason: req(RemovalReason),
+    removed_at: req(str),
+    removed_by: nul(c.UserRef),
+  });
+  const AssignmentRemovals = obj("AssignmentRemovals", {
+    removals: req(arrayOf(AssignmentRemoval)),
+  });
   const EvaluationCounts = obj("EvaluationCounts", {
     none: req(num),
     waiting_for_price: req(num),
@@ -702,6 +732,8 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     ProposalStatus,
     ProbeOrigin,
     ProposalOrigin,
+    RemovalReason,
+    AssignmentPlace,
     RankMethod,
     SeatReason,
     DecisionModelWarning,
@@ -752,6 +784,8 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     ApplyAssignmentGroup,
     ApplyAssignmentParams,
     DiscardAssignmentParams,
+    AssignmentRemoval,
+    AssignmentRemovals,
     EvaluationCounts,
     DecisionModelSummary,
     LlmSettings,
@@ -790,6 +824,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "llm_models.import": m(ImportModelsParams, ImportModelsResult),
     "llm_probe.get": m(c.IdParams, ProbeRun),
     "llm_connectors.put_back": m(c.IdParams, c.ConnectorHealth),
+    "llm_connectors.clear_failure": m(c.IdParams, c.LlmConnector),
     "llm_models.put_back": m(c.IdParams, c.ModelHealth),
     "llm_models.evaluate": m(EvaluateModelsParams, EvaluateModelsResult),
     "llm_models.evaluate_missing": m(c.NoParams, EvaluateMissingResult),
@@ -800,6 +835,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "llm_assignment.get": m(AssignmentGetParams, AssignmentGetResult),
     "llm_assignment.apply": m(ApplyAssignmentParams, c.AgentConfigsResponse),
     "llm_assignment.discard": m(DiscardAssignmentParams, AssignmentProposal),
+    "llm_assignment.removals": m(c.NoParams, AssignmentRemovals),
     "llm_decision_model.set": m(SetDecisionModelParams, DecisionModelSummary),
     "projects.profile.get": m(ProfileGetParams, ProfileResponse),
     "projects.profile.versions": m(c.ProjectIdParams, arrayOf(ProfileVersionSummary)),
@@ -841,6 +877,8 @@ export type OnboardingMirror = {
   ApplyAssignmentGroup: O.ApplyAssignmentGroup;
   ApplyAssignmentParams: O.ApplyAssignmentParams;
   DiscardAssignmentParams: O.DiscardAssignmentParams;
+  AssignmentRemoval: O.AssignmentRemoval;
+  AssignmentRemovals: O.AssignmentRemovals;
   EvaluationCounts: O.EvaluationCounts;
   DecisionModelSummary: O.DecisionModelSummary;
   LlmSettings: O.LlmSettings;

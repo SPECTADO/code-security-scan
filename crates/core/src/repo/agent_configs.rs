@@ -300,6 +300,79 @@ pub async fn delete_global(
     row.map(TryInto::try_into).transpose()
 }
 
+/// The global rows that use any of `models` (chain or ensemble), locked `FOR UPDATE` in
+/// `agent_group` order (§ 34.29.3 step 2).
+pub(crate) async fn lock_global_using(
+    conn: &mut PgConnection,
+    models: &[Uuid],
+) -> AppResult<Vec<AgentGroupConfigRow>> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM agent_group_configs
+          WHERE project_id IS NULL
+            AND (primary_model_id = ANY ($1) OR backup1_model_id = ANY ($1)
+                 OR backup2_model_id = ANY ($1) OR ensemble_models && $1::uuid[])
+          ORDER BY agent_group FOR UPDATE"
+    );
+    let rows: Vec<RawRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(models)
+        .fetch_all(&mut *conn)
+        .await?;
+    convert(rows)
+}
+
+/// Takes models out of a global row: `chain` (1..=3, in order) and `ensemble` are what remains
+/// (the worker guard allows only this shape of change, § 34.29.2).
+pub(crate) async fn shrink_global(
+    conn: &mut PgConnection,
+    id: Uuid,
+    chain: &[Uuid],
+    ensemble: &[Uuid],
+) -> AppResult<()> {
+    let primary = *chain
+        .first()
+        .ok_or_else(|| AppError::Internal("a global row needs a primary".into()))?;
+    sqlx::query(
+        "UPDATE agent_group_configs
+            SET primary_model_id = $2, backup1_model_id = $3, backup2_model_id = $4,
+                ensemble_models = $5
+          WHERE id = $1 AND project_id IS NULL",
+    )
+    .bind(id)
+    .bind(primary)
+    .bind(chain.get(1).copied())
+    .bind(chain.get(2).copied())
+    .bind(ensemble)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Deletes a global row by id (its chain became empty, § 34.29.3 step 3).
+pub(crate) async fn delete_global_by_id(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM agent_group_configs WHERE id = $1 AND project_id IS NULL")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether a project override uses any of `models` as primary, backup or ensemble member
+/// (deleting such a model or its provider is refused, § 34.29.4).
+pub async fn override_uses(conn: &mut PgConnection, models: &[Uuid]) -> AppResult<bool> {
+    if models.is_empty() {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_group_configs
+                         WHERE project_id IS NOT NULL
+                           AND (primary_model_id = ANY ($1) OR backup1_model_id = ANY ($1)
+                                OR backup2_model_id = ANY ($1) OR ensemble_models && $1::uuid[]))",
+    )
+    .bind(models)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
 /// The global row of one group.
 pub async fn get_global(
     conn: &mut PgConnection,

@@ -257,6 +257,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ollama_decision_models_are_in_the_catalogue() {
+        for n in ["laya", "laya:latest", "tev1:0.8b", "nimble"] {
+            assert!(catalogue_decision(n), "{n}");
+        }
+        assert!(!catalogue_decision("qwen3:8b"));
+    }
+
+    #[test]
     fn every_group_has_tasks_and_task_ids_are_unique() {
         for g in AgentGroup::ALL {
             assert!(!tasks_for(*g).is_empty(), "{g}");

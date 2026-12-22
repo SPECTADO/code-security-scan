@@ -1,178 +1,39 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  CircleDashedIcon,
-  DownloadCloudIcon,
-  ListRestartIcon,
-  MoreHorizontalIcon,
-  PencilIcon,
-  PlayIcon,
-  PlusIcon,
-  RotateCcwIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { CircleDashedIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { isApiError } from "@/api/errors";
-import { useRpcMutation } from "@/api/queries";
-import type { LlmConnector, LlmModel } from "@/api/types";
-import { ConfirmDialog } from "@/components/feedback/ConfirmDialog";
+import { useRpc, useRpcMutation } from "@/api/queries";
+import type { LlmConnector, LlmSettings } from "@/api/types";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { ErrorState } from "@/components/feedback/ErrorState";
-import { Spinner } from "@/components/feedback/Spinner";
 import { useToast } from "@/components/feedback/Toaster";
-import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/i18n";
 import { ConnectorDialog } from "../ConnectorDialog";
-import { hostOf, isOpenRouter } from "../logic";
-import { TEST_TONE } from "./logic";
-import { LastFailure, TestResult } from "./ProviderParts";
-import { ErrorNote, HealthBadge, useHealthText } from "./parts";
-
-function ProviderCard({
-  c,
-  models,
-  testing,
-  onTest,
-  onEdit,
-  onDelete,
-  onPutBack,
-  onList,
-  onImportPrices,
-  busy,
-}: {
-  c: LlmConnector;
-  models: readonly LlmModel[];
-  testing: boolean;
-  onTest: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-  onPutBack: () => void;
-  onList: () => void;
-  onImportPrices: () => void;
-  busy: boolean;
-}) {
-  const { t } = useI18n();
-  const health = useHealthText();
-  const h = c.health;
-  const out = h.state !== "healthy";
-  return (
-    <Card data-testid={`provider-${c.id}`} className="flex flex-col gap-3 p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h4 className="truncate text-sm font-semibold">{c.name}</h4>
-          <p className="truncate text-[0.8125rem] text-muted-foreground">
-            {t(`llm.kind_${c.kind}`)} ·{" "}
-            <span className="font-mono text-xs">{hostOf(c.base_url)}</span>
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <HealthBadge health={h} />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                aria-label={t("llm.connector_actions", { name: c.name })}
-              >
-                <MoreHorizontalIcon />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={onTest}>
-                <PlayIcon /> {t("llm.test")}
-              </DropdownMenuItem>
-              {c.kind !== "systemone" ? (
-                <DropdownMenuItem onSelect={onList}>
-                  <ListRestartIcon /> {t("llmx.prov_list")}
-                </DropdownMenuItem>
-              ) : null}
-              {isOpenRouter(c) ? (
-                <DropdownMenuItem onSelect={onImportPrices}>
-                  <DownloadCloudIcon /> {t("llm.import_prices")}
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuItem onSelect={onEdit}>
-                <PencilIcon /> {t("llm.edit")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem destructive onSelect={onDelete}>
-                <Trash2Icon /> {t("common.delete")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-      {out ? (
-        <div
-          className="flex min-w-0 max-w-full flex-col items-start gap-1.5"
-          data-testid={`provider-out-${c.id}`}
-        >
-          <p className="text-[0.8125rem] text-state-error">{health.label(h)}</p>
-          {h.reason_http_status !== null ? (
-            <p className="text-xs text-muted-foreground">
-              {t("llm.http_status", { status: h.reason_http_status })}
-            </p>
-          ) : null}
-          {h.reason_message ? (
-            <p className="font-mono text-xs break-words whitespace-pre-wrap text-muted-foreground">
-              {h.reason_message}
-            </p>
-          ) : null}
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onPutBack}
-            disabled={busy}
-            aria-busy={busy}
-          >
-            {busy ? <Spinner /> : <RotateCcwIcon aria-hidden="true" />}
-            {t("llmx.act_put_back")}
-          </Button>
-        </div>
-      ) : null}
-      {!out && c.last_failure ? <LastFailure c={c} /> : null}
-      <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Badge tone={TEST_TONE[c.last_test_status]}>
-          {t(`llm.test_status_${c.last_test_status}`)}
-        </Badge>
-        {!c.enabled ? <Badge tone="neutral">{t("llm.disabled")}</Badge> : null}
-        <span className="text-[0.8125rem] text-muted-foreground">
-          {t("llmx.prov_added", { n: models.length })}
-        </span>
-      </div>
-      <TestResult c={c} testing={testing} />
-    </Card>
-  );
-}
+import { affectedSlots, resetMethod } from "./logic";
+import { ProviderBox, ProviderDetails, ProviderImpactDialog } from "./ProviderBox";
+import { ErrorNote } from "./parts";
 
 function Skeletons() {
   return (
     <div
       aria-hidden="true"
-      className="grid grid-cols-[minmax(0,1fr)] gap-3 px-5 pb-5 sm:grid-cols-2 xl:grid-cols-3"
+      className="grid grid-cols-[minmax(0,1fr)] gap-3 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-3"
     >
       {[0, 1, 2].map((i) => (
-        <Skeleton key={i} className="h-32" />
+        <Skeleton key={i} className="h-24" />
       ))}
     </div>
   );
 }
 
-/** Section 1: the providers (connectors) with their health, test, listing and put back. */
+/** Providers as small boxes: a label for an error, details with "Reset error", impact warning. */
 export function ProvidersSection({
   connectors,
-  models,
+  settings,
+  detailsId,
+  onDetailsId,
   onCreated,
 }: {
   connectors: {
@@ -182,7 +43,10 @@ export function ProvidersSection({
     error: Error | null;
     refetch: () => unknown;
   };
-  models: readonly LlmModel[];
+  settings: LlmSettings | undefined;
+  /** The provider whose details are open (the Models tab opens them too). */
+  detailsId: string | null;
+  onDetailsId: (id: string | null) => void;
   /** After a provider was added: the page offers its model list. */
   onCreated: (c: LlmConnector) => void;
 }) {
@@ -193,7 +57,10 @@ export function ProvidersSection({
     open: false,
     connector: null,
   });
-  const [deleting, setDeleting] = useState<LlmConnector | null>(null);
+  const [impact, setImpact] = useState<{ c: LlmConnector; action: "disable" | "delete" } | null>(
+    null,
+  );
+  const configs = useRpc("agent_configs.get", undefined);
   // connector id -> `last_tested_at` before the click: the test is over when it changes.
   const [testing, setTesting] = useState<Record<string, string>>({});
   const list = connectors.data ?? [];
@@ -232,11 +99,29 @@ export function ProvidersSection({
     });
   }, [connectors.data]);
 
+  const refreshAll = () => {
+    for (const k of [
+      "llm_connectors.list",
+      "llm_models.list",
+      "agent_configs.get",
+      "llm_settings.get",
+      "llm_assignment.get",
+      "llm_assignment.removals",
+    ])
+      void qc.invalidateQueries({ queryKey: [k] });
+  };
   const putBack = useRpcMutation("llm_connectors.put_back", {
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["llm_connectors.list"] });
-      void qc.invalidateQueries({ queryKey: ["llm_models.list"] });
-      toast(t("llmx.put_back_done"));
+      refreshAll();
+      onDetailsId(null);
+      toast(t("llmx.pd_reset_done"));
+    },
+  });
+  const clearFailure = useRpcMutation("llm_connectors.clear_failure", {
+    onSuccess: () => {
+      refreshAll();
+      onDetailsId(null);
+      toast(t("llmx.pd_reset_done"));
     },
   });
   const listModels = useRpcMutation("llm_connectors.list_models", {
@@ -247,14 +132,37 @@ export function ProvidersSection({
   });
   const remove = useRpcMutation("llm_connectors.delete", {
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["llm_connectors.list"] });
-      void qc.invalidateQueries({ queryKey: ["llm_models.list"] });
-      setDeleting(null);
+      refreshAll();
+      setImpact(null);
     },
   });
-  const conflict = isApiError(remove.error) && remove.error.code === "conflict";
-  const failed = putBack.error ?? listModels.error ?? importPrices.error ?? test.error;
+  const disable = useRpcMutation("llm_connectors.update", {
+    onSuccess: (_r, v) => {
+      refreshAll();
+      setImpact(null);
+      toast(t(v.patch.enabled === false ? "llmx.im_disabled_done" : "llmx.ps_enabled_done"));
+    },
+  });
+  const failed = listModels.error ?? importPrices.error ?? test.error;
   const openCreate = () => setDialog({ open: true, connector: null });
+  const globalConfigs = configs.data?.global ?? [];
+  const slotsOf = (id: string) => affectedSlots(id, globalConfigs);
+  const decisionOf = (id: string) =>
+    settings?.decision_model.model?.connector_id === id
+      ? settings.decision_model.model.model_name
+      : null;
+  const detail = list.find((c) => c.id === detailsId) ?? null;
+  const resetDetail = () => {
+    if (!detail) return;
+    // Out of rotation: put it back (that clears the label too); back already: only the label goes.
+    const how = resetMethod(detail);
+    if (how === "clear_failure") clearFailure.mutate({ id: detail.id });
+    else if (how === "put_back") putBack.mutate({ id: detail.id });
+  };
+  const toggle = (c: LlmConnector) =>
+    c.enabled
+      ? setImpact({ c, action: "disable" })
+      : disable.mutate({ id: c.id, patch: { enabled: true } });
 
   return (
     <Card data-testid="llmx-providers">
@@ -295,26 +203,24 @@ export function ProvidersSection({
       ) : (
         <ul
           aria-label={t("llmx.prov_title")}
-          className="grid grid-cols-[minmax(0,1fr)] gap-3 px-5 pb-5 sm:grid-cols-2 xl:grid-cols-3"
+          className="grid grid-cols-[minmax(0,1fr)] gap-3 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
         >
           {[...list]
-            .sort((a, b) => a.name.localeCompare(b.name))
+            .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name))
             .map((c) => (
-              <li key={c.id} className="flex">
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <ProviderCard
-                    c={c}
-                    models={models.filter((m) => m.connector_id === c.id)}
-                    testing={testing[c.id] !== undefined}
-                    onTest={() => startTest(c)}
-                    onEdit={() => setDialog({ open: true, connector: c })}
-                    onDelete={() => setDeleting(c)}
-                    onPutBack={() => putBack.mutate({ id: c.id })}
-                    onList={() => listModels.mutate({ id: c.id })}
-                    onImportPrices={() => importPrices.mutate({ connector_id: c.id })}
-                    busy={putBack.isPending && putBack.variables?.id === c.id}
-                  />
-                </div>
+              <li key={c.id} className="flex min-w-0 flex-col">
+                <ProviderBox
+                  c={c}
+                  modelCount={c.model_count}
+                  testing={testing[c.id] !== undefined}
+                  onDetails={() => onDetailsId(c.id)}
+                  onTest={() => startTest(c)}
+                  onEdit={() => setDialog({ open: true, connector: c })}
+                  onDelete={() => setImpact({ c, action: "delete" })}
+                  onToggle={() => toggle(c)}
+                  onList={() => listModels.mutate({ id: c.id })}
+                  onImportPrices={() => importPrices.mutate({ connector_id: c.id })}
+                />
               </li>
             ))}
         </ul>
@@ -325,24 +231,41 @@ export function ProvidersSection({
         connector={dialog.connector}
         onClose={() => setDialog({ open: false, connector: dialog.connector })}
         onCreated={onCreated}
+        disableImpact={dialog.connector ? slotsOf(dialog.connector.id).length : null}
       />
-      <ConfirmDialog
-        destructive
-        open={deleting !== null}
-        onOpenChange={(o) => {
-          if (o) return;
-          remove.reset();
-          setDeleting(null);
+      <ProviderDetails
+        c={detail}
+        modelCount={detail?.model_count ?? 0}
+        testing={detail ? testing[detail.id] !== undefined : false}
+        resetting={putBack.isPending || clearFailure.isPending}
+        error={putBack.error ?? clearFailure.error}
+        onReset={resetDetail}
+        onTest={() => detail && startTest(detail)}
+        onClose={() => {
+          putBack.reset();
+          clearFailure.reset();
+          onDetailsId(null);
         }}
-        title={t("llm.delete_connector_title", { name: deleting?.name ?? "" })}
-        text={t("llm.delete_connector_text")}
-        confirmLabel={t("common.delete")}
-        busy={remove.isPending}
-        error={conflict ? null : remove.error}
-        onConfirm={() => deleting && remove.mutate({ id: deleting.id })}
-      >
-        {conflict ? <Alert tone="error">{t("llm.delete_connector_conflict")}</Alert> : null}
-      </ConfirmDialog>
+      />
+      <ProviderImpactDialog
+        c={impact?.c ?? null}
+        action={impact?.action ?? "disable"}
+        modelCount={impact?.c.model_count ?? 0}
+        slots={impact ? slotsOf(impact.c.id) : []}
+        decisionModel={impact ? decisionOf(impact.c.id) : null}
+        busy={remove.isPending || disable.isPending}
+        error={impact?.action === "delete" ? remove.error : disable.error}
+        onConfirm={() => {
+          if (!impact) return;
+          if (impact.action === "delete") remove.mutate({ id: impact.c.id });
+          else disable.mutate({ id: impact.c.id, patch: { enabled: false } });
+        }}
+        onClose={() => {
+          remove.reset();
+          disable.reset();
+          setImpact(null);
+        }}
+      />
     </Card>
   );
 }

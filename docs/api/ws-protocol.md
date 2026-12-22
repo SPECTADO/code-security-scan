@@ -466,13 +466,13 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `llm_connectors.list` | - | - | `Vec<LlmConnector>` [llm] | admin |
 | `llm_connectors.get` | - | `IdParams` [common] | `LlmConnector` [llm] | admin |
 | `llm_connectors.create` | - | `CreateLlmConnectorRequest` [llm] | `LlmConnector` [llm] | admin+reauth |
-| `llm_connectors.update` | - | `UpdateLlmConnectorParams` [llm] | `LlmConnector` [llm] | admin, +reauth if `key` is sent, `allow_private_network` is turned on, or `base_url`/`kind` change |
-| `llm_connectors.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin+reauth |
+| `llm_connectors.update` | - | `UpdateLlmConnectorParams` [llm] | `LlmConnector` [llm] | admin, +reauth if `key` is sent, `allow_private_network` is turned on, `base_url`/`kind` change, or `enabled` is set to `false` (disabling removes the connector's models from the global assignment, § 34.29) |
+| `llm_connectors.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin+reauth (removes the models from the global assignment; `conflict` `used_by_project_override` while a project override uses one, § 34.29) |
 | `llm_connectors.test` | - | `IdParams` [common] | `JobAccepted` [llm] | admin |
-| `llm_models.list` | - | `LlmModelListQuery` [llm] | `Vec<LlmModel>` [llm] | admin |
+| `llm_models.list` | - | `LlmModelListQuery` [llm] | `Vec<LlmModel>` [llm] | admin (`[]` for a disabled connector, § 34.29) |
 | `llm_models.create` | - | `CreateLlmModelRequest` [llm] | `LlmModel` [llm] | admin |
 | `llm_models.update` | - | `UpdateLlmModelParams` [llm] | `LlmModel` [llm] | admin |
-| `llm_models.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin |
+| `llm_models.delete` | - | `IdParams` [common] | `OkResponse` [common] | admin (as `llm_connectors.delete` for one model, § 34.29) |
 | `llm_models.import_prices` | - | `ConnectorIdParams` [llm] | `JobAccepted` [llm] | admin |
 | `agent_configs.get` | - | `AgentConfigsQuery` [llm] | `AgentConfigsResponse` [llm] | admin |
 | `agent_configs.put` | - | `PutAgentConfigParams` [llm] | `AgentGroupConfig` [llm] | admin (project override: project-admin) |
@@ -529,7 +529,8 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `llm_connectors.provider_models` | - | `ProviderModelsQuery` [llm_setup] | `ProviderModelList` [llm_setup] | admin |
 | `llm_models.import` | - | `ImportModelsParams` [llm_setup] | `ImportModelsResult` [llm_setup] | admin |
 | `llm_probe.get` | - | `IdParams` [common] | `ProbeRun` [llm_setup] | admin |
-| `llm_connectors.put_back` | - | `IdParams` [common] | `ConnectorHealth` [llm] | admin |
+| `llm_connectors.put_back` | - | `IdParams` [common] | `ConnectorHealth` [llm] | admin (also resets the connector's error label, § 34.29) |
+| `llm_connectors.clear_failure` | - | `IdParams` [common] | `LlmConnector` [llm] | admin (pending, § 34.29: connector back in rotation, else `conflict` `connector_out`) |
 | `llm_models.put_back` | - | `IdParams` [common] | `ModelHealth` [llm] | admin |
 | `llm_models.evaluate` | `llm_probe.start` | `EvaluateModelsParams` [llm_setup] | `EvaluateModelsResult` [llm_setup] | admin |
 | `llm_models.evaluate_missing` | - | - | `EvaluateMissingResult` [llm_setup] | admin |
@@ -540,6 +541,7 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `llm_assignment.get` | `llm_setup.proposal` | `AssignmentGetParams` [llm_setup] | `AssignmentGetResult` [llm_setup] | admin |
 | `llm_assignment.apply` | `llm_setup.apply` | `ApplyAssignmentParams` [llm_setup] | `AgentConfigsResponse` [llm] | admin |
 | `llm_assignment.discard` | - | `DiscardAssignmentParams` [llm_setup] | `AssignmentProposal` [llm_setup] | admin |
+| `llm_assignment.removals` | - | - | `AssignmentRemovals` [llm_setup] | admin (pending, § 34.29: open removals, newest first, at most 200) |
 | `llm_decision_model.set` | - | `SetDecisionModelParams` [llm_setup] | `DecisionModelSummary` [llm_setup] | admin |
 | `projects.profile.get` | - | `ProfileGetParams` [profile] | `ProfileResponse` [profile] | member |
 | `projects.profile.versions` | - | `ProjectIdParams` [common] | `Vec<ProfileVersionSummary>` [profile] | member |

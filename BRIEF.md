@@ -462,3 +462,24 @@ building-block survey. Summary in `docs/design/stage2.md` § 26 and the update n
   state. Members see the state and a general reason; the token's name and details are for admins.
 - In the assignment of models to agent groups, models can be swapped within a row by drag and
   drop, with move buttons for phone and keyboard; a swap follows the rules of a hand edit.
+
+## Decision added on 2026-12-22 (LLM settings in three tabs and removals from the assignment, ADR 0057)
+
+- **D33** The LLM settings page has three tabs: "Providers and decision model" (the decision
+  model block sits under the providers), "Models" and "Assignment to agent groups".
+  - Providers are small boxes. An error is only a label with a Details view. Once the admin has
+    dealt with it, "Reset error" clears the label, and a provider that is out may be tried again.
+    The tab badge counts only providers that are out right now; a recovered provider's "Had an
+    error" label does not count.
+  - Disabling or deleting a provider: the app warns first (it lists the affected groups and places,
+    and the decision model if it sits there) and then does it. The provider's models leave the
+    "Models" list and are taken out of the assignment to agent groups; a new proposal is needed.
+    Enabling the provider again returns its models to the list but never to their old places: a
+    person confirms a new proposal.
+  - The "Models" list has filters with counts: All, Working and ready, Out of rotation, Not
+    evaluated. Rows of models that are out are short: a label and a link to the provider's details.
+  - Only models that are out **for good** are removed from the assignment: provider disabled or
+    deleted, model deleted, insufficient credit, key refused, model not found. The emptied place
+    keeps a note of what was removed, why and when, and a banner offers a new proposal. Models
+    that are out **for a time** (soft failures, rate limit; they come back by themselves) stay in
+    their place, greyed, with "Out of rotation until HH:MM".

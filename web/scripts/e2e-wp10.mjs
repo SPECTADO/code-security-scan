@@ -279,6 +279,17 @@ export async function runScansAndFindings(h, projectPath) {
     }
   };
 
+  // Switching a provider off empties its places in the assignment and switching it on does not
+  // bring them back (ADR 0057): a person confirms a proposal, so the walk does the same.
+  const refillAssignment = async () => {
+    await navigate(`${BASE}/admin/llm?tab=assignment`, "LLM settings");
+    await clickText("Propose");
+    await waitFor("proposal ready", has("Review proposal"), 10000);
+    await clickText("Review proposal");
+    await clickText("Confirm assignment");
+    await waitFor("applied", async () => !(await bodyText()).includes("Confirm assignment"), 10000);
+  };
+
   await step("scans: the list marks tools-only scans", async () => {
     await at("/scans", SCANS_READY);
     const rows = await scanRows();
@@ -455,6 +466,7 @@ export async function runScansAndFindings(h, projectPath) {
     await shots("wp10-t11-schedule-no-llm");
     await clickText("Cancel");
     await setConnectorsEnabled(true);
+    await refillAssignment();
     await at("/scans", SCANS_READY);
     await clickText("Start scan");
     await waitFor("dialog", has("Scans of this type"));

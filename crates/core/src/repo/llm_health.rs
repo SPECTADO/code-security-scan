@@ -230,6 +230,15 @@ pub async fn record(
         }
     }
     let mut tx = pool.begin().await?;
+    // § 34.29.3: a signal that can take the row out for good removes models from the global
+    // assignment in this transaction; the assignment lock comes before the health row lock (the
+    // API takes it before it locks a connector or model row), so the two never wait on each
+    // other in opposite order.
+    let may_go_hard =
+        trial.is_some() || matches!(signal, Signal::HardModel | Signal::HardConnector);
+    if may_go_hard {
+        crate::repo::llm_removals::lock_assignment(&mut tx).await?;
+    }
     let ensure = match kind {
         Kind::Model => {
             "INSERT INTO llm_model_health (model_id) VALUES ($1) ON CONFLICT (model_id) DO NOTHING"
@@ -255,6 +264,9 @@ pub async fn record(
     if let Some(t) = transition {
         announce(&mut tx, kind, id, &after, t).await?;
     }
+    if transition == Some(Transition::Out) && after.state == HealthState::OutHard {
+        remove_for_hard_out(&mut tx, kind, id, &after).await?;
+    }
     tx.commit().await?;
     if kind == Kind::Connector && transition == Some(Transition::Back) {
         // § 34.12: the connector's return resumes the evaluation queue of its models.
@@ -266,6 +278,39 @@ pub async fn record(
         row: after,
         transition,
     }))
+}
+
+/// § 34.29.4: a row that went into `out_hard` takes its models out of the global assignment
+/// (a connector: all its models; a model: itself), actor system, in the transition's transaction.
+/// Idempotent; the events go out with the commit.
+async fn remove_for_hard_out(
+    conn: &mut PgConnection,
+    kind: Kind,
+    id: Uuid,
+    row: &HealthRow,
+) -> AppResult<()> {
+    use crate::repo::llm_removals;
+    let Some(reason) = row
+        .reason
+        .as_ref()
+        .and_then(|r| llm_removals::reason_for_class(r.class))
+    else {
+        return Ok(());
+    };
+    let (models, connector) = match kind {
+        Kind::Connector => (llm_removals::models_of_connector(conn, id).await?, Some(id)),
+        Kind::Model => (vec![id], connector_of(conn, kind, id).await?),
+    };
+    let removed = llm_removals::remove_models(
+        conn,
+        &RequestContext::default(),
+        &models,
+        reason,
+        &Actor::system(),
+        connector,
+    )
+    .await?;
+    llm_removals::publish_events(conn, &removed).await
 }
 
 /// The result of a trial call (§ 34.5): [`record`] with the claimed token. Zero changes when the

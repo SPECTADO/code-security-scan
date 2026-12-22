@@ -17,10 +17,11 @@ use api_types::llm::{
     DeleteAgentOverrideParams, LlmConnectorKind, ModelRef, PutAgentConfigParams,
     ResolvedAgentGroup,
 };
+use api_types::llm_setup::RemovalResolvedVia;
 use api_types::ws::stage2_events as ev;
 use app_core::audit::{self, AuditEvent};
 use app_core::repo::agent_configs::{self, AgentGroupConfigInput, AgentGroupConfigRow};
-use app_core::repo::{llm_connectors, llm_models};
+use app_core::repo::{llm_connectors, llm_models, llm_removals};
 use app_core::{AppError, AppResult, RequestContext};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -324,6 +325,45 @@ pub(crate) fn validate_rules(
     Ok(())
 }
 
+/// § 34.29.5: a global write refuses a model out for good (its own row or its connector's row
+/// `out_hard`, or a trial after a hard refusal) with `validation_failed`, reason
+/// `out_of_rotation`. Call inside the write's transaction after
+/// [`llm_removals::lock_assignment`], so a removal cannot slip between the check and the write.
+/// It also checks again that no model or its connector was disabled while the write waited for
+/// the lock (`model_disabled`, as the validation before it): a disable takes the same lock, and
+/// its removal ran before this write could place the model.
+pub(crate) async fn refuse_out_of_rotation(
+    conn: &mut sqlx::PgConnection,
+    p: &PutAgentConfigParams,
+) -> AppResult<()> {
+    let mut ids = vec![p.primary_model_id];
+    ids.extend(&p.backup_model_ids);
+    ids.extend(&p.ensemble_models);
+    let field_of = |out: &std::collections::HashSet<uuid::Uuid>| {
+        if p.agent_group == AgentGroup::Decision {
+            "model_id"
+        } else if out.contains(&p.primary_model_id) {
+            "primary_model_id"
+        } else if p.backup_model_ids.iter().any(|id| out.contains(id)) {
+            "backup_model_ids"
+        } else {
+            "ensemble_models"
+        }
+    };
+    let disabled = llm_removals::disabled_among(conn, &ids).await?;
+    if !disabled.is_empty() {
+        return Err(AppError::invalid_field(
+            field_of(&disabled),
+            "model_disabled",
+        ));
+    }
+    let out = llm_removals::hard_out_among(conn, &ids).await?;
+    if out.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::invalid_field(field_of(&out), "out_of_rotation"))
+}
+
 pub(crate) fn audit_fields(r: &AgentGroupConfigRow) -> Value {
     json!({
         "primary_model_id": r.primary_model_id,
@@ -358,7 +398,9 @@ pub async fn put(
     write(state, who, ctx, &p, &models).await
 }
 
-/// Writes a validated configuration with its audit row and event.
+/// Writes a validated configuration with its audit row and event. A global row takes the
+/// assignment lock, refuses models out for good and resolves the group's open removals
+/// (`hand_edit`, or `decision_model_set` for the decision row, § 34.29.2).
 pub(crate) async fn write(
     state: &AppState,
     who: &Authenticated,
@@ -379,7 +421,22 @@ pub(crate) async fn write(
         updated_by: who.user.id,
     };
     let mut tx = pool.begin().await?;
+    let global = p.project_id.is_none();
+    if global {
+        llm_removals::lock_assignment(&mut tx).await?;
+        refuse_out_of_rotation(&mut tx, p).await?;
+    }
     let (before, after) = agent_configs::upsert(&mut tx, &input).await?;
+    let resolved = if global {
+        let via = if p.agent_group == AgentGroup::Decision {
+            RemovalResolvedVia::DecisionModelSet
+        } else {
+            RemovalResolvedVia::HandEdit
+        };
+        llm_removals::resolve(&mut tx, &[p.agent_group], who.user.id, via).await?
+    } else {
+        0
+    };
     audit::record(
         &mut *tx,
         ctx,
@@ -397,11 +454,20 @@ pub(crate) async fn write(
         Some(pid) => json!({ "scope_project_id": pid }),
         None => json!({}),
     };
-    let pending = state
-        .notify(&mut tx, ev::AGENT_CONFIG_UPDATED, None, data)
-        .await?;
+    let mut pending = vec![
+        state
+            .notify(&mut tx, ev::AGENT_CONFIG_UPDATED, None, data)
+            .await?,
+    ];
+    if resolved > 0 {
+        pending.push(
+            state
+                .notify(&mut tx, ev::LLM_ASSIGNMENT_UPDATED, None, json!({}))
+                .await?,
+        );
+    }
     tx.commit().await?;
-    state.emit([pending]);
+    state.emit(pending);
     let users = user_refs(pool, [after.updated_by]).await?;
     Ok(dto(&after, models, &users))
 }

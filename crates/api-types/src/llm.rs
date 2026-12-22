@@ -466,9 +466,14 @@ pub struct LlmConnector {
     pub last_tested_at: Option<Timestamp>,
     pub enabled: bool,
     pub model_count: i32,
-    /// The connector's most recent classified failed call, whenever it happened (a later
+    /// The connector's most recent classified failed call after the last reset (a later
     /// successful call does not clear it; compare `at`). `null` when none is recorded.
     pub last_failure: Option<LlmCallFailure>,
+    /// When an admin last reset the connector's error (`llm_connectors.clear_failure` or
+    /// `llm_connectors.put_back`, § 34.29): `last_failure` is returned only when newer, and a
+    /// failed connection test older than this carries no label. `null` when never reset.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub failure_cleared_at: Option<Timestamp>,
     /// Instance-wide health (§ 34.3); healthy when the connector was never taken out.
     pub health: ConnectorHealth,
     pub created_by: Option<UserRef>,

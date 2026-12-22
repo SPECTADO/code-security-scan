@@ -3,10 +3,12 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   GripVerticalIcon,
   LightbulbIcon,
   PencilIcon,
   SparklesIcon,
+  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -15,6 +17,7 @@ import type {
   AgentGroup,
   AgentGroupConfig,
   AssignmentProposal,
+  AssignmentRemoval,
   LlmModel,
   LlmSettings,
   ProposalWarning,
@@ -38,18 +41,20 @@ import {
   changedPlaces,
   type GroupSeats,
   isOut,
+  isTemporarilyOut,
   moveSeat,
   type Plan,
   planFromConfigs,
   planFromProposal,
   priceText,
+  removalsOfGroup,
   reviewable,
   type Seat,
   type Seats,
   seatCandidates,
   setSeat,
 } from "./logic";
-import { ErrorNote } from "./parts";
+import { ErrorNote, useHealthText } from "./parts";
 
 const SEAT_LABELS = ["llmx.seat_primary", "llmx.seat_backup1", "llmx.seat_backup2"] as const;
 
@@ -74,6 +79,77 @@ interface SeatDrag {
   canMove: (from: number, to: number) => boolean;
 }
 
+/** A model in a place that is out of rotation: until when, and that the backup takes over. */
+function OutNote({ model, index }: { model: LlmModel; index: number }) {
+  const { t } = useI18n();
+  const health = useHealthText();
+  const h = model.health;
+  if (h.state === "healthy") return null;
+  if (h.state === "out_hard")
+    return (
+      <p data-testid="seat-out-note">
+        <Badge tone="error">
+          <TriangleAlertIcon aria-hidden="true" />
+          {t("llmx.seat_out_hard")}
+        </Badge>
+      </p>
+    );
+  return (
+    <p
+      className="flex flex-wrap items-center gap-x-2 gap-y-1"
+      data-testid="seat-out-note"
+      data-temporary="true"
+    >
+      <Badge tone={h.state === "trial" ? "info" : "warn"}>
+        <ClockIcon aria-hidden="true" />
+        {h.state === "trial"
+          ? t("llmx.seat_out_trial")
+          : t("llmx.seat_out_until", { time: health.time(h.out_until) })}
+      </Badge>
+      <span className="text-xs text-muted-foreground">
+        {t(index === 0 ? "llmx.seat_out_meanwhile" : "llmx.seat_out_skipped")}
+      </span>
+    </p>
+  );
+}
+
+/** An emptied place says what was removed and why. */
+function RemovedNote({
+  removal,
+  testId,
+  kind = "seat",
+}: {
+  removal: AssignmentRemoval;
+  testId: string;
+  kind?: "seat" | "ensemble" | "extra";
+}) {
+  const { t, formatRelative } = useI18n();
+  return (
+    <div data-testid={testId} className="flex min-w-0 flex-col gap-0.5">
+      <p className="flex items-start gap-1.5 text-[0.8125rem] font-medium">
+        <Trash2Icon className="mt-0.5 size-3.5 shrink-0 text-state-warn" aria-hidden="true" />
+        <span className="min-w-0 break-all">
+          {t(
+            kind === "ensemble"
+              ? "llmx.rm_removed_ens"
+              : kind === "extra"
+                ? "llmx.rm_removed_extra"
+                : "llmx.rm_removed",
+            { model: removal.model_name },
+          )}
+        </span>
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {t("llmx.rm_detail", {
+          provider: removal.connector_name,
+          reason: t(`llmx.rm_reason_${removal.reason}` as MessageKey),
+          when: formatRelative(removal.removed_at),
+        })}
+      </p>
+    </div>
+  );
+}
+
 function SeatCell({
   group,
   index,
@@ -85,9 +161,11 @@ function SeatCell({
   busy,
   onPick,
   drag,
+  removal,
 }: {
   group: AgentGroup;
   index: number;
+  removal?: AssignmentRemoval | null;
   seat: Seat | null;
   was: Seat | null;
   showDiff: boolean;
@@ -126,6 +204,7 @@ function SeatCell({
       data-changed={changed ? "true" : undefined}
       data-drop-target={target ? "true" : undefined}
       data-dragging={dragging ? "true" : undefined}
+      data-out={model && isOut(model) ? "true" : undefined}
       draggable={canDrag}
       onDragStart={(e) => {
         if (!canDrag) return;
@@ -153,6 +232,8 @@ function SeatCell({
       className={cn(
         "relative flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5 transition-[opacity,box-shadow,background-color]",
         seat ? "border-border bg-card" : "border-dashed border-border-strong/60 bg-muted/30",
+        !seat && removal && "border-state-warn/50 bg-state-warn/5",
+        model && isTemporarilyOut(model) && "border-dashed bg-muted/50",
         canDrag && "cursor-grab active:cursor-grabbing",
         dragging && "opacity-50",
         target && "border-dashed border-primary/50 bg-primary/4",
@@ -225,7 +306,12 @@ function SeatCell({
       </div>
       {model && seat ? (
         <>
-          <p className="font-mono text-[0.8125rem] leading-5 font-medium break-all">
+          <p
+            className={cn(
+              "font-mono text-[0.8125rem] leading-5 font-medium break-all",
+              isOut(model) && "text-muted-foreground",
+            )}
+          >
             {model.model_name}
           </p>
           <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
@@ -238,8 +324,8 @@ function SeatCell({
             </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{price ?? t("llmx.price_missing")}</span>
-            {isOut(model) ? <Badge tone="error">{t("llmx.seat_out")}</Badge> : null}
           </p>
+          <OutNote model={model} index={index} />
           {seat.reason ? (
             <p className="text-xs text-foreground/80 italic">
               {t(`llmx.reason_${seat.reason}` as MessageKey)}
@@ -247,9 +333,14 @@ function SeatCell({
           ) : null}
         </>
       ) : (
-        <p className="py-1 text-[0.8125rem] text-muted-foreground">
-          {seat ? t("llmx.seat_unknown") : t("llmx.seat_empty")}
-        </p>
+        <div className="flex flex-col gap-1.5 py-1">
+          <p className="text-[0.8125rem] text-muted-foreground">
+            {seat ? t("llmx.seat_unknown") : t("llmx.seat_empty")}
+          </p>
+          {!seat && removal ? (
+            <RemovedNote removal={removal} testId={`seat-removed-${group}-${index}`} />
+          ) : null}
+        </div>
       )}
       {changed ? (
         <p className="text-xs text-muted-foreground">
@@ -291,7 +382,9 @@ function GroupRow({
   connectorNames,
   busyIndex,
   onSeats,
+  removals,
 }: {
+  removals: readonly AssignmentRemoval[];
   row: GroupSeats;
   was: GroupSeats | undefined;
   showDiff: boolean;
@@ -303,7 +396,9 @@ function GroupRow({
   const { t } = useI18n();
   const [from, setFrom] = useState<number | null>(null);
   const [moved, setMoved] = useState("");
+  const filled = row.seats.filter((x) => x !== null).length;
   const byId = new Map(models.map((m) => [m.id, m.model_name]));
+  const gone = removalsOfGroup(removals, row.group, filled);
   const move = (a: number, b: number) => {
     setFrom(null);
     const next = moveSeat(row.seats, a, b);
@@ -349,8 +444,25 @@ function GroupRow({
           busy={busyIndex}
           onPick={(id) => onSeats(setSeat(row.seats, i, id))}
           drag={drag}
+          removal={i >= filled ? gone.bySeat[i] : null}
         />
       ))}
+      {gone.rest.length > 0 ? (
+        <ul
+          aria-label={t("llmx.rm_banner_title", { n: gone.rest.length })}
+          className="flex flex-col gap-1.5 rounded-lg border border-state-warn/40 bg-state-warn/5 px-3 py-2 xl:col-start-2 xl:col-end-5"
+        >
+          {gone.rest.map((r) => (
+            <li key={r.id}>
+              <RemovedNote
+                removal={r}
+                testId={`removed-${row.group}-${r.id}`}
+                kind={r.place === "ensemble" ? "ensemble" : "extra"}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <p className="sr-only" role="status" aria-live="polite">
         {moved}
       </p>
@@ -394,10 +506,13 @@ export function AssignmentSection({
   models,
   connectorNames,
   settings,
+  removals = [],
 }: {
   models: readonly LlmModel[];
   connectorNames: ReadonlyMap<string, string>;
   settings: LlmSettings | undefined;
+  /** Open removals (`llm_assignment.removals`, § 34.29): what left a place, why and when. */
+  removals?: readonly AssignmentRemoval[];
 }) {
   const { t, locale } = useI18n();
   const toast = useToast();
@@ -435,7 +550,12 @@ export function AssignmentSection({
   const n = proposed ? changedPlaces(current, draft ?? proposed) : 0;
 
   const refresh = () => {
-    for (const k of ["agent_configs.get", "llm_assignment.get", "llm_settings.get"])
+    for (const k of [
+      "agent_configs.get",
+      "llm_assignment.get",
+      "llm_assignment.removals",
+      "llm_settings.get",
+    ])
       void qc.invalidateQueries({ queryKey: [k] });
   };
   const propose = useRpcMutation("llm_assignment.propose", {
@@ -476,6 +596,7 @@ export function AssignmentSection({
     );
   };
 
+  const open = removals;
   const refereeReady =
     settings?.decision_model.model != null && settings.decision_model.health?.state === "healthy";
   const running = proposal?.status === "queued" || proposal?.status === "running";
@@ -556,6 +677,44 @@ export function AssignmentSection({
         {proposal?.legacy && proposal.status === "ready" ? (
           <Alert tone="warn">{t("llmx.prop_legacy")}</Alert>
         ) : null}
+        {open.length > 0 && !reviewing ? (
+          <div data-testid="removals-banner">
+            <Alert tone="warn">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <div className="min-w-0">
+                  <p className="font-medium text-foreground">
+                    {t("llmx.rm_banner_title", { n: open.length })}
+                  </p>
+                  <p>{t("llmx.rm_banner_text")}</p>
+                  {proposed && n > 0 ? (
+                    <p className="mt-1 font-medium text-foreground">
+                      {t("llmx.prop_banner_text", { n })}
+                    </p>
+                  ) : null}
+                </div>
+                {proposed && n > 0 ? (
+                  <Button
+                    size="sm"
+                    className="shrink-0 self-start"
+                    onClick={() => setReviewing(true)}
+                  >
+                    {t("llmx.prop_review")}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    className="shrink-0 self-start"
+                    disabled={propose.isPending || running}
+                    onClick={() => propose.mutate({ use_referee: false })}
+                  >
+                    {propose.isPending ? <Spinner /> : <SparklesIcon aria-hidden="true" />}
+                    {t("llmx.rm_banner_btn")}
+                  </Button>
+                )}
+              </div>
+            </Alert>
+          </div>
+        ) : null}
         {proposed && !reviewing && n === 0 ? (
           <Alert tone="info">
             <span className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -566,7 +725,7 @@ export function AssignmentSection({
             </span>
           </Alert>
         ) : null}
-        {proposed && !reviewing && n > 0 ? (
+        {proposed && !reviewing && n > 0 && open.length === 0 ? (
           <Alert tone="info">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div className="min-w-0">
@@ -640,7 +799,7 @@ export function AssignmentSection({
         />
       ) : (
         <>
-          {empty && !reviewing ? (
+          {empty && !reviewing && open.length === 0 ? (
             <p className="border-t border-border px-5 py-3 text-[0.8125rem] text-muted-foreground">
               {t("llmx.asg_empty")}
             </p>
@@ -657,6 +816,7 @@ export function AssignmentSection({
                 showDiff={reviewing && proposed !== null}
                 models={models}
                 connectorNames={connectorNames}
+                removals={reviewing ? [] : open}
                 busyIndex={put.isPending && editingGroup === row.group}
                 onSeats={(s) => setSeats(row.group, s)}
               />

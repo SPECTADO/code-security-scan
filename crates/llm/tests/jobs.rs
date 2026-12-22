@@ -27,6 +27,7 @@ fn row(kind: LlmConnectorKind, base: &str, private: bool) -> LlmConnectorRow {
         last_tested_at: None,
         enabled: true,
         model_count: 0,
+        failure_cleared_at: None,
         created_by: None,
         created_at: OffsetDateTime::now_utc(),
         updated_at: OffsetDateTime::now_utc(),

@@ -11,8 +11,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { isApiError } from "@/api/errors";
-import { useRpcMutation } from "@/api/queries";
+import { useRpc, useRpcMutation } from "@/api/queries";
 import type { LlmConnector, LlmModel, LlmSettings } from "@/api/types";
 import { ConfirmDialog } from "@/components/feedback/ConfirmDialog";
 import { EmptyState } from "@/components/feedback/EmptyState";
@@ -33,15 +32,29 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { useI18n } from "@/i18n";
+import { type MessageKey, useI18n } from "@/i18n";
 import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { formatUsd, parseUsd } from "../../scan-settings/money";
 import { serverFieldErrors } from "../../scan-settings/reasons";
 import { ModelDialog } from "../ModelDialog";
-import { formatContext, isCompact, isOut, type ModelAction, priceText, sortModels } from "./logic";
+import {
+  bucketCounts,
+  formatContext,
+  isCompact,
+  isOut,
+  isProjectOverrideConflict,
+  MODEL_FILTERS,
+  type ModelAction,
+  type ModelFilter,
+  modelBucket,
+  priceText,
+  slotsHeldBy,
+  sortModels,
+} from "./logic";
 import { AddModelDialog, PriceDialog } from "./ModelDialogs";
 import { StateCell } from "./ModelState";
+import { useSeatName } from "./ProviderBox";
 import { ErrorNote, ScoreBar } from "./parts";
 
 const COLS =
@@ -126,9 +139,11 @@ function ModelRow({
   onEdit,
   onDelete,
   onMark,
+  onProviderDetails,
 }: {
   model: LlmModel;
   connectorName: string;
+  onProviderDetails: () => void;
   busy: ModelAction | null;
   onAction: (a: ModelAction) => void;
   onEdit: () => void;
@@ -232,7 +247,13 @@ function ModelRow({
             )}
           </div>
         </div>
-        <StateCell model={model} connectorName={connectorName} busy={busy} onAction={onAction} />
+        <StateCell
+          model={model}
+          connectorName={connectorName}
+          busy={busy}
+          onAction={onAction}
+          onProviderDetails={onProviderDetails}
+        />
       </div>
     </li>
   );
@@ -349,6 +370,7 @@ export function ModelsSection({
   onRetrySettings,
   addFor,
   onAddFor,
+  onProviderDetails,
 }: {
   connectors: readonly LlmConnector[];
   models: readonly LlmModel[];
@@ -362,8 +384,12 @@ export function ModelsSection({
   /** Connector id the add dialog is open for (`""` = open, none chosen); `null` = closed. */
   addFor: string | null;
   onAddFor: (id: string | null) => void;
+  /** Opens the details of a provider (the dialog of the Providers tab). */
+  onProviderDetails: (id: string) => void;
 }) {
   const { t, locale } = useI18n();
+  const seatName = useSeatName();
+  const configs = useRpc("agent_configs.get", undefined);
   const toast = useToast();
   const qc = useQueryClient();
   const [pricing, setPricing] = useState<LlmModel | null>(null);
@@ -372,9 +398,16 @@ export function ModelsSection({
   const [deleting, setDeleting] = useState<LlmModel | null>(null);
   const [busy, setBusy] = useState<{ id: string; action: ModelAction } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ModelFilter>("all");
 
   const refresh = () => {
-    for (const k of ["llm_models.list", "llm_settings.get", "llm_connectors.list"])
+    for (const k of [
+      "llm_models.list",
+      "llm_settings.get",
+      "llm_connectors.list",
+      "agent_configs.get",
+      "llm_assignment.removals",
+    ])
       void qc.invalidateQueries({ queryKey: [k] });
   };
   const evaluate = useRpcMutation("llm_models.evaluate");
@@ -395,7 +428,10 @@ export function ModelsSection({
       setDeleting(null);
     },
   });
-  const conflict = isApiError(remove.error) && remove.error.code === "conflict";
+  const conflict = isProjectOverrideConflict(remove.error);
+  const heldPlaces = deleting
+    ? slotsHeldBy(configs.data?.global ?? [], (r) => r.id === deleting.id)
+    : [];
   const actionError =
     evaluate.error ??
     cancel.error ??
@@ -405,7 +441,8 @@ export function ModelsSection({
     evaluateMissing.error;
 
   const byConnector = new Map(connectors.map((c) => [c.id, c]));
-  const sorted = sortModels(models);
+  const counts = bucketCounts(models);
+  const sorted = sortModels(models).filter((m) => filter === "all" || modelBucket(m) === filter);
 
   function run(m: LlmModel, action: ModelAction) {
     if (action === "price") return setPricing(m);
@@ -511,6 +548,40 @@ export function ModelsSection({
         {notice ? <Alert tone="warn">{notice}</Alert> : null}
         <ErrorNote error={actionError} />
       </CardContent>
+      {models.length > 0 ? (
+        <fieldset
+          data-testid="model-filters"
+          className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 px-5 pt-0 pb-3"
+        >
+          <legend className="sr-only">{t("llmx.mf_label")}</legend>
+          {MODEL_FILTERS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              data-testid={`mf-${f}`}
+              onClick={() => setFilter(f)}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.8125rem] font-medium transition-colors",
+                filter === f
+                  ? "border-primary/50 bg-primary/10 text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {t(`llmx.mf_${f}` as MessageKey)}
+              <span
+                className={cn(
+                  "rounded-full px-1.5 text-xs tabular-nums",
+                  filter === f ? "bg-primary/15" : "bg-muted",
+                  f === "out" && counts.out > 0 && "text-state-error",
+                )}
+              >
+                {counts[f]}
+              </span>
+            </button>
+          ))}
+        </fieldset>
+      ) : null}
       <div
         aria-hidden="true"
         className={cn(
@@ -531,7 +602,7 @@ export function ModelsSection({
         <Rows />
       ) : modelsError ? (
         <ErrorState title={t("llm.models_load_error")} error={modelsError} onRetry={onRetry} />
-      ) : sorted.length === 0 ? (
+      ) : models.length === 0 ? (
         <EmptyState
           icon={CircleDashedIcon}
           title={t("llmx.models_empty_title")}
@@ -548,6 +619,10 @@ export function ModelsSection({
             ) : undefined
           }
         />
+      ) : sorted.length === 0 ? (
+        <p className="border-t border-border px-5 py-6 text-center text-[0.8125rem] text-muted-foreground">
+          {t("llmx.mf_empty")}
+        </p>
       ) : (
         <ul
           aria-label={t("llmx.models_list")}
@@ -563,6 +638,7 @@ export function ModelsSection({
               onEdit={() => setEditing(m)}
               onDelete={() => setDeleting(m)}
               onMark={() => mark(m)}
+              onProviderDetails={() => onProviderDetails(m.connector_id)}
             />
           ))}
         </ul>
@@ -620,7 +696,34 @@ export function ModelsSection({
         error={conflict ? null : remove.error}
         onConfirm={() => deleting && remove.mutate({ id: deleting.id })}
       >
-        {conflict ? <Alert tone="error">{t("llm.delete_model_conflict")}</Alert> : null}
+        {conflict ? (
+          <div data-testid="delete-model-override">
+            <Alert tone="error">{t("llm.delete_model_conflict")}</Alert>
+          </div>
+        ) : null}
+        <div data-testid="delete-model-impact" className="flex flex-col gap-2 text-[0.8125rem]">
+          {heldPlaces.length > 0 ? (
+            <>
+              <p className="font-medium">{t("llmx.dm_slots")}</p>
+              <ul className="flex flex-wrap gap-1.5" aria-label={t("llmx.dm_slots")}>
+                {heldPlaces.map((s) => (
+                  <li
+                    key={`${s.group}-${s.seat}`}
+                    className="rounded-md border border-border bg-muted px-2 py-1 text-xs"
+                  >
+                    {seatName(s)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+          {deleting && settings?.decision_model.model?.id === deleting.id ? (
+            <p>{t("llmx.dm_decision")}</p>
+          ) : null}
+          {heldPlaces.length > 0 || settings?.decision_model.model?.id === deleting?.id ? (
+            <p className="text-muted-foreground">{t("llmx.dm_proposal")}</p>
+          ) : null}
+        </div>
       </ConfirmDialog>
     </Card>
   );

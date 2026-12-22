@@ -14,7 +14,6 @@ const CEILING_MIN = 50_000;
 const CEILING_MAX = 5_000_000;
 const TICK_MS = Number(process.env.MOCK_EVAL_TICK_MS ?? 2500);
 const STEPS = 3; // ticks one evaluation takes
-
 const CHAT_GROUPS = [
   ["mapping", true, 128_000],
   ["planner", false, 64_000],
@@ -66,6 +65,10 @@ export function createLlmSettingsMock(ctx) {
   const marked = new Set(); // models marked as decision models by an admin
   const runs = new Map(); // run id -> { model_id, step }
   const proposals = [];
+  /** Open and resolved removals from the global assignment (`llm_assignment.removals`, § 34.29). */
+  const removals = [];
+  const PLACES = ["primary", "backup_1", "backup_2"];
+  const PERMANENT = new Set(["insufficient_credit", "auth", "model_not_found"]);
   let decisionModelId = null;
   let seeded = false;
   let timer = null;
@@ -266,6 +269,7 @@ export function createLlmSettingsMock(ctx) {
       evaluated_at: null,
     });
     done(llama, 80);
+    seedSampleProviders({ or, ol, spare, revoked, sonnet, mini, qwen, llama, gpt5, done });
     // Models that arrived with this change: two decision models and one that is being evaluated.
     const judge = mkModel(ol, "verdict-judge-7b", "Verdict judge 7B", {
       context_tokens: 32_000,
@@ -342,6 +346,204 @@ export function createLlmSettingsMock(ctx) {
     proposals.push(auto);
     startTimer();
   }
+
+  // --- sample data of the tabbed page ------------------------------------------------------------
+  function seedSampleProviders({ or, ol, spare, revoked, qwen, llama, gpt5, done }) {
+    const { connectors, models, mkModel, groupConfigs } = core();
+    // A local Ollama on localhost: with LLM_LOCALHOST_IS_DOCKER_HOST it reaches the host machine.
+    ol.base_url = "http://localhost:11434";
+    ol.last_test_status = "ok";
+    ol.last_tested_at = ago(0.4);
+    ol.last_test_details = { latency_ms: 38, http_status: 200, models: ["qwen3:14b"] };
+    // A provider that had an error and recovered by itself (a trial call went through).
+    const lab = {
+      ...or,
+      id: randomUUID(),
+      name: "lab-gateway",
+      base_url: "https://llm.lab.example/v1",
+      key_secret: "sk-lab-0000000000000000lab1",
+      last_tested_at: ago(0.5),
+      created_at: ago(9),
+      updated_at: ago(0.2),
+      last_failure: {
+        error_class: "timeout",
+        http_status: null,
+        model_name: "lab/forge-mid",
+        message: "Request timed out after 600 s waiting for the first token.",
+        at: ago(0.18),
+      },
+    };
+    connHealth.set(lab.id, {
+      state: "healthy",
+      out_count: 2,
+      reason_class: "timeout",
+      reason_http_status: null,
+      reason_message: null,
+      out_since: ago(0.18),
+      out_until: null,
+      back_via: "trial",
+      back_at: ago(0.16),
+      back_by: null,
+    });
+    // A provider an administrator switched off: its models are not listed.
+    const archive = {
+      ...or,
+      id: randomUUID(),
+      name: "archive-gateway",
+      base_url: "https://archive.llm.example/v1",
+      key_secret: "sk-arc-0000000000000000arc1",
+      enabled: false,
+      last_test_status: "untested",
+      last_test_details: null,
+      last_tested_at: null,
+      created_at: ago(20),
+      updated_at: ago(2),
+      last_failure: null,
+    };
+    connectors.push(lab, archive);
+    const priced = {
+      price_input: 400_000,
+      price_output: 1_600_000,
+      price_cache_read: null,
+      price_cache_write: null,
+      price_source: "manual",
+    };
+    const mid = mkModel(lab, "lab/forge-mid", "Forge mid", { context_tokens: 128_000, ...priced });
+    mkModel(lab, "lab/forge-lite", "Forge lite", {
+      context_tokens: 64_000,
+      ...priced,
+      price_input: 120_000,
+      price_output: 480_000,
+    });
+    mkModel(lab, "lab/forge-tiny", "Forge tiny", {
+      context_tokens: 32_000,
+      supports_tools: false,
+      ...priced,
+      price_input: 40_000,
+      price_output: 160_000,
+    });
+    const rel1 = mkModel(archive, "archive/relic-large", "Relic large", { ...priced });
+    const rel2 = mkModel(archive, "archive/relic-small", "Relic small", {
+      ...priced,
+      price_input: 90_000,
+      price_output: 300_000,
+    });
+    done(mid, 72);
+    done(rel1, 66);
+    done(rel2, 51);
+    // The assignment: Planner has a model that is out for a time (it stays, greyed), and two
+    // places were emptied earlier by the system (credit used up, key refused); nobody wrote those
+    // groups since, so the removals are open.
+    const planner = groupConfigs.find((g) => g.project_id === null && g.agent_group === "planner");
+    planner.fallback = [qwen.id, planner.fallback[0]];
+    const seedRow = (group, place, m, c, reason, at) =>
+      removals.push({
+        id: randomUUID(),
+        agent_group: group,
+        place,
+        model_id: m.id,
+        model_name: m.model_name,
+        connector_id: c.id,
+        connector_name: c.name,
+        reason,
+        removed_at: at,
+        removed_by: null,
+        resolved: false,
+      });
+    seedRow("hunters", "backup_1", gpt5, spare, "insufficient_credit", ago(0.12));
+    seedRow("planner", "backup_2", llama, revoked, "auth", ago(1.4));
+    void models;
+  }
+
+  // --- removals from the global assignment (§ 34.29.3) ------------------------------------------
+  const proposalNames = (prop, ids) =>
+    prop.groups.some((g) =>
+      [g.primary, ...(g.backups ?? [])].some((seat) => seat && ids.has(seat.model.id)),
+    );
+
+  /**
+   * Takes models out of every global place and the decision model, records each place, supersedes
+   * the ready proposals that name them and tells the admins' pages. `actor` null = the system.
+   * `gone` = { model: true } (model deleted) or { connector: true } (provider deleted): the ids
+   * in the rows become null like the foreign keys do.
+   */
+  function removeModels(ids, reason, actor, gone = {}) {
+    const { groupConfigs, models, connectors } = core();
+    const set = new Set(ids);
+    if (set.size === 0) return 0;
+    const info = (id) => {
+      const m = models.find((x) => x.id === id);
+      const c = connectors.find((x) => x.id === m?.connector_id);
+      return { m, c };
+    };
+    const rows = [];
+    const row = (group, place, id) => {
+      const { m, c } = info(id);
+      rows.push({
+        id: randomUUID(),
+        agent_group: group,
+        place,
+        model_id: gone.model || gone.connector ? null : (m?.id ?? null),
+        model_name: m?.model_name ?? "?",
+        connector_id: gone.connector ? null : (c?.id ?? null),
+        connector_name: c?.name ?? "?",
+        reason,
+        removed_at: now(),
+        removed_by: actor ? userRef(actor) : null,
+        resolved: false,
+      });
+    };
+    let global = false;
+    for (const cfg of [...groupConfigs.filter((g) => g.project_id === null)]) {
+      const chainHit = cfg.fallback.some((id) => set.has(id));
+      const ensHit = cfg.ensemble.some((id) => set.has(id));
+      if (!chainHit && !ensHit) continue;
+      global = true;
+      cfg.fallback.forEach((id, i) => {
+        if (set.has(id) && i < 3) row(cfg.agent_group, PLACES[i], id);
+      });
+      const left = cfg.fallback.filter((id) => !set.has(id));
+      const ensembleGone =
+        left.length === 0 ? cfg.ensemble : cfg.ensemble.filter((id) => set.has(id));
+      for (const id of ensembleGone) row(cfg.agent_group, "ensemble", id);
+      cfg.fallback = left;
+      cfg.ensemble = cfg.ensemble.filter((id) => !set.has(id));
+      // No primary left: the row goes (the database needs a primary), the ensemble with it.
+      if (left.length === 0) groupConfigs.splice(groupConfigs.indexOf(cfg), 1);
+    }
+    let decision = false;
+    if (decisionModelId && set.has(decisionModelId)) {
+      row("decision", "primary", decisionModelId);
+      decisionModelId = null;
+      decision = true;
+    }
+    for (const prop of proposals)
+      if (prop.status === "ready" && proposalNames(prop, set)) prop.status = "superseded";
+    if (rows.length === 0) return 0;
+    removals.push(...rows);
+    audit(actor, "llm_assignment.remove", ["llm_assignment", "global"], `${rows.length}`);
+    publishAdmin("llm_assignment.updated", {});
+    if (global) publishAdmin("agent_config.updated", { scope_project_id: null });
+    if (decision) publishAdmin("llm_settings.updated", {});
+    return rows.length;
+  }
+  /** A person wrote that group again: its open removals are dealt with (§ 34.29.2). */
+  function resolveRemovals(group) {
+    let n = 0;
+    for (const r of removals)
+      if (!r.resolved && r.agent_group === group) {
+        r.resolved = true;
+        n += 1;
+      }
+    return n;
+  }
+  const removalView = ({ resolved: _r, ...r }) => r;
+  /** Models the provider refuses for good (§ 34.29.5): global writes do not take them. */
+  const outForGood = (m) => {
+    const h = modelHealthOf(m);
+    if (h.state === "out_hard") return true;
+    return h.state === "trial" && PERMANENT.has(h.reason_class);
+  };
 
   // --- evaluation worker -----------------------------------------------------------------------
   function startTimer() {
@@ -451,6 +653,7 @@ export function createLlmSettingsMock(ctx) {
     return core()
       .models.filter((m) => m.enabled && !unpriced(m) && decisionSourceOf(m) === null)
       .filter((m) => !tools || m.supports_tools)
+      .filter((m) => core().connectors.find((c) => c.id === m.connector_id)?.enabled)
       .filter((m) => connHealth.get(m.connector_id)?.state !== "out_hard")
       .filter((m) => modelHealthOf(m).state !== "out_hard")
       .map((m) => {
@@ -607,12 +810,24 @@ export function createLlmSettingsMock(ctx) {
       ensureSeed();
       afterAdd(m);
     };
-    ext.onModelDeleted = (m) => {
+    // A provider was disabled or is being deleted: its models leave the global places and the
+    // decision model (`gone` = the provider row is deleted too).
+    ext.onConnectorRemoved = (_c, ms, reason, actor) =>
+      removeModels(
+        ms.map((m) => m.id),
+        reason,
+        actor,
+        reason === "provider_deleted" ? { connector: true } : {},
+      );
+    // Called before the model row is spliced out.
+    ext.onModelDeleted = (m, actor) => {
+      removeModels([m.id], "model_deleted", actor, { model: true });
       evals.delete(m.id);
       health.delete(m.id);
       marked.delete(m.id);
-      if (decisionModelId === m.id) decisionModelId = null;
     };
+    ext.outForGood = outForGood;
+    ext.onGlobalGroupWritten = (group) => resolveRemovals(group);
     ext.onModelUpdated = (m, patch) => {
       ensureSeed();
       if ("marked_decision" in patch) {
@@ -733,10 +948,45 @@ export function createLlmSettingsMock(ctx) {
       if (!c) throw err(404, "not_found");
       if (connectorHealthOf(c).state === "healthy") throw err(409, "conflict");
       connHealth.delete(c.id);
+      // Putting it back also clears the label of the last failure (§ 34.29.7).
+      c.last_failure = null;
+      c.failure_cleared_at = now();
       audit(u, "llm_connector.put_back", ["llm_connector", c.id], c.name);
       publishAdmin("llm_health.changed", { connector_id: c.id });
+      publishAdmin("llm_connector.updated", { connector_id: c.id });
       startTimer();
       return { ...connectorHealthOf(c), back_via: "admin", back_at: now(), back_by: userRef(u) };
+    },
+    /** Accepts a past error: the provider is already back, only the label goes. */
+    "llm_connectors.clear_failure": ({ u, p }) => {
+      requireAdmin(u);
+      ensureSeed();
+      const c = core().connectors.find((x) => x.id === p.id);
+      if (!c) throw err(404, "not_found");
+      if (connectorHealthOf(c).state !== "healthy")
+        throw err(409, "conflict", { fields: [{ field: "id", reason: "connector_out" }] });
+      const testOpen =
+        c.last_test_status === "failed" &&
+        !(c.failure_cleared_at && Date.parse(c.last_tested_at) <= Date.parse(c.failure_cleared_at));
+      // Nothing to clear: the connector comes back unchanged, no audit entry, no event.
+      if (!c.last_failure && !testOpen) return core().connectorView(c);
+      c.last_failure = null;
+      c.failure_cleared_at = now();
+      audit(u, "llm_connector.clear_failure", ["llm_connector", c.id], c.name);
+      publishAdmin("llm_connector.updated", { connector_id: c.id });
+      return core().connectorView(c);
+    },
+    /** The open removals from the global assignment, newest first. */
+    "llm_assignment.removals": ({ u }) => {
+      requireAdmin(u);
+      ensureSeed();
+      return {
+        removals: removals
+          .filter((r) => !r.resolved)
+          .sort((a, b) => Date.parse(b.removed_at) - Date.parse(a.removed_at))
+          .slice(0, 200)
+          .map(removalView),
+      };
     },
     "llm_models.put_back": ({ u, p }) => {
       requireAdmin(u);
@@ -907,6 +1157,7 @@ export function createLlmSettingsMock(ctx) {
           const m = models.find((x) => x.id === id);
           if (!m) throw fieldError("groups", "unknown_model");
           if (!m.enabled) throw fieldError("groups", "model_disabled");
+          if (outForGood(m)) throw fieldError("groups", "out_of_rotation");
           if (CHAT_GROUPS.find(([x]) => x === g.agent_group)?.[1] && !m.supports_tools)
             throw fieldError("groups", "needs_tools");
         }
@@ -927,6 +1178,7 @@ export function createLlmSettingsMock(ctx) {
         }
         Object.assign(cfg, { fallback: ids, updated_by: userRef(u), updated_at: now() });
       }
+      for (const g of p.groups ?? []) resolveRemovals(g.agent_group);
       prop.status = "applied";
       prop.applied_at = now();
       prop.applied_by = userRef(u);
@@ -947,8 +1199,10 @@ export function createLlmSettingsMock(ctx) {
       } else {
         const m = modelOr404(p.model_id);
         if (decisionSourceOf(m) === null) throw fieldError("model_id", "not_a_decision_model");
+        if (outForGood(m)) throw fieldError("model_id", "out_of_rotation");
         decisionModelId = m.id;
       }
+      resolveRemovals("decision");
       audit(u, "llm_decision_model.set", ["llm_decision_model", "1"], decisionModelId);
       publishAdmin("agent_config.updated", {});
       publishAdmin("llm_settings.updated", {});
@@ -969,7 +1223,54 @@ export function createLlmSettingsMock(ctx) {
         out_since: now(),
         out_until: null,
       });
+      // A hard refusal takes the provider's models out of the global places at once (the worker
+      // does it in the health transition's transaction, § 34.29.4).
+      removeModels(
+        core()
+          .models.filter((m) => m.connector_id === c.id)
+          .map((m) => m.id),
+        "insufficient_credit",
+        null,
+      );
       publishAdmin("llm_health.changed", { connector_id: c.id });
+      publishAdmin("llm_connector.updated", { connector_id: c.id });
+      return { ok: true };
+    },
+    /** Dev helper of the e2e walk: the provider says "no such model" (hard, model only). */
+    "mock.llm_health.break_model": ({ u, p }) => {
+      requireAdmin(u);
+      ensureSeed();
+      const m = modelOr404(p.model_id);
+      health.set(m.id, {
+        state: "out_hard",
+        soft_failures: 0,
+        out_count: 1,
+        reason_class: "model_not_found",
+        reason_http_status: 404,
+        reason_message: "The model does not exist.",
+        out_since: now(),
+        out_until: null,
+      });
+      removeModels([m.id], "model_not_found", null);
+      publishAdmin("llm_health.changed", { connector_id: m.connector_id, model_id: m.id });
+      return { ok: true };
+    },
+    /** Dev helper of the e2e walk: a model out for a time (stays in its place). */
+    "mock.llm_health.break_soft": ({ u, p }) => {
+      requireAdmin(u);
+      ensureSeed();
+      const m = modelOr404(p.model_id);
+      health.set(m.id, {
+        state: "out_soft",
+        soft_failures: 3,
+        out_count: 1,
+        reason_class: "timeout",
+        reason_http_status: null,
+        reason_message: null,
+        out_since: now(),
+        out_until: new Date(Date.now() + 20 * 60_000).toISOString(),
+      });
+      publishAdmin("llm_health.changed", { connector_id: m.connector_id, model_id: m.id });
       return { ok: true };
     },
   };

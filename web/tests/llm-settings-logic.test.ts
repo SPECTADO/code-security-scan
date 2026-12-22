@@ -157,6 +157,8 @@ describe("LLM settings refusals in plain words", () => {
     "not_a_decision_model",
     "decision_model_section",
     "unpriced",
+    "out_of_rotation",
+    "used_by_project_override",
   ];
   for (const locale of ["en", "cs"] as const) {
     it(`has its own text for each reason (${locale})`, () => {

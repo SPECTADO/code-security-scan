@@ -209,6 +209,13 @@ pub mod actions {
     pub const LLM_ASSIGNMENT_DISCARD: &str = "llm_assignment.discard";
     pub const LLM_ASSIGNMENT_AUTO_PROPOSE: &str = "llm_assignment.auto_propose";
     pub const LLM_DECISION_MODEL_SET: &str = "llm_decision_model.set";
+    // removals from the global assignment and the error reset (§ 34.29, ADR 0057).
+    // `llm_assignment.remove` (admin for disable and delete, system for a hard refusal and the
+    // start-up reconciliation): {reason, connector_id?, model_ids, places: [{agent_group, place,
+    // model_id}], deleted_groups, superseded_proposals}. `llm_connector.clear_failure` (admin):
+    // {error_class, http_status, failure_at, test_failed}; never the provider text.
+    pub const LLM_ASSIGNMENT_REMOVE: &str = "llm_assignment.remove";
+    pub const LLM_CONNECTOR_CLEAR_FAILURE: &str = "llm_connector.clear_failure";
     // project profile and automatic first scan (§ 31.11; system: profile_model_run, scan.auto_*)
     pub const PROJECT_PROFILE_REFRESH: &str = "project.profile_refresh";
     pub const PROJECT_PROFILE_CANCEL: &str = "project.profile_cancel";

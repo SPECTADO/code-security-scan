@@ -842,6 +842,15 @@ const REST = {
     requireSession(req, ["full"]);
     return TARGETED_MOCK.control(b);
   },
+  // MOCK ONLY: a provider or model breaks (the worker's side of § 34.29.4). Body
+  // `{ action: "break" | "break_model" | "break_soft", connector_id?, model_id? }`.
+  "POST /mock/llm-health": (req, _res, b) => {
+    const s = requireSession(req, ["full"]);
+    const u = findUser(s.user_id);
+    const fn = METHODS[`mock.llm_health.${b.action}`];
+    if (!fn) throw err(400, "unknown_method");
+    return fn({ s, u, p: b });
+  },
   "POST /mock/expire-reauth": (req) => {
     const s = requireSession(req, ["full"]);
     s.reauth_at = 0;
@@ -930,7 +939,7 @@ async function handle(req, res) {
     sendJson(res, 200, await fn(req, res, b));
   } catch (e) {
     if (e instanceof ApiErr) return sendJson(res, e.status, { error: body(e) });
-    console.error("mock: internal error", e?.message);
+    console.error("mock: internal error", e?.stack ?? e?.message);
     sendJson(res, 500, { error: { code: "internal", message: "internal" } });
   }
 }
@@ -1136,7 +1145,7 @@ async function onMessage(sock, text) {
     wsSend(sock, { type: "response", id: msg.id, ok: true, result });
   } catch (e) {
     const ae = e instanceof ApiErr ? e : err(500, "internal");
-    if (!(e instanceof ApiErr)) console.error("mock: internal error", e?.message);
+    if (!(e instanceof ApiErr)) console.error("mock: internal error", e?.stack ?? e?.message);
     wsSend(sock, { type: "response", id: msg.id, ok: false, error: body(ae) });
   }
 }

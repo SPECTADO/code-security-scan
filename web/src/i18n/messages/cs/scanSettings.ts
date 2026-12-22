@@ -313,4 +313,7 @@ export const scanSettings: Record<keyof typeof en, string> = {
   "scan_settings.time_zone": "Časové pásmo",
   "scan_settings.time_zone_help": "Název IANA, například Europe/Prague nebo UTC.",
   "scan_settings.use_browser_tz": "Použít {tz}",
+  "reasons2.out_of_rotation":
+    "Tento model je trvale mimo provoz (poskytovatel ho odmítá). Nejdřív ho vraťte do provozu nebo vyberte jiný.",
+  "reasons2.used_by_project_override": "Používá ho vlastní nastavení modelů některého projektu.",
 };

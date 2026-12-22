@@ -41,9 +41,14 @@ export async function runAdminAndThreatModel(h, projectPath) {
 
   await step("llm: providers and models, key shown only as a hint", async () => {
     await navigate(`${BASE}/admin/llm`, "openrouter");
-    await want("LLM settings", "local-ollama", "Connection ok", "claude-sonnet-4");
+    await want("LLM settings", "local-ollama");
+    await clickText("Models");
+    await want("claude-sonnet-4");
     if ((await bodyText()).includes("sk-or-v1")) throw new Error("the stored key is visible");
     await noOverflowOnPhone("llm settings");
+    // Back to the first tab: the providers and the decision model live there.
+    await clickSelector("[data-testid=llm-tab-providers]");
+    await waitFor("providers tab", has("Add provider"));
   });
   await shots("30-llm-settings");
 
@@ -71,6 +76,8 @@ export async function runAdminAndThreatModel(h, projectPath) {
       "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))",
     );
     await waitFor("closed", () => evaluate("!document.querySelector('[role=dialog]')"));
+    // A new provider also opens the Models tab: the provider boxes are on the first one.
+    await clickSelector("[data-testid=llm-tab-providers]");
     await clickSelector("button[aria-label='Actions for connector e2e-endpoint']");
     await waitFor("menu", () => evaluate("!!document.querySelector('[role=menu]')"));
     await clickText("Test");

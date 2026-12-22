@@ -148,6 +148,8 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
   "llm_connector.updated": [
     "llm_connectors.list",
     "llm_connectors.get",
+    // § 34.29: a disabled connector's models are no longer listed.
+    "llm_models.list",
     "scans.availability",
     "scans.targeted_preview",
     "scans.list",
@@ -174,6 +176,7 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
   ],
   "agent_config.updated": [
     "agent_configs.get",
+    "llm_assignment.removals",
     "scans.availability",
     "scans.targeted_preview",
     "scans.list",
@@ -193,7 +196,12 @@ export const STAGE2_INVALIDATION: Readonly<Record<string, readonly MethodName[]>
     "llm_settings.get",
   ],
   "llm_probe.updated": ["llm_probe.get", "llm_models.list", "llm_settings.get"],
-  "llm_assignment.updated": ["llm_assignment.get", "llm_settings.get", "agent_configs.get"],
+  "llm_assignment.updated": [
+    "llm_assignment.get",
+    "llm_assignment.removals",
+    "llm_settings.get",
+    "agent_configs.get",
+  ],
   "llm_health.changed": [
     "llm_connectors.list",
     "llm_connectors.get",

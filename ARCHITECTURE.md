@@ -136,6 +136,20 @@ provider listing flag, admin mark) decides it, `llm::ConnectorHandle::resolve` r
 model to its provider's decision endpoint (`llm::connector::decision_endpoint`), and
 `llm_models::requeue_changed_decision_models` (worker start-up, after each listing) re-queues the
 evaluation of a model whose decision status changed.
+Added by ADR 0057 (`docs/design/stage2.md` § 34.29, migration `20261222000021`): a model that is
+**out for good** (provider disabled or deleted, model deleted, a hard refusal) leaves every place
+of the **global** assignment and the global decision model row; each removed place is recorded in
+`llm_assignment_removals` until a person writes that group again. One procedure
+(`app_core::repo::llm_removals::remove_models`) serves the API (disable, delete:
+`ops::llm`, `repo::llm_connectors::delete`, `repo::llm_models::delete`) and the worker (a health
+transition into `out_hard` inside `repo::llm_health::record`, and `llm_removals::reconcile` at
+worker start-up); the worker may only take models out of global rows
+(`agent_group_configs_worker_guard`). Every write of global places (that procedure, the global
+`agent_configs.put`, `llm_assignment.apply`, `llm_decision_model.set`) takes one advisory lock
+(`llm_removals::lock_assignment`) and the person's writes refuse models out for good
+(`out_of_rotation`) and resolve the group's open removals. The methods `llm_assignment.removals`
+and `llm_connectors.clear_failure` live in `crates/api/src/ops/llm_removals.rs`; the reset time is
+`llm_connectors.failure_cleared_at`, read by `repo::llm_connectors::last_failures`.
 
 ## Data flows
 

@@ -128,6 +128,7 @@ function connector(extra: Partial<LlmConnector> = {}): LlmConnector {
     enabled: true,
     model_count: 0,
     last_failure: null,
+    failure_cleared_at: null,
     health: {
       state: "healthy",
       out_count: 0,

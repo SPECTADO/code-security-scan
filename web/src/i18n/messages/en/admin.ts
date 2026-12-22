@@ -363,6 +363,8 @@ export const admin = {
   "admin.audit.action.llm_assignment.discard": "Model assignment proposal discarded",
   "admin.audit.action.llm_assignment.auto_propose": "Better model assignment proposed",
   "admin.audit.action.llm_decision_model.set": "Decision model set",
+  "admin.audit.action.llm_assignment.remove": "Models removed from the assignment",
+  "admin.audit.action.llm_connector.clear_failure": "Provider error reset",
   "admin.audit.action.project.profile_refresh": "Project profile refresh requested",
   "admin.audit.action.project.profile_cancel": "Project profile run cancelled",
   "admin.audit.action.project.profile_model_run": "Project profile described by a model",

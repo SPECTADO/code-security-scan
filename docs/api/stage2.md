@@ -28,14 +28,18 @@ schedules,scans,findings,threat_models}.rs`.
 - `base_url` follows the SSRF policy of § 4.8 (`app_core::net_policy::validate_base_url`): `https`
   (plain `http` only with `allow_private_network`), no credentials, query or fragment.
 - `llm_connectors.update` needs a recent step-up whenever `key` (also `null`), `base_url` or
-  `kind` is sent, or `allow_private_network` is sent as `true`, even with the stored value. A
+  `kind` is sent, `allow_private_network` is sent as `true`, or `enabled` is sent as `false`
+  (§ 34.29), even with the stored value. A
   changed `base_url` or `kind` clears the stored key unless a new `key` is sent in the same call.
   Kind-specific fields (`systemone_path`, `anthropic_version`) are cleared when the kind no longer
   uses them.
 - `llm_connectors.test` and `llm_models.import_prices` (OpenRouter connectors only, field
   `connector_id` reason `not_openrouter`) enqueue a worker job and return its `job_id`; a job
   already queued or running for the connector is returned instead of a second one.
-- Deleting a connector or model referenced by an agent group configuration is a `conflict`.
+- Deleting a connector or model is a `conflict` with the field error
+  `{field: "id", reason: "used_by_project_override"}` while a project override uses the model (or
+  one of the connector's models) as primary, backup or ensemble member. Global places do not block
+  a delete any more: the models leave them first (§ 34.29, below).
 
 ## Agent groups
 
@@ -578,3 +582,52 @@ Built (builder B, § 35.9). Code: `crates/api/src/ops/projects.rs`,
   that is already gone counts as done), removes its own source copy and audits
   `sandbox.destroy` with `reason` `project_deleted`. Copies on other worker replicas go with their
   periodic sweep, and the broker removes any sandbox older than 24 hours.
+
+## Removals from the global assignment and reset error (`docs/design/stage2.md` § 34.29, ADR 0057)
+
+Built 2026-12-22 (record: § 34.29.14). Admin only, WebSocket only, no REST endpoint.
+
+- **Out for good leaves the global assignment.** A model leaves every place of the global agent
+  group configurations (primary, backups, ensemble) and the global decision model when:
+  - its provider is disabled (`llm_connectors.update` with `enabled: false`, step-up) or deleted
+    (`llm_connectors.delete`), reasons `provider_disabled` / `provider_deleted`;
+  - it is deleted (`llm_models.delete`), reason `model_deleted`;
+  - the worker takes its provider out for credit or a refused key (`insufficient_credit`,
+    `auth`) or the model itself (`model_not_found`), in the same transaction as the health change.
+  The remaining models of a group keep their order and move up; a group left without a model has
+  no global row (the decision model then falls back to the fixed rule). Project overrides are
+  never changed. Models out for a time (`out_soft`, a rate limit) stay in their places.
+- Each removed place is an open removal until a person writes that group again:
+  `agent_configs.put` for the global row, `llm_assignment.apply` of a proposal that lists the
+  group, or `llm_decision_model.set` (a model or `null`) for the decision model. Putting a model
+  or provider back, a successful trial and enabling a provider again resolve nothing and never
+  return a model to its old place. A `ready` proposal that names a removed model becomes
+  `superseded`.
+- `llm_assignment.removals` (`{}`) returns `{removals: [...]}`: the open removals, newest first, at
+  most 200. Each has `agent_group`, `place` (`primary`, `backup_1`, `backup_2`, `ensemble`),
+  `model_id` and `connector_id` (`null` once deleted), `model_name` and `connector_name` (kept as
+  they were), `reason`, `removed_at` and `removed_by` (`null`: the system).
+- `agent_configs.put` for a global row, `llm_assignment.apply` and `llm_decision_model.set` refuse a
+  model that is out for good (its own or its connector's health is `out_hard`, or a trial after a
+  hard refusal): `validation_failed`, reason `out_of_rotation`, field `primary_model_id`,
+  `backup_model_ids`, `ensemble_models` or `model_id`. A project override is not refused. A model
+  or provider disabled while the write waited is refused with `model_disabled`, as before.
+- `llm_models.list` returns `[]` for a disabled connector (an unknown one stays `not_found`).
+- **Reset error.** `llm_connectors.clear_failure {id}` hides the connector's last failure and a
+  failed connection test from before now (`failure_cleared_at` on the connector; `last_failure`
+  is returned only when newer). `conflict` with the field error `{field: "id", reason:
+  "connector_out"}` while the connector is out of rotation (use `llm_connectors.put_back`, which
+  resets the error too); a refusal being recorded at that moment is waited for and then gives
+  `connector_out`. The reset never changes the connector's health. With nothing to clear the
+  connector comes back unchanged, without an audit entry or event.
+- **Audit.** `llm_assignment.remove` (admin or system: reason, connector, models, places, deleted
+  groups, superseded proposals); `llm_connector.clear_failure` (class, HTTP status, time, whether a
+  failed test was hidden; never the provider text). `llm_connector.update`,
+  `llm_connector.delete` and `llm_model.delete` add `removed_places`; `llm_connector.put_back`
+  adds `failure_cleared: true`.
+- **Events** (admins): `llm_assignment.updated {}` after a removal or a resolution,
+  `agent_config.updated {}` when global rows changed, `llm_settings.updated {}` when the decision
+  model went, `llm_connector.updated {connector_id}` after a reset or a put back.
+- **Running scans** keep the configuration they started with. A model out for good is skipped by
+  failover as before (the next model of the chain answers). A replica that already built a scan's
+  model client keeps calling a disabled or deleted provider's model until the scan ends.

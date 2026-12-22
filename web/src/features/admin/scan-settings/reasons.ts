@@ -40,6 +40,8 @@ const OWN: Record<string, MessageKey> = {
   not_a_decision_model: "reasons2.not_a_decision_model",
   decision_model_section: "reasons2.decision_model_section",
   unpriced: "reasons2.unpriced",
+  out_of_rotation: "reasons2.out_of_rotation",
+  used_by_project_override: "reasons2.used_by_project_override",
 };
 
 export function fieldReason(t: T, reason: string): string {

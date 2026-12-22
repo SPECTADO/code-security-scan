@@ -6,7 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type MessageKey, useI18n } from "@/i18n";
 import { errorClassKey } from "@/lib/llmErrors";
-import { type EvalKind, evalView, healthView, lowerFirst, type ModelAction } from "./logic";
+import {
+  type EvalKind,
+  evalView,
+  healthView,
+  lowerFirst,
+  type ModelAction,
+  outByProvider,
+} from "./logic";
 import { useHealthText } from "./parts";
 
 type Tone = "neutral" | "outline" | "accent" | "ok" | "warn" | "error" | "info";
@@ -76,12 +83,15 @@ export function StateCell({
   connectorName,
   busy,
   onAction,
+  onProviderDetails,
 }: {
   model: LlmModel;
   connectorName: string;
   /** The action that is being sent for this model. */
   busy: ModelAction | null;
   onAction: (a: ModelAction) => void;
+  /** Opens the details of the model's provider (Providers tab dialog). */
+  onProviderDetails: () => void;
 }) {
   const { t } = useI18n();
   const hv = healthView(model);
@@ -128,9 +138,16 @@ export function StateCell({
         {t(ACTION_KEY[a])}
       </Button>
     ) : null;
-  return (
-    <div className="flex min-w-0 flex-col items-start gap-1" data-testid={`state-${model.id}`}>
-      {hv.kind !== "healthy" ? (
+  if (hv.kind !== "healthy") {
+    // An out model is a short row: the label, and where to read more. What the provider said is in
+    // its details once, not repeated for each of its models (§ 34.29.8).
+    const byProvider = outByProvider(model);
+    return (
+      <div
+        className="flex min-w-0 flex-col items-start gap-1"
+        data-testid={`state-${model.id}`}
+        data-out="true"
+      >
         <div
           className="flex max-w-full min-w-0 flex-col items-start gap-0.5"
           data-testid="model-health"
@@ -139,31 +156,32 @@ export function StateCell({
             tone={hv.kind === "trial" ? "info" : "error"}
             className="h-auto max-w-full rounded-lg whitespace-normal"
           >
-            {health.label(model.health)}
+            {byProvider ? t("llmx.mo_provider_out") : health.label(model.health)}
           </Badge>
-          {health.next(model.health) ? (
+          {!byProvider && health.next(model.health) ? (
             <span className="text-xs leading-4 text-muted-foreground">
               {health.next(model.health)}
             </span>
           ) : null}
-          {hv.cause === "connector" ? (
-            <span className="text-xs leading-4 text-muted-foreground">
-              {t("llmx.h_cause_connector", { name: connectorName })}
-            </span>
-          ) : null}
-          {hv.httpStatus !== null ? (
-            <span className="text-xs leading-4 text-muted-foreground">
-              {t("llm.http_status", { status: hv.httpStatus })}
-            </span>
-          ) : null}
-          {hv.message ? (
-            <span className="font-mono text-xs leading-4 break-words whitespace-pre-wrap text-muted-foreground">
-              {hv.message}
-            </span>
-          ) : null}
-          {button(hv.action, false)}
+          {byProvider ? (
+            <button
+              type="button"
+              onClick={onProviderDetails}
+              data-testid={`model-provider-details-${model.id}`}
+              aria-label={t("llmx.mo_details_for", { name: connectorName })}
+              className="rounded text-[0.8125rem] font-medium text-link hover:underline"
+            >
+              {t("llmx.mo_details", { name: connectorName })}
+            </button>
+          ) : (
+            button(hv.action, false)
+          )}
         </div>
-      ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1" data-testid={`state-${model.id}`}>
       <Badge tone={EVAL_TONE[ev.kind]}>{evText[ev.kind]}</Badge>
       {ev.kind === "running" ? (
         <RunProgress runId={model.evaluation.run_id} label={evText.running} />

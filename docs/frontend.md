@@ -380,28 +380,59 @@ interprets provider text.
 ## LLM settings and model failover (ADR 0049, `docs/design/stage2.md` § 34)
 
 One page, `/admin/llm` (admin only; the old wizard, the agent-groups page and `/admin/llm/next` are
-gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_connectors.*`,
-`llm_models.*` (`evaluate`, `evaluate_missing`, `evaluation_cancel`, `put_back`, `import`),
-`llm_assignment.propose|get|apply`, `llm_decision_model.set`, `llm_probe.get` (progress only).
+gone) with three tabs, addressed by `?tab=` (`providers` is the default, `models`, `assignment`): "Providers
+and decision model", "Models", "Assignment to agent groups" (ADR 0057, § 34.29). All three panels stay mounted
+(the inactive ones are `hidden`), so a proposal under review survives a switch of tab. A tab badge counts what
+needs a look: providers that are **out right now** (`health.state != healthy`; a recovered provider's
+"Had an error" label and a failed test do not count), models out of rotation or not evaluated, groups with
+an empty place, a removal or a model that is out. Methods are the ones of `web/src/api/methods.ts`:
+`llm_settings.*`, `llm_connectors.*` (`test`, `put_back`, `clear_failure`, `update`, `delete`),
+`llm_models.*`, `llm_assignment.propose|get|apply|discard|removals`, `llm_decision_model.set`,
+`llm_probe.get` (progress only). The settings events refresh the queries (`web/src/api/queries.ts`), so the
+page follows a removal or a reset live.
 
-- **Providers.** Health badge (in rotation, out of rotation with the class in words, the HTTP status and,
-  for administrators, the provider message as plain text), "Put back into rotation", test, load the model
-  list again, import prices (OpenRouter), edit, delete. A new provider opens "Add model" with its list.
-- **Models.** One list, every state: price source, score, health (own or caused by the provider), and
-  evaluation (none, waiting for a price, queued, waiting until the provider is back, running with progress,
-  evaluated, not evaluated with the reason, outdated). Actions per state: enter price, evaluate,
-  re-evaluate, cancel, put back, mark or unmark as decision model, edit, delete. Evaluation starts by
-  itself when a model is added; "Evaluate the not yet evaluated" (shown only while such models exist) and the per-model limit are in the bar. Refusals such as `connector_out`, `in_use_as_decision_model`, `no_decision_model` and `not_a_decision_model` arrive as field errors and are worded through `scan-settings/reasons.ts`.
-  On a phone an evaluated, healthy model is one compact line (name, score, context) that expands.
+- **Providers tab.** Small boxes (`ProviderBox.tsx`): name, kind, host, number of models, one label. Labels:
+  out of rotation (credit used up, key refused, other, for a time), trial call, "Had an error" (a
+  `last_failure` while healthy), "Test failed", "Disabled". An error is only the label plus "Details"
+  (`ProviderDetails`: class and HTTP status, since when, when the next trial is, the provider's text for
+  administrators as plain text, "Reset error"). "Reset error" calls `llm_connectors.put_back` while the provider
+  is out and `llm_connectors.clear_failure` when it is back (or only a test failed); `resetMethod` decides.
+  The decision model block sits right under the boxes; when its model was removed it shows what was removed,
+  why and when, and that the fixed rule decides until another is chosen.
+- **Disable and delete.** `ProviderImpactDialog` lists, before anything happens, the global places held by the
+  provider's models (primary, backups and ensemble, from `agent_configs.get`) and the decision model if it
+  sits there, and says a new proposal is needed. The step-up prompt is the app's (`ReauthDialog`, triggered by
+  the WebSocket client: the server asks for it on delete and whenever `enabled: false` is sent). A refusal
+  `used_by_project_override` (a project's own configuration still uses a model) is shown in words and nothing
+  is removed. Deleting a single model shows the same list for that model.
+- **Models tab.** The list comes from `llm_models.list` per provider; the server returns nothing for a disabled
+  provider, so its models are not listed (the web does no filtering of its own). Filters with counts: All,
+  Working and ready, Out of rotation, Not evaluated (`modelBucket`: out first, then not evaluated, else ready).
+  A model that is out only because of its provider is a **short row**: the label "Provider out of rotation" and a
+  link "Details of <provider>" that opens that provider's details dialog (the page owns which provider is open,
+  so it works from this tab); the provider's text and buttons are not repeated per model. A model that is out for
+  its own reason shows its label, the next trial time and "Put back into rotation". The rest of the list
+  as before: price source, score, evaluation state and its actions (enter price, evaluate, re-evaluate, cancel,
+  mark or unmark as decision model, edit, delete). "Evaluate the not yet evaluated" and the per-model limit
+  are in the bar; refusals such as `connector_out`, `out_of_rotation`, `in_use_as_decision_model` arrive as field
+  errors and are worded through `scan-settings/reasons.ts`. On a phone an evaluated, healthy model is one
+  compact line (name, score, context) that expands.
 - **Add model.** Searches the provider list on the server (`provider_models`, debounced), shows the price
   (or "no price" and the Ollama zero-price switch) and imports with `llm_models.import`.
-- **Assignment.** Three places per group (primary, backup 1, backup 2). "Propose" (rule) and "Propose,
+- **Assignment tab.** Three places per group (primary, backup 1, backup 2). A place that lost its model for good
+  (provider disabled or deleted, model deleted, credit used up, key refused, model not found) is shown empty with
+  a note: "Removed: <model> · <provider> · <reason> · <when>" (`llm_assignment.removals`, open removals only;
+  `removalsOfGroup` puts each on an empty place, ensemble removals under the group), and a banner offers
+  "Propose a new assignment". The remaining models moved up; **nothing returns to an old place by itself**, not
+  a model that was put back and not a provider that was enabled again: a person confirms a proposal or edits
+  the group, which closes the note. A model that is out only for a time (soft failures, rate limit) **stays** in
+  its place, greyed, with "Out of rotation until HH:MM". "Propose" (rule) and "Propose,
   decision model as referee" produce a proposal; a banner points at a better one the worker found. The
   review mode marks every changed place, lets a person change places by hand and confirms with
   `llm_assignment.apply`; "Discard proposal" and "Dismiss" call `llm_assignment.discard` (the proposal stays gone after a reload); hand edit of the confirmed assignment writes `agent_configs.put`.
   "Discard proposal" only hides it in this browser (there is no discard method).
-- **Decision model.** Shows the current one with health and score; the picker offers only decision models
-  (catalogue, decision engine, marked by hand); removing it means the fixed rule decides.
+- **Decision model** (in the Providers tab). Shows the current one with health and score; the picker offers only
+  decision models (catalogue, decision engine, marked by hand); removing it means the fixed rule decides.
 - **Scan detail.** `ModelSwitchesNotice` words `Scan.model_switches` (switched, restored, group exhausted,
   fixed decision rule; class and status, never provider text); the Usage tab shows the role of each model
   (`UsageRow.role`) and its tasks; a start blocked with `models_out_of_rotation` names the group and links
@@ -411,8 +442,14 @@ gone). Methods are the ones of `web/src/api/methods.ts`: `llm_settings.*`, `llm_
   server's; the page is only shown to administrators.
 - **Mock and tests.** `web/mock/llm-settings.mjs` (health, self-running evaluation on a timer,
   `MOCK_EVAL_TICK_MS=0` freezes it, proposals, decision model) hooks into `stage2-admin.mjs`;
-  `scripts/e2e-llm-settings.mjs` walks the page (one fresh mock per run, see its header); unit tests in
-  `tests/llm-settings-logic.test.ts` and `tests/llm-scan-models.test.tsx`.
+  `scripts/e2e-llm-settings.mjs` walks the page (one fresh mock per run, see its header; `--flows` walks reset,
+  disable, delete, a hard refusal and put back); unit tests in `tests/llm-settings-logic.test.ts`,
+  `tests/llm-settings-tabs.test.tsx` and `tests/llm-scan-models.test.tsx`. The mock serves the contract's shapes
+  and rules: `llm_assignment.removals` (open rows with `place`, `removed_at`, `removed_by`), `clear_failure`
+  (`connector_out` conflict while out, quiet when nothing to clear), `failure_cleared_at`, step-up on disable,
+  `used_by_project_override`, `out_of_rotation` on global writes, the removal procedure (remaining models move up,
+  an empty group loses its row, ready proposals naming a removed model become `superseded`), resolution by a
+  person's write, and the dev helpers `mock.llm_health.break|break_model|break_soft`.
 
 ## Repository access, archived projects and the model swap (ADR 0052, ADR 0051, `docs/design/stage2.md` § 35.12)
 

@@ -918,6 +918,64 @@ async fn the_providers_decision_model_answer_asks_for_the_mark() {
     db.drop_db().await;
 }
 
+/// An Ollama model imported before its decision capability was read (`/api/show`, 2026-12-22)
+/// sits `not_evaluated` / `no_applicable_group`; the next listing flags it and the post-listing
+/// reconcile (the worker's `llm.list_models` and start-up step) queues it as a decision model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relisted_ollama_decision_model_is_evaluated_as_one() {
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(decider)).await;
+    let c = connector(&db, "ollama", &fake.base()).await;
+    let m = model(&db, c, "mystery-decider:latest", None).await;
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'not_evaluated', \
+           evaluation_reason = 'no_applicable_group' WHERE id = $1",
+    )
+    .bind(m)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let listing = |extra: Value| repo::ProviderModel {
+        model_name: "mystery-decider:latest".into(),
+        extra,
+        ..Default::default()
+    };
+    let mut conn = db.worker.acquire().await.unwrap();
+    // The old listing (tags only): nothing changes.
+    repo::replace_provider_models(&mut conn, c, &[listing(json!({"family": "x"}))])
+        .await
+        .unwrap();
+    assert!(
+        llm_models::requeue_changed_decision_models(&db.worker)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The new listing carries the decision flag from `/api/show`.
+    repo::replace_provider_models(
+        &mut conn,
+        c,
+        &[listing(
+            json!({"decision": true, "capabilities": ["decision"]}),
+        )],
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        llm_models::requeue_changed_decision_models(&db.worker)
+            .await
+            .unwrap(),
+        vec![m]
+    );
+    assert_eq!(status(&db, m).await.status, EvaluationStatus::Queued);
+    let out = evaluate(&db, 1).await;
+    assert_eq!(out["evaluated"], 1, "{out}");
+    assert_decision_only(&db, m).await;
+    assert!(fake.chat_calls().is_empty());
+    db.drop_db().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_decision_model_gets_the_decision_task_set() {
     let db = db_or_skip!();

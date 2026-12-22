@@ -37,6 +37,9 @@ pub mod profile;
 // Model failover (docs/design/stage2.md § 34): put back into rotation.
 pub mod llm_health;
 
+// Removals from the global assignment and the provider error reset (§ 34.29).
+pub mod llm_removals;
+
 // Repository access check (docs/design/stage2.md § 35.1): the manual check.
 pub mod repo_access;
 

@@ -21,7 +21,7 @@
 #                   sessions or credentials.
 #
 # Every table gets its privileges by name, here AND in a migration (ADR 0017; since stage 2
-# the latest migration with a GRANT list, migrations/20261222000019_targeted_scan.sql,
+# the latest migration with a GRANT list, migrations/20261222000021_assignment_removals_and_reset_error.sql,
 # holds the same list, and
 # crates/core/tests/privileges.rs checks that both copies are identical). There are no default
 # privileges: a table added by a later migration is inaccessible until both name it.
@@ -133,7 +133,7 @@ SELECT format('REVOKE ALL ON %s FROM PUBLIC, scanner_app, scanner_worker', c.oid
 -- The grants of docs/design/stage2.md § 3.9, by table name. Tables that do not exist yet (first
 -- run, before the migrations) are skipped; db-grants applies them after the migrations.
 CREATE TEMP TABLE css_grants (tbl text, role text, privileges text) ON COMMIT DROP;
--- BEGIN GRANTS (identical in migrations/20261222000019_targeted_scan.sql)
+-- BEGIN GRANTS (identical in migrations/20261222000021_assignment_removals_and_reset_error.sql)
 INSERT INTO css_grants (tbl, role, privileges) VALUES
   -- scanner_app: api and scanctl --------------------------------------------------
   ('users',                        'scanner_app', 'SELECT, INSERT, UPDATE, DELETE'),
@@ -205,6 +205,7 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('scan_packs',                   'scanner_app', 'SELECT'),
   ('scan_checks',                  'scanner_app', 'SELECT'),
   ('scan_check_findings',          'scanner_app', 'SELECT'),
+  ('llm_assignment_removals',      'scanner_app', 'SELECT, INSERT, UPDATE (resolved_at, resolved_by, resolved_via)'),
   -- scanner_worker: the worker ----------------------------------------------------
   ('jobs',                         'scanner_worker', 'SELECT, INSERT, UPDATE'),
   ('audit_log',                    'scanner_worker', 'INSERT, SELECT (id)'),
@@ -214,7 +215,7 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('github_credentials',           'scanner_worker', 'SELECT, UPDATE (check_status, check_details, last_checked_at, reported_expires_at)'),
   ('llm_connectors',               'scanner_worker', 'SELECT, UPDATE (last_test_status, last_test_details, last_tested_at, models_list_status, models_list_error, models_listed_at)'),
   ('llm_models',                   'scanner_worker', 'SELECT, UPDATE (price_input, price_output, price_cache_read, price_cache_write, price_source, price_updated_at, price_as_of, param_sources, evaluation_status, evaluation_reason, evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id, evaluation_version, evaluation_decision_version, evaluated_at)'),
-  ('agent_group_configs',          'scanner_worker', 'SELECT'),
+  ('agent_group_configs',          'scanner_worker', 'SELECT, UPDATE (primary_model_id, backup1_model_id, backup2_model_id, ensemble_models), DELETE'),
   ('scan_settings',                'scanner_worker', 'SELECT'),
   ('project_scan_configs',         'scanner_worker', 'SELECT'),
   ('project_registries',           'scanner_worker', 'SELECT'),
@@ -262,7 +263,8 @@ INSERT INTO css_grants (tbl, role, privileges) VALUES
   ('scan_target_plans',            'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
   ('scan_packs',                   'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
   ('scan_checks',                  'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
-  ('scan_check_findings',          'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE');
+  ('scan_check_findings',          'scanner_worker', 'SELECT, INSERT, UPDATE, DELETE'),
+  ('llm_assignment_removals',      'scanner_worker', 'SELECT, INSERT');
 -- END GRANTS
 SELECT format('GRANT %s ON %I TO %I', g.privileges, g.tbl, g.role)
   FROM css_grants g

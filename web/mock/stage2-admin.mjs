@@ -38,6 +38,8 @@ export function createStage2AdminMock(ctx) {
 
   const fieldError = (field, reason) =>
     err(400, "validation_failed", { fields: [{ field, reason }] });
+  const overrideConflict = () =>
+    err(409, "conflict", { fields: [{ field: "id", reason: "used_by_project_override" }] });
   const hint = (secret) => (secret ? String(secret).slice(-4) : null);
   const ok = () => ({ ok: true });
 
@@ -77,6 +79,12 @@ export function createStage2AdminMock(ctx) {
     onModelAdded: () => {},
     onModelUpdated: () => {},
     onModelDeleted: () => {},
+    /** A connector was disabled or deleted: its models leave the places of the assignment. */
+    onConnectorRemoved: () => {},
+    /** A model out for good (provider refuses it): global writes do not take it (§ 34.29.5). */
+    outForGood: () => false,
+    /** A person wrote a global group: its open removals are dealt with (§ 34.29.2). */
+    onGlobalGroupWritten: () => {},
     /** `{ hasConnector, missing, outOfRotation }` additions for `scans.availability`. */
     outOfRotation: () => null,
     afterSeed: () => {},
@@ -536,6 +544,7 @@ export function createStage2AdminMock(ctx) {
     enabled: c.enabled,
     model_count: models.filter((m) => m.connector_id === c.id).length,
     last_failure: c.last_failure ?? null,
+    failure_cleared_at: c.failure_cleared_at ?? null,
     ...ext.connector(c),
     created_by: c.created_by,
     created_at: c.created_at,
@@ -1017,10 +1026,12 @@ export function createStage2AdminMock(ctx) {
       const addressChanged =
         ("base_url" in patch && patch.base_url !== c.base_url) ||
         ("kind" in patch && patch.kind !== c.kind);
+      // Switching a provider off empties places of the assignment: step-up like a delete (§ 34.29).
       if (
         keySent ||
         addressChanged ||
-        (patch.allow_private_network === true && !c.allow_private_network)
+        (patch.allow_private_network === true && !c.allow_private_network) ||
+        patch.enabled === false
       )
         requireReauth(s);
       const allowPrivate = patch.allow_private_network ?? c.allow_private_network;
@@ -1054,7 +1065,17 @@ export function createStage2AdminMock(ctx) {
         c.timeout_secs = intIn(patch.timeout_secs, 10, 3600, "timeout_secs");
       if ("max_concurrency" in patch)
         c.max_concurrency = intIn(patch.max_concurrency, 1, 64, "max_concurrency");
-      if ("enabled" in patch) c.enabled = patch.enabled === true;
+      if ("enabled" in patch) {
+        const was = c.enabled;
+        c.enabled = patch.enabled === true;
+        if (was && !c.enabled)
+          ext.onConnectorRemoved(
+            c,
+            models.filter((m) => m.connector_id === c.id),
+            "provider_disabled",
+            u,
+          );
+      }
       c.updated_at = now();
       audit(u, "llm_connector.update", ["llm_connector", c.id], c.name);
       publishAdmin("llm_connector.updated", { connector_id: c.id });
@@ -1066,8 +1087,19 @@ export function createStage2AdminMock(ctx) {
       seed();
       const c = connectorOr404(p.id);
       const ids = new Set(models.filter((m) => m.connector_id === c.id).map((m) => m.id));
-      if (groupConfigs.some((g) => [...g.fallback, ...g.ensemble].some((id) => ids.has(id))))
-        throw err(409, "conflict");
+      // Only a project override still blocks; the global places are emptied (§ 34.29.4).
+      if (
+        groupConfigs.some(
+          (g) => g.project_id !== null && [...g.fallback, ...g.ensemble].some((id) => ids.has(id)),
+        )
+      )
+        throw overrideConflict();
+      ext.onConnectorRemoved(
+        c,
+        models.filter((m) => ids.has(m.id)),
+        "provider_deleted",
+        u,
+      );
       for (let i = models.length - 1; i >= 0; i--) if (ids.has(models[i].id)) models.splice(i, 1);
       connectors.splice(connectors.indexOf(c), 1);
       audit(u, "llm_connector.delete", ["llm_connector", c.id], c.name);
@@ -1099,7 +1131,9 @@ export function createStage2AdminMock(ctx) {
     "llm_models.list": ({ u, p }) => {
       requireAdmin(u);
       seed();
-      connectorOr404(p.connector_id);
+      const owner = connectorOr404(p.connector_id);
+      // A disabled provider's models are not in play: none are returned (§ 34.29.7).
+      if (!owner.enabled) return [];
       return models.filter((m) => m.connector_id === p.connector_id).map(modelView);
     },
     "llm_models.create": ({ u, p }) => {
@@ -1182,10 +1216,15 @@ export function createStage2AdminMock(ctx) {
       seed();
       const m = models.find((x) => x.id === p.id);
       if (!m) throw err(404, "not_found");
-      if (groupConfigs.some((g) => g.fallback.includes(m.id) || g.ensemble.includes(m.id)))
-        throw err(409, "conflict");
+      // Only a project override still blocks; the global places are emptied (§ 34.29.4).
+      if (
+        groupConfigs.some(
+          (g) => g.project_id !== null && (g.fallback.includes(m.id) || g.ensemble.includes(m.id)),
+        )
+      )
+        throw overrideConflict();
+      ext.onModelDeleted(m, u);
       models.splice(models.indexOf(m), 1);
-      ext.onModelDeleted(m);
       audit(u, "llm_model.delete", ["llm_model", m.id], m.model_name);
       publishAdmin("llm_model.updated", { connector_id: m.connector_id });
       publishAdmin("llm_connector.updated", { connector_id: m.connector_id });
@@ -1248,6 +1287,9 @@ export function createStage2AdminMock(ctx) {
           if (!m?.enabled) throw fieldError(field, m ? "model_disabled" : "unknown_model");
           if (NEEDS_TOOLS.has(p.agent_group) && !m.supports_tools)
             throw fieldError(field, "needs_tools");
+          // A global write refuses a model the provider refuses for good (§ 34.29.5); a project's
+          // own configuration is the project admin's choice.
+          if (!p.project_id && ext.outForGood(m)) throw fieldError(field, "out_of_rotation");
         }
       }
       const max_iterations = p.max_iterations ?? 20;
@@ -1267,6 +1309,7 @@ export function createStage2AdminMock(ctx) {
         updated_by: userRef(u),
         updated_at: now(),
       });
+      if (!pid) ext.onGlobalGroupWritten(p.agent_group);
       audit(u, "agent_config.update", ["agent_config", g.id], p.agent_group);
       publishAdmin("agent_config.updated", {
         agent_group: p.agent_group,
@@ -1720,6 +1763,7 @@ export function createStage2AdminMock(ctx) {
       mkModel,
       modelView,
       modelRef,
+      connectorView,
       resolveGroups,
       ext,
       GROUPS,

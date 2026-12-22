@@ -483,38 +483,47 @@ pub async fn update(
     Ok(super::Changed { before, after })
 }
 
-/// `conflict` when a group configuration references the model; `false` when absent. The row is
-/// locked before the check (see `llm_connectors::delete`).
-pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+/// Deletes a model (§ 34.29.4): refused with
+/// [`crate::repo::llm_connectors::used_by_project_override`] while a project override uses it;
+/// otherwise it leaves the global places ([`crate::repo::llm_removals::remove_models`], reason
+/// `model_deleted`) and is deleted, in one transaction. The assignment lock comes first, then the
+/// model row. `None` when absent.
+pub async fn delete(
+    conn: &mut PgConnection,
+    ctx: &crate::RequestContext,
+    id: Uuid,
+    actor: &crate::audit::Actor,
+) -> AppResult<Option<crate::repo::llm_removals::Removed>> {
+    use crate::repo::llm_removals;
     let mut tx = conn.begin().await?;
+    llm_removals::lock_assignment(&mut tx).await?;
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM llm_models WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
     if exists.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
-    let referenced: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_group_configs
-                         WHERE $1 IN (primary_model_id, backup1_model_id, backup2_model_id)
-                            OR $1 = ANY (ensemble_models))",
+    if crate::repo::agent_configs::override_uses(&mut tx, &[id]).await? {
+        return Err(crate::repo::llm_connectors::used_by_project_override());
+    }
+    let removed = llm_removals::remove_models(
+        &mut tx,
+        ctx,
+        &[id],
+        api_types::llm_setup::RemovalReason::ModelDeleted,
+        actor,
+        None,
     )
-    .bind(id)
-    .fetch_one(&mut *tx)
     .await?;
-    if referenced {
-        return Err(AppError::conflict(
-            "the model is used by an agent group configuration",
-        ));
-    }
     let n = sqlx::query("DELETE FROM llm_models WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
     tx.commit().await?;
-    Ok(n == 1)
+    Ok((n == 1).then_some(removed))
 }
 
 /// The parameter source recorded for prices of a given price source (§ 30.4).

@@ -1,15 +1,19 @@
 // Pure logic of the LLM settings page (docs/design/stage2.md § 34.11-34.14, § 34.17): what a model
 // row says about its health and evaluation, the seats of an assignment, and the proposal diff.
 
+import { isApiError } from "@/api/errors";
 import type {
   AgentGroup,
   AgentGroupConfig,
   ApplyAssignmentGroup,
+  AssignmentPlace,
   AssignmentProposal,
+  AssignmentRemoval,
   ConnectorTestStatus,
   EvaluationReason,
   GroupProposal,
   HealthCause,
+  LlmConnector,
   LlmErrorClass,
   LlmModel,
   ProposalWarning,
@@ -309,3 +313,186 @@ export function seatCandidates(group: AgentGroup, models: readonly LlmModel[]): 
 /** Only a `ready` proposal of the new ranking can be reviewed and applied. */
 export const reviewable = (p: AssignmentProposal | null): p is AssignmentProposal =>
   p !== null && p.status === "ready" && !p.legacy;
+
+// --- the tabbed page: providers, filters, removed places (§ 34.29) --------------------------------
+
+/** The label a provider box carries; `ok` has none. */
+export type ProviderStatus =
+  | "ok"
+  | "recovered"
+  | "out_credit"
+  | "out_auth"
+  | "out_other"
+  | "out_temporary"
+  | "trial"
+  | "test_failed"
+  | "disabled";
+
+/** A failed connection test the administrator has not accepted yet (§ 34.29.7). */
+export const testFailedOpen = (
+  c: Pick<LlmConnector, "last_test_status" | "last_tested_at" | "failure_cleared_at">,
+): boolean =>
+  c.last_test_status === "failed" &&
+  !(
+    c.failure_cleared_at !== null &&
+    c.last_tested_at !== null &&
+    Date.parse(c.last_tested_at) <= Date.parse(c.failure_cleared_at)
+  );
+
+export function providerStatus(c: LlmConnector): ProviderStatus {
+  if (!c.enabled) return "disabled";
+  const h = c.health;
+  if (h.state === "out_hard") {
+    if (h.reason_class === "insufficient_credit") return "out_credit";
+    if (h.reason_class === "auth") return "out_auth";
+    return "out_other";
+  }
+  if (h.state === "out_soft") return "out_temporary";
+  if (h.state === "trial") return "trial";
+  if (c.last_failure) return "recovered";
+  if (testFailedOpen(c)) return "test_failed";
+  return "ok";
+}
+
+/** Out of rotation right now (for good, for a time, or on a trial call): what the tab badge counts.
+ * A recovered provider's "Had an error" label and a failed test are not counted. */
+export const providerOutNow = (c: Pick<LlmConnector, "enabled" | "health">): boolean =>
+  c.enabled && c.health.state !== "healthy";
+
+/** Which method "Reset error" calls: out of rotation -> put back, else only the label goes. */
+export const resetMethod = (c: LlmConnector): "put_back" | "clear_failure" | null => {
+  const s = providerStatus(c);
+  if (s === "ok" || s === "disabled") return null;
+  return s === "recovered" || s === "test_failed" ? "clear_failure" : "put_back";
+};
+
+export type ModelBucket = "ready" | "out" | "unevaluated";
+
+/** Exclusive buckets for the filter chips: out of rotation first, then not evaluated, else ready. */
+export function modelBucket(m: LlmModel): ModelBucket {
+  if (isOut(m) || !m.enabled) return "out";
+  const s = m.evaluation.status;
+  return s === "evaluated" || s === "outdated" ? "ready" : "unevaluated";
+}
+
+export type ModelFilter = "all" | ModelBucket;
+export const MODEL_FILTERS: readonly ModelFilter[] = ["all", "ready", "out", "unevaluated"];
+
+export function bucketCounts(models: readonly LlmModel[]): Record<ModelFilter, number> {
+  const c: Record<ModelFilter, number> = { all: models.length, ready: 0, out: 0, unevaluated: 0 };
+  for (const m of models) c[modelBucket(m)] += 1;
+  return c;
+}
+
+/** A model that is out only because its provider is: the row stays short and links to the provider. */
+export const outByProvider = (m: Pick<LlmModel, "health">): boolean =>
+  m.health.state !== "healthy" && m.health.cause === "connector";
+
+/** Where a model sits in the confirmed assignment: group, place (0-2) or the ensemble. */
+export interface AffectedSlot {
+  group: AgentGroup;
+  /** 0 = primary, 1 = backup 1, 2 = backup 2, "ensemble" = ensemble member. */
+  seat: 0 | 1 | 2 | "ensemble";
+  modelName: string;
+}
+
+/** The places of the global assignment held by the models `match` picks. */
+export function slotsHeldBy(
+  configs: readonly AgentGroupConfig[],
+  match: (ref: { id: string; connector_id: string }) => boolean,
+): AffectedSlot[] {
+  const out: AffectedSlot[] = [];
+  for (const group of SEAT_GROUPS) {
+    const c = configs.find((x) => x.agent_group === group);
+    if (!c) continue;
+    [c.primary, ...c.backups].forEach((ref, i) => {
+      if (match(ref))
+        out.push({ group, seat: Math.min(i, 2) as 0 | 1 | 2, modelName: ref.model_name });
+    });
+    for (const ref of c.ensemble_models)
+      if (match(ref)) out.push({ group, seat: "ensemble", modelName: ref.model_name });
+  }
+  return out;
+}
+
+/** The places held by the models of one provider. */
+export const affectedSlots = (connectorId: string, configs: readonly AgentGroupConfig[]) =>
+  slotsHeldBy(configs, (r) => r.connector_id === connectorId);
+
+/** A model that sits in a place but is out for a time (the backup takes over meanwhile). */
+export const isTemporarilyOut = (m: Pick<LlmModel, "health">): boolean =>
+  m.health.state === "out_soft" || m.health.state === "trial";
+
+const PLACE_INDEX: Record<AssignmentPlace, number> = {
+  primary: 0,
+  backup_1: 1,
+  backup_2: 2,
+  ensemble: -1,
+};
+
+export interface RemovalsOfGroup {
+  /** Per place of the chain (primary, backup 1, backup 2): the removal that explains it if empty. */
+  bySeat: readonly [AssignmentRemoval | null, AssignmentRemoval | null, AssignmentRemoval | null];
+  /** Removals of ensemble members, and of chain places there is no empty place for. */
+  rest: readonly AssignmentRemoval[];
+}
+
+/**
+ * Sorts the open removals of one group onto its empty places. The remaining models moved up, so a
+ * removed place is explained by an empty place at the end: one that keeps its own number gets
+ * that removal, the others fill the remaining empty places in order.
+ */
+export function removalsOfGroup(
+  removals: readonly AssignmentRemoval[],
+  group: AgentGroup,
+  filled: number,
+): RemovalsOfGroup {
+  const mine = removals.filter((r) => r.agent_group === group);
+  const chain = mine
+    .filter((r) => r.place !== "ensemble")
+    .sort((a, b) => PLACE_INDEX[a.place] - PLACE_INDEX[b.place]);
+  const slots: (AssignmentRemoval | null)[] = [null, null, null];
+  const left: AssignmentRemoval[] = [];
+  for (const r of chain) {
+    const i = PLACE_INDEX[r.place];
+    if (i >= filled && slots[i] === null) slots[i] = r;
+    else left.push(r);
+  }
+  const rest: AssignmentRemoval[] = [];
+  for (const r of left) {
+    const i = slots.findIndex((s, k) => k >= filled && s === null);
+    if (i >= 0) slots[i] = r;
+    else rest.push(r);
+  }
+  rest.push(...mine.filter((r) => r.place === "ensemble"));
+  return { bySeat: [slots[0] ?? null, slots[1] ?? null, slots[2] ?? null], rest };
+}
+
+/** The open removal of the decision model, if any (it is shown under the decision model). */
+export const decisionRemoval = (removals: readonly AssignmentRemoval[]): AssignmentRemoval | null =>
+  removals.find((r) => r.agent_group === "decision") ?? null;
+
+/** Groups with an empty primary, an open removal or a model that is out. */
+export function groupsNeedingAttention(
+  configs: readonly AgentGroupConfig[],
+  removals: readonly AssignmentRemoval[],
+  models: readonly LlmModel[],
+): number {
+  const byId = new Map(models.map((m) => [m.id, m]));
+  const bad = new Set<AgentGroup>(
+    removals.map((r) => r.agent_group).filter((g) => SEAT_GROUPS.includes(g)),
+  );
+  for (const c of configs) {
+    if (!SEAT_GROUPS.includes(c.agent_group)) continue;
+    for (const ref of [c.primary, ...c.backups]) {
+      const m = byId.get(ref.id);
+      if (!m || isOut(m)) bad.add(c.agent_group);
+    }
+  }
+  for (const g of SEAT_GROUPS) if (!configs.some((c) => c.agent_group === g)) bad.add(g);
+  return bad.size;
+}
+
+/** Delete refused: a project's own configuration still uses a model of it (§ 34.29.4). */
+export const isProjectOverrideConflict = (e: unknown): boolean =>
+  isApiError(e) && e.code === "conflict" && e.fieldReason("id") === "used_by_project_override";

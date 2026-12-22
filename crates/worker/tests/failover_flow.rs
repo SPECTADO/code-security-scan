@@ -274,3 +274,240 @@ async fn a_second_replica_sends_nothing_to_a_connector_the_first_took_out() {
     drop(fixture);
     db.drop_db().await;
 }
+
+/// `(agent_group, chain)` of the global rows.
+async fn global_chains(db: &TempDb) -> Vec<(String, Vec<Uuid>)> {
+    let rows: Vec<(String, Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT agent_group, primary_model_id, backup1_model_id, backup2_model_id \
+           FROM agent_group_configs WHERE project_id IS NULL ORDER BY agent_group",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(g, p, b1, b2)| (g, std::iter::once(p).chain(b1).chain(b2).collect()))
+        .collect()
+}
+
+/// § 34.29: a hard refusal inside a scan takes the provider out, the scan carries on with backup
+/// 1 and completes, and the worker (as `scanner_worker`) empties the primary's global places with
+/// an open removal each; the next scan's snapshot starts on the backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_credit_refusal_in_a_scan_empties_the_primary_places_and_the_next_scan_starts_on_the_backup()
+ {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new().with_backup(false));
+    register_models(&db, &models).await;
+    models
+        .behaviour
+        .refuse_after_task_calls
+        .store(0, Ordering::SeqCst);
+    let (a, b) = (models.model.id, models.backups[0].model.id);
+    let h = harness(&db, &fixture, models.clone(), Arc::default());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+    let (status, error, _) = scan_status(&db, scan).await;
+    assert_eq!((status.as_str(), error), ("completed", None));
+    assert!(models.backups[0].calls.load(Ordering::SeqCst) > 0);
+
+    // Every chat group: the backup moved up to primary.
+    let chains = global_chains(&db).await;
+    assert_eq!(chains.len(), 7, "{chains:?}");
+    assert!(chains.iter().all(|(_, c)| c == &vec![b]), "{chains:?}");
+    let open: Vec<(String, String, Option<Uuid>, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT agent_group, place, model_id, reason, removed_by FROM llm_assignment_removals \
+          WHERE resolved_at IS NULL ORDER BY agent_group",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(open.len(), 7, "{open:?}");
+    assert!(
+        open.iter()
+            .all(|(_, place, m, reason, by)| place == "primary"
+                && *m == Some(a)
+                && reason == "insufficient_credit"
+                && by.is_none()),
+        "{open:?}"
+    );
+    // Once: one audit entry by the system, however many calls were refused.
+    let audits: Vec<String> = sqlx::query_scalar(
+        "SELECT actor_kind FROM audit_log WHERE action = 'llm_assignment.remove'",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, vec!["system".to_owned()]);
+
+    // The next scan's snapshot (the production provider) starts on the backup, as primary.
+    let provider = worker::scan::models::DbModelProvider {
+        keyring: None,
+        stack: llm::StackAddresses::new(Vec::new()),
+        lookup: None,
+    };
+    let snap = provider.snapshot(&db.worker, project).await.unwrap();
+    let hunters = snap
+        .groups
+        .iter()
+        .find(|g| g.group == AgentGroup::Hunters)
+        .unwrap();
+    assert_eq!(hunters.fallback.len(), 1);
+    assert_eq!(hunters.fallback[0].id, b);
+    assert_eq!(
+        hunters.fallback[0].role,
+        Some(api_types::llm::ModelRole::Primary)
+    );
+    // The start is not blocked: the chain no longer holds the model that is out.
+    assert_eq!(
+        app_core::availability::model_block(
+            &db.pool,
+            project,
+            app_core::domain::ScanKind::Full,
+            false
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// § 34.29.6: a scan that is running when its primary's provider is disabled keeps its snapshot
+/// and completes; the global places are emptied and recorded all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_running_while_its_provider_is_disabled_completes_with_its_snapshot() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new().with_backup(false));
+    register_models(&db, &models).await;
+    let (a, b) = (models.model.id, models.backups[0].model.id);
+    let p = models.model.connector_id;
+    let h = harness(&db, &fixture, models.clone(), Arc::default());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+
+    // The admin disables P while the scan runs (what `llm_connectors.update` does).
+    let pool = db.pool.clone();
+    let admin = tokio::spawn(async move {
+        loop {
+            let running: Option<String> =
+                sqlx::query_scalar("SELECT status FROM scans WHERE id = $1 AND status = 'running'")
+                    .bind(scan)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+            if running.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut tx = pool.begin().await.unwrap();
+        app_core::repo::llm_removals::lock_assignment(&mut tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE llm_connectors SET enabled = false WHERE id = $1")
+            .bind(p)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let models = app_core::repo::llm_removals::models_of_connector(&mut tx, p)
+            .await
+            .unwrap();
+        let removed = app_core::repo::llm_removals::remove_models(
+            &mut tx,
+            &app_core::RequestContext::default(),
+            &models,
+            api_types::llm_setup::RemovalReason::ProviderDisabled,
+            &app_core::audit::Actor::system(),
+            Some(p),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        removed.places.len()
+    });
+
+    assert!(drive(&db, &h, "w1", scan, None, &no_hook).await.is_none());
+    assert_eq!(admin.await.unwrap(), 7);
+    let (status, error, _) = scan_status(&db, scan).await;
+    assert_eq!((status.as_str(), error), ("completed", None));
+    // The scan kept calling its primary (its client was built before the change).
+    assert!(models.calls.load(Ordering::SeqCst) > 0);
+    assert!(global_chains(&db).await.iter().all(|(_, c)| c == &vec![b]));
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM llm_assignment_removals WHERE resolved_at IS NULL \
+           AND model_id = $1 AND reason = 'provider_disabled'",
+    )
+    .bind(a)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(open, 7);
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// § 34.29.4: the start-up reconciliation removes places written before § 34.29 (a disabled
+/// provider, a connector out for good), as `scanner_worker`; a second run changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_start_up_reconciliation_removes_models_out_for_good_once() {
+    let db = db_or_skip!();
+    let models = FakeModels::new().with_backup(false).with_backup(false);
+    register_models(&db, &models).await;
+    let (a, b, c) = (
+        models.model.id,
+        models.backups[0].model.id,
+        models.backups[1].model.id,
+    );
+    // P disabled, Q out for good (written directly, as before § 34.29), R healthy.
+    sqlx::query("UPDATE llm_connectors SET enabled = false WHERE id = $1")
+        .bind(models.model.connector_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO llm_connector_health (connector_id, state, out_count, reason_class, \
+           reason_http_status, out_since, out_until) \
+         VALUES ($1, 'out_hard', 1, 'auth', 401, now(), now() + interval '1 hour')",
+    )
+    .bind(models.backups[0].model.connector_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let done = app_core::repo::llm_removals::reconcile(&db.worker)
+        .await
+        .unwrap();
+    let places: usize = done.iter().map(|(_, r)| r.places.len()).sum();
+    assert_eq!(places, 14);
+    assert!(
+        global_chains(&db)
+            .await
+            .iter()
+            .all(|(_, ch)| ch == &vec![c])
+    );
+    let reasons: Vec<(Option<Uuid>, String, i64)> = sqlx::query_as(
+        "SELECT model_id, reason, count(*) FROM llm_assignment_removals GROUP BY 1, 2 ORDER BY 2",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        reasons,
+        vec![
+            (Some(b), "auth".to_owned(), 7),
+            (Some(a), "provider_disabled".to_owned(), 7)
+        ]
+    );
+    let again = app_core::repo::llm_removals::reconcile(&db.worker)
+        .await
+        .unwrap();
+    assert!(again.iter().all(|(_, r)| r.is_empty()), "{again:?}");
+    db.drop_db().await;
+}

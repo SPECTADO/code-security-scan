@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { GavelIcon } from "lucide-react";
+import { GavelIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { useRpcMutation } from "@/api/queries";
-import type { LlmModel, LlmSettings } from "@/api/types";
+import type { AssignmentRemoval, LlmModel, LlmSettings } from "@/api/types";
 import { ErrorState } from "@/components/feedback/ErrorState";
 import { Spinner } from "@/components/feedback/Spinner";
 import { useToast } from "@/components/feedback/Toaster";
@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useI18n } from "@/i18n";
+import { type MessageKey, useI18n } from "@/i18n";
 import { decisionModels, isOut } from "./logic";
 import { ErrorNote, HealthBadge, ScoreBar, useHealthText } from "./parts";
 
@@ -22,14 +22,18 @@ export function DecisionSection({
   onRetry,
   models,
   connectorNames,
+  removal = null,
 }: {
   settings: LlmSettings | undefined;
   settingsError: unknown;
   onRetry: () => void;
   models: readonly LlmModel[];
   connectorNames: ReadonlyMap<string, string>;
+  /** The decision model was removed (provider switched off, model deleted, ...) and nobody chose
+   * another one yet (`llm_assignment.removals`, § 34.29.6). */
+  removal?: AssignmentRemoval | null;
 }) {
-  const { t } = useI18n();
+  const { t, formatRelative } = useI18n();
   const toast = useToast();
   const qc = useQueryClient();
   const health = useHealthText();
@@ -129,6 +133,30 @@ export function DecisionSection({
             <div className="min-w-0">
               <p className="text-sm font-semibold">{t("llmx.dec_unset_title")}</p>
               <p className="text-[0.8125rem] text-muted-foreground">{t("llmx.dec_unset_text")}</p>
+              {removal ? (
+                <div
+                  data-testid="decision-removed"
+                  className="mt-2 flex flex-col gap-0.5 rounded-md border border-state-warn/40 bg-state-warn/5 px-2.5 py-2"
+                >
+                  <p className="flex items-start gap-1.5 text-[0.8125rem] font-medium">
+                    <Trash2Icon
+                      className="mt-0.5 size-3.5 shrink-0 text-state-warn"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 break-all">
+                      {t("llmx.rm_removed", { model: removal.model_name })}
+                    </span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {t("llmx.rm_detail", {
+                      provider: removal.connector_name,
+                      reason: t(`llmx.rm_reason_${removal.reason}` as MessageKey),
+                      when: formatRelative(removal.removed_at),
+                    })}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{t("llmx.dec_removed_note")}</p>
+                </div>
+              ) : null}
             </div>
             <Button className="shrink-0" onClick={() => setPicking((v) => !v)}>
               {t("llmx.dec_set")}

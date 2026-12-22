@@ -42,10 +42,13 @@ export function ConnectorDialog({
   connector,
   onClose,
   onCreated,
+  disableImpact = null,
 }: {
   open: boolean;
   connector: LlmConnector | null;
   onClose: () => void;
+  /** Places of the assignment this provider holds; the dialog warns when it is switched off. */
+  disableImpact?: number | null;
   /** A new connector was saved (the settings page then offers its model list). */
   onCreated?: (c: LlmConnector) => void;
 }) {
@@ -321,6 +324,9 @@ export function ConnectorDialog({
               checked={form.enabled}
               onCheckedChange={(v) => set("enabled", v)}
             />
+            {editing && connector?.enabled && !form.enabled && disableImpact !== null ? (
+              <Alert tone="warn">{t("llmx.im_inline", { n: disableImpact })}</Alert>
+            ) : null}
             {servesDecisionModels(form.kind) ? (
               <Alert tone="info">{t("llm.decision_licence_notice")}</Alert>
             ) : null}

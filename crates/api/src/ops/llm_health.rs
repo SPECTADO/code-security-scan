@@ -88,7 +88,9 @@ pub async fn model_put_back(
 }
 
 /// `llm_connectors.put_back` — admin (§ 34.5, § 34.6). Returns the connector's health
-/// afterwards; the rows of its models keep their own state.
+/// afterwards; the rows of its models keep their own state. It also resets the connector's
+/// error (`failure_cleared_at`, § 34.29) and sends `llm_connector.updated`. Its models do not
+/// return to the places they left (§ 34.29.6).
 pub async fn connector_put_back(
     state: &AppState,
     who: &Authenticated,
@@ -104,6 +106,7 @@ pub async fn connector_put_back(
     let Some(row) = health::put_back(&mut tx, Kind::Connector, p.id, who.user.id).await? else {
         return Err(already_healthy("connector"));
     };
+    llm_connectors::clear_failure(&mut tx, p.id, who.user.id).await?;
     audit::record(
         &mut *tx,
         ctx,
@@ -113,19 +116,30 @@ pub async fn connector_put_back(
                 "connector_id": p.id,
                 "before": before.state.as_str(),
                 "class": before.reason.as_ref().map(|r| r.class.as_str()),
+                "failure_cleared": true,
             })),
     )
     .await?;
-    let pending = state
-        .notify(
-            &mut tx,
-            ev::LLM_HEALTH_CHANGED,
-            None,
-            json!({"connector_id": p.id}),
-        )
-        .await?;
+    let pending = vec![
+        state
+            .notify(
+                &mut tx,
+                ev::LLM_HEALTH_CHANGED,
+                None,
+                json!({"connector_id": p.id}),
+            )
+            .await?,
+        state
+            .notify(
+                &mut tx,
+                ev::LLM_CONNECTOR_UPDATED,
+                None,
+                json!({"connector_id": p.id}),
+            )
+            .await?,
+    ];
     tx.commit().await?;
-    state.emit([pending]);
+    state.emit(pending);
     // § 34.12: the connector's return resumes the evaluation queue of its models.
     if let Err(e) = llm_models::kick_evaluation_for_connector(&state.pool, p.id).await {
         tracing::warn!(error = %e, connector_id = %p.id, "evaluation queue not resumed");

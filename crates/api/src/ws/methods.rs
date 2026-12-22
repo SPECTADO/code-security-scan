@@ -113,7 +113,7 @@ ws_methods! {
         "llm_connectors.list" => ops::llm::connectors_list, "admin";
         "llm_connectors.get" => ops::llm::connectors_get, "admin";
         "llm_connectors.create" => ops::llm::connectors_create, "admin+reauth";
-        "llm_connectors.update" => ops::llm::connectors_update, "admin, +reauth if key is sent, allow_private_network is turned on, or base_url/kind change";
+        "llm_connectors.update" => ops::llm::connectors_update, "admin, +reauth if key is sent, allow_private_network is turned on, base_url/kind change, or enabled is set to false";
         "llm_connectors.delete" => ops::llm::connectors_delete, "admin+reauth";
         "llm_connectors.test" => ops::llm::connectors_test, "admin";
         "llm_models.list" => ops::llm::models_list, "admin";
@@ -123,6 +123,7 @@ ws_methods! {
         "llm_models.import_prices" => ops::llm::models_import_prices, "admin";
         // Model failover and LLM settings (docs/design/stage2.md § 34.16)
         "llm_connectors.put_back" => ops::llm_health::connector_put_back, "admin";
+        "llm_connectors.clear_failure" => ops::llm_removals::clear_failure, "admin";
         "llm_models.put_back" => ops::llm_health::model_put_back, "admin";
         "llm_models.evaluate" => ops::llm_setup::models_evaluate, "admin";
         "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing, "admin";
@@ -133,6 +134,7 @@ ws_methods! {
         "llm_assignment.get" => ops::llm_setup::assignment_get, "admin";
         "llm_assignment.apply" => ops::llm_setup::assignment_apply, "admin";
         "llm_assignment.discard" => ops::llm_setup::assignment_discard, "admin";
+        "llm_assignment.removals" => ops::llm_removals::removals, "admin";
         "llm_decision_model.set" => ops::llm_setup::decision_model_set, "admin";
         "agent_configs.get" => ops::agent_configs::get, "admin";
         "agent_configs.put" => ops::agent_configs::put, "admin (project override: project-admin)";
@@ -208,9 +210,8 @@ ws_methods! {
 /// (`docs/design/stage2.md` § 29.2, § 32.13, § 35.6, § 36.8). Each package keeps its own list in its
 /// operation module ([`ops::llm_setup::PENDING`], [`ops::llm_health::PENDING`],
 /// [`ops::profile::PENDING`], [`ops::scans::PENDING`], [`ops::projects::PENDING`],
-/// [`ops::repo_access::PENDING`], [`ops::targeted::PENDING`]) and removes a name when the body
-/// lands;
-/// `tests/stage2_authz.rs` then requires the method to pass.
+/// [`ops::repo_access::PENDING`], [`ops::targeted::PENDING`], [`ops::llm_removals::PENDING`]) and
+/// removes a name when the body lands; `tests/stage2_authz.rs` then requires the method to pass.
 pub fn is_pending(method: &str) -> bool {
     ops::llm_setup::PENDING.contains(&method)
         || ops::llm_health::PENDING.contains(&method)
@@ -219,6 +220,7 @@ pub fn is_pending(method: &str) -> bool {
         || ops::projects::PENDING.contains(&method)
         || ops::repo_access::PENDING.contains(&method)
         || ops::targeted::PENDING.contains(&method)
+        || ops::llm_removals::PENDING.contains(&method)
 }
 
 /// Every method of the catalogue: connection methods first, then [`OPERATIONS`].

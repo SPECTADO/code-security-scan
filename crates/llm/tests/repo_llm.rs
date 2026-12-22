@@ -141,6 +141,30 @@ fn input(
     }
 }
 
+/// `llm_connectors::delete` as an admin would call it; `true` when the row was deleted.
+async fn delete_connector(conn: &mut sqlx::PgConnection, id: Uuid) -> app_core::AppResult<bool> {
+    llm_connectors::delete(
+        conn,
+        &app_core::RequestContext::default(),
+        id,
+        &app_core::audit::Actor::system(),
+    )
+    .await
+    .map(|r| r.is_some())
+}
+
+/// `llm_models::delete` as an admin would call it; `true` when the row was deleted.
+async fn delete_model(conn: &mut sqlx::PgConnection, id: Uuid) -> app_core::AppResult<bool> {
+    llm_models::delete(
+        conn,
+        &app_core::RequestContext::default(),
+        id,
+        &app_core::audit::Actor::system(),
+    )
+    .await
+    .map(|r| r.is_some())
+}
+
 #[tokio::test]
 async fn connector_lifecycle_with_key_and_test_result() {
     let Some(pool) = pool().await else { return };
@@ -225,8 +249,8 @@ async fn connector_lifecycle_with_key_and_test_result() {
         llm_connectors::update(&mut conn, Uuid::new_v4(), &LlmConnectorPatch::default()).await,
         Err(e) if e.code() == ErrorCode::NotFound
     ));
-    assert!(llm_connectors::delete(&mut conn, c.id).await.unwrap());
-    assert!(!llm_connectors::delete(&mut conn, c.id).await.unwrap());
+    assert!(delete_connector(&mut conn, c.id).await.unwrap());
+    assert!(!delete_connector(&mut conn, c.id).await.unwrap());
     assert!(llm_connectors::get(&pool, c.id).await.unwrap().is_none());
     assert!(
         llm_connectors::record_test(&mut conn, c.id, ConnectorTestStatus::Ok, &json!({}))
@@ -329,10 +353,10 @@ async fn model_lifecycle_prices_and_ordering() {
     assert!(!ch.after.enabled);
     assert_eq!(ch.after.price_source, PriceSource::Manual);
 
-    assert!(llm_models::delete(&mut conn, a.id).await.unwrap());
-    assert!(!llm_models::delete(&mut conn, a.id).await.unwrap());
+    assert!(delete_model(&mut conn, a.id).await.unwrap());
+    assert!(!delete_model(&mut conn, a.id).await.unwrap());
     // cascade with the connector
-    assert!(llm_connectors::delete(&mut conn, c.id).await.unwrap());
+    assert!(delete_connector(&mut conn, c.id).await.unwrap());
     assert!(llm_models::get(&pool, b.id).await.unwrap().is_none());
 }
 
@@ -397,10 +421,10 @@ async fn group_configs_resolve_and_protect_their_models() {
         "{e:?}"
     );
 
-    // referenced models and their connector cannot be deleted
-    let e = llm_models::delete(&mut conn, m2.id).await.unwrap_err();
+    // models used by a project override, and their connector, cannot be deleted (§ 34.29.4)
+    let e = delete_model(&mut conn, m2.id).await.unwrap_err();
     assert_eq!(e.code(), ErrorCode::Conflict);
-    let e = llm_connectors::delete(&mut conn, c.id).await.unwrap_err();
+    let e = delete_connector(&mut conn, c.id).await.unwrap_err();
     assert_eq!(e.code(), ErrorCode::Conflict);
 
     assert!(
@@ -418,8 +442,8 @@ async fn group_configs_resolve_and_protect_their_models() {
             .await
             .unwrap()
     );
-    assert!(llm_models::delete(&mut conn, m2.id).await.unwrap());
-    assert!(llm_connectors::delete(&mut conn, c.id).await.unwrap());
+    assert!(delete_model(&mut conn, m2.id).await.unwrap());
+    assert!(delete_connector(&mut conn, c.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -470,7 +494,7 @@ async fn global_rows_are_the_fallback_of_resolution() {
             .all(|r| r.project_id != Some(p))
     );
     assert!(agent_configs::list_global(&pool).await.is_ok());
-    assert!(llm_connectors::delete(&mut conn, c.id).await.unwrap());
+    assert!(delete_connector(&mut conn, c.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -499,7 +523,7 @@ async fn concurrent_config_and_model_deletion_never_leave_a_dangling_id() {
         });
         let del = tokio::spawn(async move {
             let mut conn = pb.acquire().await.unwrap();
-            llm_models::delete(&mut conn, mid).await
+            delete_model(&mut conn, mid).await
         });
         let (up, del) = (up.await.unwrap(), del.await.unwrap());
         // exactly one side wins
@@ -523,7 +547,7 @@ async fn concurrent_config_and_model_deletion_never_leave_a_dangling_id() {
         agent_configs::delete_override(&mut conn, p, AgentGroup::Critic)
             .await
             .unwrap();
-        llm_connectors::delete(&mut conn, c.id).await.unwrap();
+        delete_connector(&mut conn, c.id).await.unwrap();
     }
 }
 

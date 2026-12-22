@@ -36,24 +36,50 @@ export async function runProviderErrors(h, projectPath) {
   };
   // --- providers: the refusal of each, in words ---------------------------------------------------
 
-  await step("provider errors: providers out of rotation say why", async () => {
-    await navigate(`${BASE}/admin/llm`, "openrouter-spare");
-    await want(
-      "refused by the provider (no credit left)",
-      "refused by the provider (the API key was rejected)",
-      "HTTP 402",
-      "HTTP 401",
-      "Insufficient credits.",
+  // The boxes carry only a label; the words about the refusal are in the details dialog (§ 34.29.8).
+  const openDetails = async (name) => {
+    await evaluate(
+      `[...document.querySelectorAll("button[aria-label^='Details of']")].find((b) => b.getAttribute('aria-label').endsWith(${JSON.stringify(name)})).click()`,
     );
-    const n = await evaluate("document.querySelectorAll('[data-testid^=provider-out-]').length");
-    if (n !== 2) throw new Error(`expected 2 providers out of rotation, got ${n}`);
-    await noOverflowOnPhone("providers out of rotation");
-  });
+    await waitFor("details dialog", async () =>
+      evaluate("!!document.querySelector('[data-testid=provider-details]')"),
+    );
+  };
+  const closeDetails = async () => {
+    await evaluate("document.querySelector('[role=dialog] button[aria-label=Close]').click()");
+    await waitFor("details closed", async () =>
+      evaluate("!document.querySelector('[data-testid=provider-details]')"),
+    );
+  };
+
+  await step(
+    "provider errors: providers out of rotation carry a label, details say why",
+    async () => {
+      await navigate(`${BASE}/admin/llm`, "openrouter-spare");
+      await want("Credit used up", "Key refused");
+      // The refusal text is not repeated in the box.
+      await wantNot("Insufficient credits.", "HTTP 402");
+      const n = await evaluate("document.querySelectorAll('[data-testid^=provider-out-]').length");
+      if (n !== 2) throw new Error(`expected 2 providers out of rotation, got ${n}`);
+      await openDetails("openrouter-spare");
+      await want("no credit left", "HTTP 402", "Insufficient credits.", "Reset error");
+      await closeDetails();
+      await openDetails("gateway-revoked");
+      await want("the API key was rejected", "HTTP 401");
+      await closeDetails();
+      await noOverflowOnPhone("providers out of rotation");
+    },
+  );
   await shots("pe-1-providers");
 
-  await step("provider errors: a model not evaluated says the provider refused", async () => {
-    await want("Not evaluated", "Refused by the provider: no credit left");
-  });
+  await step(
+    "provider errors: a model of a refused provider is a short row with a link",
+    async () => {
+      await clickText("Models");
+      await want("Provider out of rotation", "Details of openrouter-spare");
+      await wantNot("Refused by the provider: no credit left", "Insufficient credits.");
+    },
+  );
 
   // --- scans -------------------------------------------------------------------------------------
 

@@ -504,6 +504,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     enabled: req(bool),
     model_count: req(num),
     last_failure: nul(LlmCallFailure),
+    failure_cleared_at: nul(str),
     health: req(ConnectorHealth),
     created_by: nul(c.UserRef),
     created_at: req(str),
@@ -1993,6 +1994,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     ModelHealth,
     ModelEvaluation,
     ConnectorHealth,
+    LlmConnector,
   };
   return { enums, types, methods, refs };
 }

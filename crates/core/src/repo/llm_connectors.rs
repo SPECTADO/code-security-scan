@@ -29,6 +29,8 @@ pub struct LlmConnectorRow {
     pub enabled: bool,
     /// Models of this connector (for lists).
     pub model_count: i32,
+    /// When an admin last reset the connector's error (§ 34.29): older failures are hidden.
+    pub failure_cleared_at: Option<OffsetDateTime>,
     pub created_by: Option<Uuid>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -72,7 +74,7 @@ const SELECT: &str = "SELECT c.id, c.name, c.kind, c.base_url, c.key_secret_id, 
         c.allow_private_network, c.systemone_path, c.anthropic_version, c.timeout_secs,
         c.max_concurrency, c.last_test_status, c.last_test_details, c.last_tested_at, c.enabled,
         (SELECT count(*) FROM llm_models m WHERE m.connector_id = c.id)::int4 AS model_count,
-        c.created_by, c.created_at, c.updated_at
+        c.failure_cleared_at, c.created_by, c.created_at, c.updated_at
      FROM llm_connectors c";
 
 #[derive(FromRow)]
@@ -93,6 +95,7 @@ struct RawRow {
     last_tested_at: Option<OffsetDateTime>,
     enabled: bool,
     model_count: i32,
+    failure_cleared_at: Option<OffsetDateTime>,
     created_by: Option<Uuid>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -129,6 +132,7 @@ impl TryFrom<RawRow> for LlmConnectorRow {
             last_tested_at: r.last_tested_at,
             enabled: r.enabled,
             model_count: r.model_count,
+            failure_cleared_at: r.failure_cleared_at,
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,
@@ -295,18 +299,43 @@ pub async fn update(
     Ok(super::Changed { before, after })
 }
 
-/// `conflict` when a group configuration references one of its models; `false` when absent.
-/// The connector's models are locked first, so a concurrent `agent_configs::upsert` (which
-/// locks the models it references) either finishes before the check or sees them gone.
-pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+/// The refusal while a project override uses a model of a connector, or the model itself
+/// (§ 34.29.4): `conflict` with the field error `{field: "id", reason: "used_by_project_override"}`.
+pub fn used_by_project_override() -> AppError {
+    AppError::Client {
+        code: api_types::ErrorCode::Conflict,
+        message: "a project override uses this model; change the project's configuration first"
+            .into(),
+        fields: vec![api_types::FieldError {
+            field: "id".into(),
+            reason: "used_by_project_override".into(),
+        }],
+        retry_after_seconds: None,
+    }
+}
+
+/// Deletes a connector (§ 34.29.4): refused with [`used_by_project_override`] while a project
+/// override uses one of its models; otherwise its models leave the global places
+/// ([`crate::repo::llm_removals::remove_models`], reason `provider_deleted`) and the connector is
+/// deleted, in the caller's transaction. Lock order: the assignment lock, the connector, its
+/// models (a concurrent `agent_configs::upsert` locks the models it references, so it either
+/// finishes first or sees them gone). `None` when absent.
+pub async fn delete(
+    conn: &mut PgConnection,
+    ctx: &crate::RequestContext,
+    id: Uuid,
+    actor: &crate::audit::Actor,
+) -> AppResult<Option<crate::repo::llm_removals::Removed>> {
+    use crate::repo::llm_removals;
     let mut tx = conn.begin().await?;
+    llm_removals::lock_assignment(&mut tx).await?;
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM llm_connectors WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
     if exists.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let models: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM llm_models WHERE connector_id = $1 ORDER BY id FOR UPDATE",
@@ -314,21 +343,18 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    if !models.is_empty() {
-        let referenced: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM agent_group_configs
-                             WHERE primary_model_id = ANY ($1) OR backup1_model_id = ANY ($1)
-                                OR backup2_model_id = ANY ($1) OR ensemble_models && $1::uuid[])",
-        )
-        .bind(&models)
-        .fetch_one(&mut *tx)
-        .await?;
-        if referenced {
-            return Err(AppError::conflict(
-                "a model of this connector is used by an agent group configuration",
-            ));
-        }
+    if crate::repo::agent_configs::override_uses(&mut tx, &models).await? {
+        return Err(used_by_project_override());
     }
+    let removed = llm_removals::remove_models(
+        &mut tx,
+        ctx,
+        &models,
+        api_types::llm_setup::RemovalReason::ProviderDeleted,
+        actor,
+        Some(id),
+    )
+    .await?;
     let n = sqlx::query("DELETE FROM llm_connectors WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -336,7 +362,25 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
         .map_err(map_write_error)?
         .rows_affected();
     tx.commit().await?;
-    Ok(n == 1)
+    Ok((n == 1).then_some(removed))
+}
+
+/// "Reset error" (§ 34.29): hides the connector's failures and failed tests from before now.
+/// `not_found` when the connector is gone.
+pub async fn clear_failure(conn: &mut PgConnection, id: Uuid, by: Uuid) -> AppResult<()> {
+    let n = sqlx::query(
+        "UPDATE llm_connectors SET failure_cleared_at = now(), failure_cleared_by = $2 \
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(by)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(AppError::not_found());
+    }
+    Ok(())
 }
 
 /// Worker: stores the result of a connector test (column grant `last_test_*`). `not_found`
@@ -374,7 +418,8 @@ type FailureDb = (
     OffsetDateTime,
 );
 
-/// The most recent classified failed call of each connector of `ids`, from any purpose (§ 33.8):
+/// The most recent classified failed call of each connector of `ids`, from any purpose (§ 33.8),
+/// unless it is older than the connector's last reset (`failure_cleared_at`, § 34.29):
 /// one probe of the partial index `llm_calls_connector_failure_idx` per connector. A later
 /// successful call does not clear it. `message` is the stored sanitised provider text.
 pub async fn last_failures(
@@ -384,14 +429,17 @@ pub async fn last_failures(
     if ids.is_empty() {
         return Ok(Default::default());
     }
+    // § 34.29: the newest failure only counts when it is newer than the last reset.
     let rows: Vec<FailureDb> = sqlx::query_as(
         "SELECT c.id, f.error_class, f.http_status, f.model_name, f.error_message, f.created_at \
-             FROM unnest($1::uuid[]) AS c(id) \
+             FROM llm_connectors c \
              CROSS JOIN LATERAL ( \
                SELECT error_class, http_status, model_name, error_message, created_at \
                  FROM llm_calls \
                 WHERE connector_id = c.id AND error_class IS NOT NULL \
-                ORDER BY id DESC LIMIT 1) f",
+                ORDER BY id DESC LIMIT 1) f \
+            WHERE c.id = ANY($1::uuid[]) \
+              AND (c.failure_cleared_at IS NULL OR f.created_at > c.failure_cleared_at)",
     )
     .bind(ids)
     .fetch_all(pool)

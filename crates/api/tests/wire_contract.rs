@@ -598,6 +598,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "llm_models.import" => ops::llm_setup::import: ImportModelsParams => ImportModelsResult;
             "llm_probe.get" => ops::llm_setup::probe_get: IdParams => ProbeRun;
             "llm_connectors.put_back" => ops::llm_health::connector_put_back: IdParams => ConnectorHealth;
+            "llm_connectors.clear_failure" => ops::llm_removals::clear_failure: IdParams => LlmConnector;
             "llm_models.put_back" => ops::llm_health::model_put_back: IdParams => ModelHealth;
             "llm_models.evaluate" => ops::llm_setup::models_evaluate: EvaluateModelsParams => EvaluateModelsResult;
             "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing: NoParams => EvaluateMissingResult;
@@ -608,6 +609,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "llm_assignment.get" => ops::llm_setup::assignment_get: AssignmentGetParams => AssignmentGetResult;
             "llm_assignment.apply" => ops::llm_setup::assignment_apply: ApplyAssignmentParams => AgentConfigsResponse;
             "llm_assignment.discard" => ops::llm_setup::assignment_discard: DiscardAssignmentParams => AssignmentProposal;
+            "llm_assignment.removals" => ops::llm_removals::removals: NoParams => AssignmentRemovals;
             "llm_decision_model.set" => ops::llm_setup::decision_model_set: SetDecisionModelParams => DecisionModelSummary;
             "projects.profile.get" => ops::profile::get: ProfileGetParams => ProfileResponse;
             "projects.profile.versions" => ops::profile::versions: ProjectIdParams => Vec<ProfileVersionSummary>;

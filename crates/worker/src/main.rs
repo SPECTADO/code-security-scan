@@ -117,6 +117,18 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "decision status not reconciled"),
     }
 
+    // § 34.29.4: models out for good (a disabled provider, a hard refusal) leave the global
+    // assignment; this catches places written before § 34.29 and any place a crash left.
+    match app_core::repo::llm_removals::reconcile(&pool).await {
+        Ok(done) => {
+            let places: usize = done.iter().map(|(_, r)| r.places.len()).sum();
+            if places > 0 {
+                tracing::info!(places, "models out for good left the global assignment");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "global assignment not reconciled"),
+    }
+
     let shutdown = tokio::spawn(async {
         #[cfg(unix)]
         {

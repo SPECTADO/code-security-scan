@@ -33,6 +33,7 @@ pub mod index; // WP5
 pub mod llm_connectors; // WP2
 pub mod llm_health; // § 34.5
 pub mod llm_models; // WP2
+pub mod llm_removals; // § 34.29
 pub mod llm_setup; // B1 (§ 30)
 pub mod llm_spend; // § 30.12, shared by B1 and B2
 pub mod profiles; // B2 (§ 31)

@@ -552,7 +552,10 @@ async function dragAcross(group, from, otherGroup, to) {
 
 async function swapWalk() {
   const n = () => ++counter;
-  await navigate(`${BASE}/admin/llm`, ctx.lang === "en" ? "LLM settings" : "Nastavení LLM");
+  await navigate(
+    `${BASE}/admin/llm?tab=assignment`,
+    ctx.lang === "en" ? "LLM settings" : "Nastavení LLM",
+  );
   await waitFor("assignment", async () => (await seatNames("mapping"))[0] !== "");
   await step("assignment: seats show a handle and move buttons", async () => {
     const grips = await countOf("[data-testid^=grip-mapping]");

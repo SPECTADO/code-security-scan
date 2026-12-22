@@ -790,8 +790,11 @@ export interface LlmConnector {
   last_tested_at: Timestamp | null;
   enabled: boolean;
   model_count: number;
-  /** The most recent classified failed call (§ 33.8); a later success does not clear it. */
+  /** The most recent classified failed call (§ 33.8) after the last reset; a later success does
+   * not clear it. */
   last_failure: LlmCallFailure | null;
+  /** Last "Reset error" (§ 34.29): a failed test older than this carries no label. */
+  failure_cleared_at: Timestamp | null;
   /** Instance-wide health (§ 34.3); `reason_message` is provider text for admins. */
   health: ConnectorHealth;
   created_by: UserRef | null;

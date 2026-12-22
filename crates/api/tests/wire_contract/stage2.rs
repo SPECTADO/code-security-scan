@@ -20,6 +20,7 @@ pub(super) fn ex_llm_connector() -> LlmConnector {
         enabled: true,
         model_count: 1,
         last_failure: Some(ex_llm_call_failure()),
+        failure_cleared_at: Some(ts()),
         health: ex_connector_health(),
         created_by: Some(user_ref()),
         created_at: ts(),

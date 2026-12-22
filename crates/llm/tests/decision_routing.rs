@@ -210,13 +210,20 @@ async fn the_providers_chat_refusal_of_a_decision_model_is_recognised() {
     );
 }
 
-/// Ollama's decision models (catalogue: `tev1`, `nimble`) go to `{host}/v1/systemone`; a model the
+/// Ollama's decision models (catalogue: `tev1`, `nimble`, `laya`) go to `{host}/v1/systemone`; a model the
 /// admin marked on another OpenAI-compatible server goes to `{base}/systemone`.
 #[tokio::test]
 async fn ollama_and_marked_decision_models_use_systemone() {
     let server = FakeServer::start(vec![Answer::json(200, answer())]).await;
     let ollama = connector(LlmConnectorKind::Ollama, &server, "ollama", "");
     let r = ollama.resolve(&row(&ollama, "tev1:0.8b", false)).unwrap();
+    client(AgentGroup::Decision, vec![r])
+        .decide(question(), prompt())
+        .await
+        .unwrap();
+    // `laya` (capability `decision` in Ollama's `/api/show`) is in the catalogue as well.
+    let r = ollama.resolve(&row(&ollama, "laya:latest", false)).unwrap();
+    assert!(matches!(r.handle, ModelHandle::Decision(_)));
     client(AgentGroup::Decision, vec![r])
         .decide(question(), prompt())
         .await
@@ -233,7 +240,7 @@ async fn ollama_and_marked_decision_models_use_systemone() {
     let chat = compat.resolve(&row(&compat, "my-decider", false)).unwrap();
     assert!(matches!(chat.handle, ModelHandle::Chat(_)));
     let paths: Vec<String> = server.requests().into_iter().map(|s| s.path).collect();
-    assert_eq!(paths, ["/v1/systemone", "/v1/systemone"]);
+    assert_eq!(paths, ["/v1/systemone"; 3]);
 }
 
 /// `"truncated": true` (the provider read only a prefix of the state) fails closed.

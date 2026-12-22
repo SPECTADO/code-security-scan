@@ -116,7 +116,7 @@ export const llm: Record<keyof typeof en, string> = {
   "llm.delete_model_title": "Smazat model {name}?",
   "llm.delete_model_text": "Model se odstraní z tohoto konektoru.",
   "llm.delete_model_conflict":
-    "Konfigurace skupiny agentů tento model odkazuje. Nejdřív ho ze skupin odeberte.",
+    "Vlastní nastavení některého projektu tento model ještě používá. Nejdřív ho změňte v tom projektu. Nic se nesmazalo.",
   "llm.import_prices": "Importovat ceny",
   "llm.import_started": "Import cen běží. Ceny se zde objeví, až worker skončí.",
   "llm.import_failed": "Import cen se nepodařilo spustit.",

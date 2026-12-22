@@ -104,6 +104,8 @@
     "llm_assignment.discard",
     "llm_assignment.auto_propose",
     "llm_decision_model.set",
+    "llm_assignment.remove",
+    "llm_connector.clear_failure",
     "project.profile_refresh",
     "project.profile_cancel",
     "project.profile_model_run",
@@ -153,6 +155,12 @@
       "trivy",
       "gosec",
       "osv_scanner"
+    ],
+    "AssignmentPlace": [
+      "primary",
+      "backup_1",
+      "backup_2",
+      "ensemble"
     ],
     "AttackComplexity": [
       "low",
@@ -730,6 +738,14 @@
       "npm",
       "go_proxy"
     ],
+    "RemovalReason": [
+      "provider_disabled",
+      "provider_deleted",
+      "model_deleted",
+      "insufficient_credit",
+      "auth",
+      "model_not_found"
+    ],
     "RepoAccessReason": [
       "missing_permission_or_approval",
       "sso_required",
@@ -1144,6 +1160,14 @@
     "llm_assignment.propose": {
       "params": "ProposeAssignmentParams",
       "result": "AssignmentProposal"
+    },
+    "llm_assignment.removals": {
+      "params": "NoParams",
+      "result": "AssignmentRemovals"
+    },
+    "llm_connectors.clear_failure": {
+      "params": "IdParams",
+      "result": "LlmConnector"
     },
     "llm_connectors.create": {
       "params": "CreateLlmConnectorRequest",
@@ -2804,6 +2828,92 @@
         "referee_model",
         "requested_by"
       ]
+    },
+    "AssignmentRemoval": {
+      "direction": "response",
+      "full": {
+        "agent_group": "hunters",
+        "connector_id": "09090909-0909-0909-0909-090909090909",
+        "connector_name": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "place": "backup_1",
+        "reason": "insufficient_credit",
+        "removed_at": "2026-12-18T10:00:00Z",
+        "removed_by": {
+          "display_name": "Alice",
+          "id": "01010101-0101-0101-0101-010101010101",
+          "username": "alice"
+        }
+      },
+      "minimal": {
+        "agent_group": "hunters",
+        "connector_id": null,
+        "connector_name": "x",
+        "id": "09090909-0909-0909-0909-090909090909",
+        "model_id": null,
+        "model_name": "x",
+        "place": "backup_1",
+        "reason": "insufficient_credit",
+        "removed_at": "2026-12-18T10:00:00Z",
+        "removed_by": null
+      },
+      "nullable": [
+        "connector_id",
+        "model_id",
+        "removed_by"
+      ],
+      "omittable": [
+        "connector_id",
+        "model_id",
+        "removed_by"
+      ]
+    },
+    "AssignmentRemovals": {
+      "direction": "response",
+      "full": {
+        "removals": [
+          {
+            "agent_group": "hunters",
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "place": "backup_1",
+            "reason": "insufficient_credit",
+            "removed_at": "2026-12-18T10:00:00Z",
+            "removed_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ]
+      },
+      "minimal": {
+        "removals": [
+          {
+            "agent_group": "hunters",
+            "connector_id": "09090909-0909-0909-0909-090909090909",
+            "connector_name": "x",
+            "id": "09090909-0909-0909-0909-090909090909",
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "place": "backup_1",
+            "reason": "insufficient_credit",
+            "removed_at": "2026-12-18T10:00:00Z",
+            "removed_by": {
+              "display_name": "Alice",
+              "id": "01010101-0101-0101-0101-010101010101",
+              "username": "alice"
+            }
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
     },
     "AuditActor": {
       "direction": "response",
@@ -6081,6 +6191,7 @@
           "username": "alice"
         },
         "enabled": true,
+        "failure_cleared_at": "2026-12-18T10:00:00Z",
         "health": {
           "back_at": "2026-12-18T10:00:00Z",
           "back_by": {
@@ -6126,6 +6237,7 @@
         "created_at": "2026-12-18T10:00:00Z",
         "created_by": null,
         "enabled": true,
+        "failure_cleared_at": null,
         "health": {
           "back_at": "2026-12-18T10:00:00Z",
           "back_by": {
@@ -6159,6 +6271,7 @@
       "nullable": [
         "anthropic_version",
         "created_by",
+        "failure_cleared_at",
         "key_hint",
         "last_failure",
         "last_test_details",

@@ -11,9 +11,11 @@
 // The walk changes the mock (it confirms a proposal), so give each run a fresh mock:
 //   for r in desktop-en phone-en desktop-cs dark; do ...; node scripts/e2e-llm-settings.mjs --run $r; done
 //        [--run <name>] [--chrome <path>] [--cdp-port 19231] [--flows]
-// `--flows` expects a mock with the default evaluation speed and walks the actions that wait for
-// the worker (a new model is evaluated by itself). Screenshots: llms-NN-<what>-<desktop|phone>-
-// <light|dark>-<en|cs>.png.
+// `--flows` walks what a person does with errors, providers and models instead of the plain walk
+// (reset an error, put a provider back, a hard refusal arriving live, disabling with the password
+// prompt, enabling again, deleting a model and providers, the project-override refusal). It
+// changes the mock for good: fresh mock, one viewport (`--run`).
+// Screenshots: <what>-<desktop|phone>-<en|cs>.png (and llms-NN-... for the older steps).
 
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -168,8 +170,11 @@ async function setTheme(theme) {
 }
 let counter = 0;
 let ctx = { vp: "desktop", theme: "light", lang: "en" };
+// `n === null`: a plain name (`<what>-<viewport>-<lang>.png`), the sample screens of the tabbed page.
 const fileName = (what, n) =>
-  `llms-${String(n).padStart(2, "0")}-${what}-${ctx.vp}-${ctx.theme}-${ctx.lang}.png`;
+  n === null
+    ? `${what}-${ctx.vp}-${ctx.lang}.png`
+    : `llms-${String(n).padStart(2, "0")}-${what}-${ctx.vp}-${ctx.theme}-${ctx.lang}.png`;
 async function save(what, n, params = {}) {
   if (!SHOTS) return;
   await sleep(300);
@@ -250,6 +255,16 @@ const TXT = {
     blockedProject: "Data Pipeline",
     blockedWords: ["Hunters", "out of rotation", "cannot run now"],
     reviewHidden: "Review proposal",
+    tabs: { providers: "Providers", models: "Models", assignment: "Assignment" },
+    creditLabel: "Credit used up",
+    details: "Details",
+    resetError: "Reset error",
+    disable: "Disable",
+    disableConfirm: "Disable provider",
+    deleteConfirm: "Delete provider",
+    removedWords: ["Removed:", "no credit left", "key refused"],
+    outUntil: "Out of rotation until",
+    warnWords: ["will be emptied", "new proposal"],
   },
   cs: {
     title: "Nastavení LLM",
@@ -273,6 +288,16 @@ const TXT = {
     blockedProject: "Data Pipeline",
     blockedWords: ["Hunteři", "vyřazené z rotace", "teď nelze spustit"],
     reviewHidden: "Zkontrolovat návrh",
+    tabs: { providers: "Poskytovatelé", models: "Modely", assignment: "Přiřazení" },
+    creditLabel: "Došel kredit",
+    details: "Podrobnosti",
+    resetError: "Zrušit chybu",
+    disable: "Vypnout",
+    disableConfirm: "Vypnout poskytovatele",
+    deleteConfirm: "Smazat poskytovatele",
+    removedWords: ["Odebráno:", "došel kredit", "klíč odmítnut"],
+    outUntil: "Mimo provoz do",
+    warnWords: ["se vyprázdní", "nový návrh"],
   },
 };
 
@@ -306,7 +331,9 @@ async function signIn() {
 const inner = (testid) =>
   evaluate(`document.querySelector('[data-testid=${testid}]')?.innerText ?? ''`);
 const mustHave = (text, words, what) => {
-  for (const w of words) if (!text.includes(w)) throw new Error(`${what}: "${w}" is missing`);
+  for (const w of words)
+    if (!text.includes(w))
+      throw new Error(`${what}: "${w}" is missing in ${JSON.stringify(text.slice(0, 300))}`);
 };
 /** Closes an open dialog with Escape. */
 async function closeDialog() {
@@ -314,15 +341,32 @@ async function closeDialog() {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
   await sleep(250);
 }
+/** Opens a tab by its button (the page keeps the three panels mounted). */
+async function gotoTab(id) {
+  await clickSelector(`[data-testid=llm-tab-${id}]`);
+  await waitFor(`tab ${id}`, () =>
+    evaluate(
+      `document.querySelector('[data-testid=llm-tab-${id}]').getAttribute('aria-selected') === 'true' && !document.querySelector('#llm-panel-${id}').hidden`,
+    ),
+  );
+  await sleep(250);
+}
+/** The aria-label of a provider's box button (any language): the name closes the label. */
+const providerButton = (name, prefix) => `button[aria-label$='${name}'][aria-label^='${prefix}']`;
+const tabBadge = (id) =>
+  evaluate(`document.querySelector('[data-testid=llm-tab-badge-${id}]')?.innerText ?? ''`);
+
 /** One full walk of the page in the current viewport/theme/language. */
 async function walk({ dark } = {}) {
   const T = TXT[ctx.lang];
   counter = 0;
   const n = () => ++counter;
   await navigate(`${BASE}/admin/llm`, T.title);
-  await waitFor("page", () => evaluate("!!document.querySelector('[data-testid=llmx-models]')"));
-  await waitFor("models loaded", async () =>
-    (await inner("llmx-models")).includes("claude-sonnet-4"),
+  await waitFor("providers loaded", async () =>
+    (await inner("llmx-providers")).includes("openrouter"),
+  );
+  await waitFor("models loaded", () =>
+    evaluate("document.querySelectorAll('[data-testid^=model-]').length > 5"),
   );
   await setViewport(ctx.vp);
 
@@ -333,48 +377,141 @@ async function walk({ dark } = {}) {
     return;
   }
 
-  await step(`page whole (${ctx.vp} ${ctx.lang})`, async () => {
-    await shotPage("page-full", n());
-    if (ctx.vp === "phone") await overflow("page");
-  });
-  await step("providers: healthy, out of rotation with the reason", async () => {
-    const text = await inner("llmx-providers");
-    mustHave(
-      text,
-      ctx.lang === "en"
-        ? ["openrouter", "local-ollama", "Put back into rotation"]
-        : ["openrouter", "local-ollama", "Vrátit do provozu"],
-      "providers",
+  // --- the three tabs (sample screens) ----------------------------------------------------------
+  await step(`tabs: three tabs, URL-addressable, badges (${ctx.vp} ${ctx.lang})`, async () => {
+    const labels = await evaluate(
+      "[...document.querySelectorAll('[role=tab]')].map((t) => t.innerText.replace(/\\s+/g, ' ').trim())",
     );
-    await shotEl("providers", n(), "[data-testid=llmx-providers]");
+    if (labels.length !== 3) throw new Error(`expected 3 tabs, got ${labels.length}`);
+    for (const id of ["providers", "models", "assignment"])
+      if (!(await tabBadge(id))) throw new Error(`tab ${id} has no badge`);
+    if (ctx.vp === "phone") await overflow("tab bar");
+    const sel = await evaluate(
+      "document.querySelector('[role=tab][aria-selected=true]').dataset.testid",
+    );
+    if (sel !== "llm-tab-providers") throw new Error(`default tab is ${sel}`);
   });
-  await step("models: states, compact evaluated lines on a phone", async () => {
+  await step(
+    `tab providers: small boxes, labels, decision model (${ctx.vp} ${ctx.lang})`,
+    async () => {
+      const text = await inner("llmx-providers");
+      mustHave(
+        text,
+        ["openrouter", "local-ollama", "lab-gateway", "archive-gateway", T.creditLabel],
+        "providers",
+      );
+      const labelsOnly = await evaluate(
+        "[...document.querySelectorAll('[data-testid^=provider-][data-status]')].every((c) => c.getBoundingClientRect().height < 190)",
+      );
+      if (!labelsOnly) throw new Error("a provider box is not small");
+      // The decision model sits directly under the providers.
+      const order = await evaluate(
+        "(() => { const p = document.querySelector('[data-testid=llmx-providers]'); const d = document.querySelector('[data-testid=llmx-decision]'); return !!(p.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && d.getBoundingClientRect().top >= p.getBoundingClientRect().bottom - 1; })()",
+      );
+      if (!order) throw new Error("the decision model is not under the providers");
+      await shotPage("tab-providers", null);
+      if (ctx.vp === "phone") await overflow("providers tab");
+    },
+  );
+  await step(
+    `provider details: explanation, time, text, reset (${ctx.vp} ${ctx.lang})`,
+    async () => {
+      await clickSelector(
+        providerButton("openrouter-spare", ctx.lang === "en" ? "Details" : "Podrobnosti"),
+      );
+      await waitFor("details", () =>
+        evaluate("!!document.querySelector('[data-testid=provider-details]')"),
+      );
+      const text = await inner("provider-details");
+      mustHave(text, ["Insufficient credits", "HTTP 402"], "details");
+      await shotView("provider-details", null);
+      if (ctx.vp === "phone") await overflow("details dialog");
+      await closeDialog();
+    },
+  );
+  await step(
+    `disable warning: lists the places, a new proposal is needed (${ctx.vp} ${ctx.lang})`,
+    async () => {
+      await clickSelector("button[aria-label$=' openrouter']");
+      await clickText(T.disable);
+      await waitFor("impact", () => evaluate("!!document.querySelector('[data-testid=impact]')"));
+      const text = await inner("impact");
+      mustHave(
+        text,
+        [ctx.lang === "en" ? "Hunters: primary" : "Lovci: hlavní", ...T.warnWords],
+        "impact",
+      );
+      await shotView("disable-dialog", null);
+      await closeDialog();
+    },
+  );
+
+  await step(`tab models: filters with counts (${ctx.vp} ${ctx.lang})`, async () => {
+    await gotoTab("models");
     const text = await inner("llmx-models");
     mustHave(
       text,
       ["claude-sonnet-4", "gemini-2.5-flash", "qwen3:14b", "verdict-judge-7b"],
       "models",
     );
+    if (text.includes("relic-large")) throw new Error("a model of a disabled provider is listed");
     if (ctx.vp === "phone") {
       const compact = await evaluate(
         "document.querySelectorAll('[data-testid=llmx-models] [data-compact=true]').length",
       );
       if (compact < 2) throw new Error(`expected compact evaluated lines, got ${compact}`);
     }
-    await shotEl("models", n(), "[data-testid=llmx-models]");
-    if (ctx.vp === "phone") await overflow("models");
+    await shotPage("tab-models", null);
+    if (ctx.vp === "phone") await overflow("models tab");
   });
+  for (const f of ["ready", "out", "unevaluated", "all"]) {
+    await step(`models filter ${f} (${ctx.vp} ${ctx.lang})`, async () => {
+      await clickSelector(`[data-testid=mf-${f}]`);
+      const rows = await evaluate(
+        "document.querySelectorAll('[data-testid=llmx-models] li[data-testid^=model-]').length",
+      );
+      const count = await evaluate(
+        `Number(document.querySelector('[data-testid=mf-${f}] span').innerText)`,
+      );
+      if (rows !== count) throw new Error(`filter ${f}: ${rows} rows, chip says ${count}`);
+      await shotPage(`filter-${f}`, null);
+    });
+  }
+
+  await step(
+    `tab assignment: removed places, one model out for a time (${ctx.vp} ${ctx.lang})`,
+    async () => {
+      await gotoTab("assignment");
+      const text = await inner("llmx-assignment");
+      mustHave(text, [...T.removedWords.slice(0, 2), T.outUntil], "assignment");
+      if (!(await evaluate("!!document.querySelector('[data-testid=removals-banner]')")))
+        throw new Error("no banner about the emptied places");
+      const removed = await evaluate(
+        "document.querySelectorAll('[data-testid^=seat-removed-]').length",
+      );
+      if (removed !== 2) throw new Error(`expected 2 removed places, got ${removed}`);
+      const outs = await evaluate(
+        "document.querySelectorAll('[data-testid=seat-out-note][data-temporary]').length",
+      );
+      if (outs < 1) throw new Error("no model that is out for a time");
+      await shotPage("tab-assignment", null);
+      if (ctx.vp === "phone") await overflow("assignment tab");
+    },
+  );
   await step("assignment: current, no proposal yet", async () => {
     const text = await inner("llmx-assignment");
     mustHave(text, ctx.lang === "en" ? ["Hunters", "Critic"] : ["Lovci", "Kritik"], "assignment");
     await shotEl("assignment", n(), "[data-testid=llmx-assignment]");
   });
+
   await step("decision model: current one shown", async () => {
+    await gotoTab("providers");
     const text = await inner("llmx-decision");
     mustHave(text, ["verdict-judge-7b"], "decision");
     await shotEl("decision", n(), "[data-testid=llmx-decision]");
   });
   await step("price dialog: field-level error for a bad price", async () => {
+    await gotoTab("models");
     await clickText(T.enterPrice);
     await waitFor("dialog", () => evaluate("!!document.querySelector('[role=dialog]')"));
     await shotView("price-dialog", n());
@@ -394,6 +531,7 @@ async function walk({ dark } = {}) {
   // it first swaps two models of the Critic row by hand: the assignment then differs from any
   // proposal, whatever the earlier runs did.
   await step("assignment: a hand edit (move a model one place right)", async () => {
+    await gotoTab("assignment");
     const seat = "[data-testid=seat-critic-0]";
     const before = await evaluate(`document.querySelector('${seat}').innerText`);
     await clickSelector(
@@ -413,9 +551,9 @@ async function walk({ dark } = {}) {
     await clickText(T.review);
     await clickText(T.discard);
     await waitFor("proposal gone", async () => !(await bodyText()).includes(T.review), 8000);
-    await navigate(`${BASE}/admin/llm`, T.title);
-    await waitFor("models loaded", async () =>
-      (await inner("llmx-models")).includes("claude-sonnet-4"),
+    await navigate(`${BASE}/admin/llm?tab=assignment`, T.title);
+    await waitFor("models loaded", () =>
+      evaluate("document.querySelectorAll('[data-testid^=seat-]').length > 5"),
     );
     await sleep(1200); // the assignment card has asked the server again by now
     if ((await bodyText()).includes(T.review))
@@ -434,8 +572,13 @@ async function walk({ dark } = {}) {
     await clickText(T.confirm);
     await waitFor("applied", async () => !(await bodyText()).includes(T.confirm), 8000);
     await shotEl("assignment-applied", n(), "[data-testid=llmx-assignment]");
+    // The proposal filled the places: the "emptied places" banner is gone.
+    await waitFor("banner gone", async () =>
+      evaluate("!document.querySelector('[data-testid=removals-banner]')"),
+    );
   });
   await step("decision model: change and remove", async () => {
+    await gotoTab("providers");
     await clickText(T.remove);
     await waitFor("unset", () =>
       evaluate("!!document.querySelector('[data-testid=llmx-decision-unset]')"),
@@ -462,10 +605,219 @@ async function walk({ dark } = {}) {
       evaluate("!!document.querySelector('[data-testid=llmx-decision-set]')"),
     );
   });
-  if (FLOWS) {
-    await step("flows: a model added by hand starts its own evaluation", async () => {
-      // Needs the default evaluation speed; see the header.
-      await shotPage("flows", n());
+}
+
+/** `--flows`: what a person does with errors, providers and models (changes the mock for good). */
+async function flows() {
+  const T = TXT[ctx.lang];
+  counter = 0;
+  await navigate(`${BASE}/admin/llm`, T.title);
+  await waitFor("providers loaded", async () =>
+    (await inner("llmx-providers")).includes("openrouter"),
+  );
+  await setViewport(ctx.vp);
+  {
+    const detailsLabel = ctx.lang === "en" ? "Details" : "Podrobnosti";
+    const removedCount = () =>
+      evaluate("document.querySelectorAll('[data-testid^=seat-removed-]').length");
+    const post = (path, body) =>
+      evaluate(
+        `fetch('/api/v1${path}', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'code-security-scan' }, body: ${JSON.stringify(JSON.stringify(body))} }).then((r) => r.status)`,
+      );
+    const idOf = (name) =>
+      evaluate(
+        `(() => { const b = [...document.querySelectorAll("button[aria-label^='Actions for connector '], button[aria-label^='Akce konektoru ']")].find((x) => x.getAttribute('aria-label').endsWith(${JSON.stringify(` ${name}`)})); return b ? b.closest('[data-testid^=provider-]').dataset.testid.slice('provider-'.length) : null; })()`,
+      );
+    const stepUp = async () => {
+      // The server asks for the password again when a provider is switched off or deleted.
+      await waitFor("reauth dialog", () => evaluate("!!document.querySelector('#reauth-form')"));
+      await shotView("flow-step-up", null);
+      await typeInto("#reauth-password", "admin-password-1");
+      await clickSelector("#reauth-form button[type=submit]");
+      await waitFor("reauth done", () => evaluate("!document.querySelector('#reauth-form')"));
+    };
+    const noDialog = () =>
+      waitFor("dialog closed", () => evaluate("!document.querySelector('[role=dialog]')"));
+
+    await step(
+      "flows: reset a past error clears the label, the badge keeps its count",
+      async () => {
+        await gotoTab("providers");
+        const before = await tabBadge("providers");
+        await clickSelector(providerButton("lab-gateway", detailsLabel));
+        await waitFor("details", () =>
+          evaluate("!!document.querySelector('[data-testid=provider-details]')"),
+        );
+        await clickSelector("[data-testid=provider-reset]");
+        await waitFor("label gone", async () => {
+          const text = await inner("llmx-providers");
+          return !text.includes(ctx.lang === "en" ? "Had an error" : "Měl chybu");
+        });
+        if ((await tabBadge("providers")) !== before)
+          throw new Error("the badge changed when a recovered provider was reset");
+        await shotPage("flow-after-reset", null);
+      },
+    );
+
+    await step("flows: put back a refused provider; its places do not come back", async () => {
+      const before = await removedCount();
+      if (before < 1) throw new Error("the seed has no removed place");
+      await gotoTab("providers");
+      await clickSelector(providerButton("openrouter-spare", detailsLabel));
+      await waitFor("details", () =>
+        evaluate("!!document.querySelector('[data-testid=provider-details]')"),
+      );
+      await clickSelector("[data-testid=provider-reset]");
+      await waitFor(
+        "label gone",
+        async () => !(await inner("llmx-providers")).includes(T.creditLabel),
+      );
+      if ((await tabBadge("providers")) !== "1")
+        throw new Error(`badge after the reset: ${await tabBadge("providers")}`);
+      await gotoTab("assignment");
+      if ((await removedCount()) !== before)
+        throw new Error("a place came back when the provider was put back");
+    });
+
+    await step("flows: deleting a model lists its places and removes them", async () => {
+      await gotoTab("models");
+      await clickSelector(
+        "button[aria-label='Actions for model GPT-5 mini'], button[aria-label='Akce modelu GPT-5 mini']",
+      );
+      await clickText(ctx.lang === "en" ? "Delete" : "Smazat");
+      await waitFor("impact", () =>
+        evaluate("!!document.querySelector('[data-testid=delete-model-impact]')"),
+      );
+      mustHave(
+        await inner("delete-model-impact"),
+        ctx.lang === "en" ? ["Mapping: backup 1"] : ["Mapování: záloha 1"],
+        "model delete impact",
+      );
+      await shotView("flow-delete-model", null);
+      await clickText(ctx.lang === "en" ? "Delete" : "Smazat");
+      await noDialog();
+      await gotoTab("assignment");
+      await waitFor("model deleted reason", async () =>
+        (await inner("llmx-assignment")).includes(
+          ctx.lang === "en" ? "model deleted" : "model smazán",
+        ),
+      );
+    });
+
+    await step("flows: a hard refusal arrives live and empties the places", async () => {
+      await gotoTab("assignment");
+      const before = await removedCount();
+      const id = await idOf("openrouter");
+      if (!id) throw new Error("no openrouter box");
+      const st = await post("/mock/llm-health", { action: "break", connector_id: id });
+      if (st !== 200) throw new Error(`mock helper: ${st}`);
+      await waitFor(
+        "places removed without a reload",
+        async () => (await removedCount()) > before,
+        8000,
+      );
+      mustHave(await inner("llmx-assignment"), [T.removedWords[1]], "assignment");
+      await waitFor("badge", async () => (await tabBadge("providers")) !== "1", 5000);
+      await shotPage("flow-hard-out-live", null);
+    });
+
+    await step("flows: a model out for a time stays in its place, greyed", async () => {
+      await gotoTab("assignment");
+      const outs = await evaluate(
+        "document.querySelectorAll('[data-testid=seat-out-note][data-temporary]').length",
+      );
+      if (outs < 1) throw new Error("the model out for a time left its place");
+    });
+
+    await step(
+      "flows: disabling a provider asks for the password, then empties places",
+      async () => {
+        await gotoTab("providers");
+        await post("/mock/expire-reauth", {});
+        await clickSelector("button[aria-label$=' local-ollama']");
+        await clickText(T.disable);
+        await waitFor("impact", () => evaluate("!!document.querySelector('[data-testid=impact]')"));
+        mustHave(
+          await inner("impact"),
+          ctx.lang === "en"
+            ? ["Planner: primary", "verdict-judge-7b"]
+            : ["Plánovač: hlavní", "verdict-judge-7b"],
+          "impact",
+        );
+        await shotView("flow-disable-ollama", null);
+        await clickText(T.disableConfirm);
+        await stepUp();
+        await noDialog();
+        await gotoTab("models");
+        await waitFor(
+          "models hidden",
+          async () => !(await inner("llmx-models")).includes("qwen3:14b"),
+        );
+        await gotoTab("providers");
+        await waitFor("decision removal note", () =>
+          evaluate("!!document.querySelector('[data-testid=decision-removed]')"),
+        );
+        mustHave(await inner("decision-removed"), ["verdict-judge-7b"], "decision removal");
+        await shotPage("flow-decision-removed", null);
+        await gotoTab("assignment");
+        await waitFor("removed note", async () =>
+          (await inner("llmx-assignment")).includes("qwen3:14b"),
+        );
+        await shotPage("flow-after-disable", null);
+      },
+    );
+
+    await step("flows: enabling it again returns the models, not their places", async () => {
+      await gotoTab("providers");
+      const removedBefore = await (async () => {
+        await gotoTab("assignment");
+        const n = await removedCount();
+        await gotoTab("providers");
+        return n;
+      })();
+      await clickSelector("button[aria-label$=' local-ollama']");
+      await clickText(ctx.lang === "en" ? "Enable" : "Zapnout");
+      await waitFor("enabled", async () => {
+        await gotoTab("models");
+        return (await inner("llmx-models")).includes("qwen3:14b");
+      });
+      await gotoTab("assignment");
+      if ((await removedCount()) !== removedBefore)
+        throw new Error("a place was refilled when the provider was enabled again");
+      await gotoTab("providers");
+      if (!(await evaluate("!!document.querySelector('[data-testid=decision-removed]')")))
+        throw new Error("the decision model came back by itself");
+    });
+
+    await step(
+      "flows: a provider a project's own configuration uses cannot be deleted",
+      async () => {
+        await gotoTab("providers");
+        await clickSelector("button[aria-label$=' gateway-revoked']");
+        await clickText(ctx.lang === "en" ? "Delete" : "Smazat");
+        await waitFor("impact", () => evaluate("!!document.querySelector('[data-testid=impact]')"));
+        await clickText(T.deleteConfirm);
+        await waitFor(
+          "override refusal",
+          () => evaluate("!!document.querySelector('[data-testid=impact-override]')"),
+          8000,
+        );
+        await shotView("flow-delete-refused", null);
+        await closeDialog();
+      },
+    );
+
+    await step("flows: deleting a provider removes it and its places", async () => {
+      await gotoTab("providers");
+      await clickSelector("button[aria-label$=' archive-gateway']");
+      await clickText(ctx.lang === "en" ? "Delete" : "Smazat");
+      await waitFor("impact", () => evaluate("!!document.querySelector('[data-testid=impact]')"));
+      await clickText(T.deleteConfirm);
+      await noDialog();
+      await waitFor(
+        "box gone",
+        async () => !(await inner("llmx-providers")).includes("archive-gateway"),
+      );
     });
   }
 }
@@ -603,11 +955,15 @@ try {
     await setTheme(r.theme);
     await setLang(r.lang);
     await setViewport(r.vp);
+    if (FLOWS) {
+      await flows();
+      continue;
+    }
     await walk();
     await scanDetail();
     await blockedStart();
   }
-  if (!ONLY || ONLY === "dark") {
+  if (!FLOWS && (!ONLY || ONLY === "dark")) {
     ctx = { vp: "desktop", theme: "dark", lang: "en" };
     await setViewport("desktop");
     await setTheme("dark");

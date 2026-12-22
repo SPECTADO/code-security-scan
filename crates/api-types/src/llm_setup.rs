@@ -607,6 +607,63 @@ pub struct DiscardAssignmentParams {
     pub proposal_id: uuid::Uuid,
 }
 
+crate::wire_enum! {
+    /// Why a model left a place of the global assignment (`docs/design/stage2.md` § 34.29, ADR
+    /// 0057): it is out for good. Models out for a time (`out_soft`) stay in their places.
+    pub enum RemovalReason {
+        ProviderDisabled => "provider_disabled",
+        ProviderDeleted => "provider_deleted",
+        ModelDeleted => "model_deleted",
+        InsufficientCredit => "insufficient_credit",
+        Auth => "auth",
+        ModelNotFound => "model_not_found",
+    }
+}
+
+crate::wire_enum! {
+    /// The place a removed model had in its group (§ 34.29.2).
+    pub enum AssignmentPlace {
+        Primary => "primary",
+        Backup1 => "backup_1",
+        Backup2 => "backup_2",
+        Ensemble => "ensemble",
+    }
+}
+
+crate::wire_enum! {
+    /// How an open removal was resolved: a person wrote the group again (§ 34.29.2). Stored in
+    /// `llm_assignment_removals.resolved_via`; not sent (the list returns open removals only).
+    pub enum RemovalResolvedVia {
+        HandEdit => "hand_edit",
+        ProposalApplied => "proposal_applied",
+        DecisionModelSet => "decision_model_set",
+    }
+}
+
+/// One place of the global assignment (or the global decision model) that lost its model and
+/// that no person has written since (§ 34.29.2). Names are snapshots at removal; the ids are
+/// `null` once the model or provider is deleted. `removed_by = null`: removed by the system.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRemoval {
+    pub id: uuid::Uuid,
+    pub agent_group: AgentGroup,
+    pub place: AssignmentPlace,
+    pub model_id: Option<uuid::Uuid>,
+    pub model_name: String,
+    pub connector_id: Option<uuid::Uuid>,
+    pub connector_name: String,
+    pub reason: RemovalReason,
+    #[serde(with = "time::serde::rfc3339")]
+    pub removed_at: Timestamp,
+    pub removed_by: Option<UserRef>,
+}
+
+/// `llm_assignment.removals` result: the open removals, newest first, at most 200.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRemovals {
+    pub removals: Vec<AssignmentRemoval>,
+}
+
 /// One group as the admin confirmed it (may differ from the proposal: `hand_picked`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyAssignmentGroup {

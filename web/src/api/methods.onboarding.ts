@@ -16,6 +16,7 @@ export interface OnboardingMethods {
   "llm_models.import": { params: O.ImportModelsParams; result: O.ImportModelsResult };
   "llm_probe.get": { params: T.IdParams; result: O.ProbeRun };
   "llm_connectors.put_back": { params: T.IdParams; result: S.ConnectorHealth };
+  "llm_connectors.clear_failure": { params: T.IdParams; result: S.LlmConnector };
   "llm_models.put_back": { params: T.IdParams; result: S.ModelHealth };
   "llm_models.evaluate": { params: O.EvaluateModelsParams; result: O.EvaluateModelsResult };
   "llm_models.evaluate_missing": { params: NoParams; result: O.EvaluateMissingResult };
@@ -32,6 +33,7 @@ export interface OnboardingMethods {
   "llm_assignment.get": { params: O.AssignmentGetParams; result: O.AssignmentGetResult };
   "llm_assignment.apply": { params: O.ApplyAssignmentParams; result: S.AgentConfigsResponse };
   "llm_assignment.discard": { params: O.DiscardAssignmentParams; result: O.AssignmentProposal };
+  "llm_assignment.removals": { params: NoParams; result: O.AssignmentRemovals };
   "llm_decision_model.set": {
     params: O.SetDecisionModelParams;
     result: O.DecisionModelSummary;
@@ -48,6 +50,7 @@ export const ONBOARDING_METHOD_NAMES = [
   "llm_models.import",
   "llm_probe.get",
   "llm_connectors.put_back",
+  "llm_connectors.clear_failure",
   "llm_models.put_back",
   "llm_models.evaluate",
   "llm_models.evaluate_missing",
@@ -58,6 +61,7 @@ export const ONBOARDING_METHOD_NAMES = [
   "llm_assignment.get",
   "llm_assignment.apply",
   "llm_assignment.discard",
+  "llm_assignment.removals",
   "llm_decision_model.set",
   "projects.profile.get",
   "projects.profile.versions",
