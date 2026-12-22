@@ -46,12 +46,14 @@ pub fn write_tar(root: &Path, dest: &Path) -> anyhow::Result<u64> {
         let ft = meta.file_type();
         if ft.is_dir() {
             header.set_entry_type(tar::EntryType::Directory);
+            // Fixed modes, never copied from the working tree (the broker rewrites them again).
             header.set_mode(0o755);
             header.set_size(0);
             builder.append_data(&mut header, &rel, std::io::empty())?;
         } else if ft.is_symlink() {
             let target = std::fs::read_link(&full)?;
             header.set_entry_type(tar::EntryType::Symlink);
+            // The conventional mode of a link; Linux ignores a symlink's own permissions.
             header.set_mode(0o777);
             header.set_size(0);
             builder.append_link(&mut header, &rel, &target)?;
@@ -105,6 +107,41 @@ mod tests {
         }
         assert!(names.iter().all(|n| !n.contains(".git")), "{names:?}");
         assert!(names.contains(&"src/a.ts".to_owned()));
+        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::remove_file(&out).unwrap();
+    }
+
+    /// Modes in the (untrusted) working tree never reach the tar: setuid/setgid/sticky and
+    /// group/world write are dropped, only "executable or not" survives.
+    #[cfg(unix)]
+    #[test]
+    fn tree_modes_are_not_copied() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("css-tar-modes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("open")).unwrap();
+        let set = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        for (name, mode) in [("setid", 0o6777), ("world", 0o666), ("sticky", 0o1644)] {
+            let p = d.join("open").join(name);
+            std::fs::write(&p, "x").unwrap();
+            set(&p, mode);
+        }
+        set(&d.join("open"), 0o1777);
+        let out = d.with_extension("tar");
+        write_tar(&d, &out).unwrap();
+        let mut ar = tar::Archive::new(std::fs::File::open(&out).unwrap());
+        let mut modes = std::collections::BTreeMap::new();
+        for e in ar.entries().unwrap() {
+            let e = e.unwrap();
+            let name = e.path().unwrap().to_string_lossy().into_owned();
+            modes.insert(name, e.header().mode().unwrap());
+        }
+        assert_eq!(modes["open"], 0o755);
+        assert_eq!(modes["open/setid"], 0o755);
+        assert_eq!(modes["open/world"], 0o644);
+        assert_eq!(modes["open/sticky"], 0o644);
+        set(&d.join("open"), 0o755);
         std::fs::remove_dir_all(&d).unwrap();
         std::fs::remove_file(&out).unwrap();
     }

@@ -1,5 +1,6 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { trimChar } from "@/lib/text";
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
@@ -9,7 +10,7 @@ export function cn(...inputs: ClassValue[]): string {
 export function repoShortName(url: string): string {
   try {
     const u = new URL(url);
-    return u.pathname.replace(/^\/+|\/+$/g, "") || url;
+    return trimChar(u.pathname, "/") || url;
   } catch {
     return url;
   }

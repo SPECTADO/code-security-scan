@@ -145,8 +145,9 @@ export function hasActiveFilters(f: FindingFilters): boolean {
 export function buildQuery(
   projectId: string,
   f: FindingFilters,
-  paging: { page: number; perPage: number } = { page: f.page, perPage: PER_PAGE },
+  paging?: { page: number; perPage: number },
 ): FindingListQuery {
+  const { page, perPage } = paging ?? { page: f.page, perPage: PER_PAGE };
   const outcomes: FindingOutcome[] | undefined =
     f.tab === "open"
       ? ["exploitable", "needs_review", "unverified"]
@@ -157,8 +158,8 @@ export function buildQuery(
     project_id: projectId,
     states: f.states.length ? f.states : TAB_STATES[f.tab],
     sort: f.sort,
-    page: paging.page,
-    per_page: paging.perPage,
+    page,
+    per_page: perPage,
   };
   if (outcomes) q.outcomes = outcomes;
   if (f.tab === "unverified") q.scope = "unverified";

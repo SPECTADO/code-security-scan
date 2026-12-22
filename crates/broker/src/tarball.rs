@@ -106,6 +106,8 @@ fn normalise_path(p: &Path, max: usize) -> Result<Option<PathBuf>, TarError> {
 fn dir_header(uid: u64) -> Header {
     let mut h = Header::new_gnu();
     h.set_entry_type(EntryType::Directory);
+    // Fixed mode, never taken from the archive: owner-writable only (the writable directories
+    // are owned by the sandbox user), traversable by the tools; no setgid/sticky bits.
     h.set_mode(0o755);
     h.set_uid(uid);
     h.set_gid(uid);
@@ -155,6 +157,7 @@ pub fn normalise<R: Read, W: Write>(
         }
         let mut h = Header::new_gnu();
         h.set_entry_type(EntryType::Regular);
+        // A bundled rule file: root-owned and read-only for the sandbox user.
         h.set_mode(0o644);
         h.set_uid(0);
         h.set_gid(0);
@@ -220,6 +223,8 @@ pub fn normalise<R: Read, W: Write>(
                     return Err(TarError::TooLarge);
                 }
                 stats.files += 1;
+                // Only the "executable" fact survives from the untrusted header; the mode is
+                // rebuilt from it, so setuid/setgid/sticky and group/world write never pass.
                 let exec = entry.header().mode().unwrap_or(0) & 0o111 != 0;
                 let mut h = Header::new_gnu();
                 h.set_entry_type(EntryType::Regular);
@@ -246,6 +251,8 @@ pub fn normalise<R: Read, W: Write>(
                 symlinks.insert(path.clone());
                 let mut h = Header::new_gnu();
                 h.set_entry_type(EntryType::Symlink);
+                // The conventional mode of a link: Linux ignores a symlink's own permissions
+                // (access is checked on the target) and Docker's extraction does not chmod links.
                 h.set_mode(0o777);
                 h.set_uid(0);
                 h.set_gid(0);
@@ -391,6 +398,39 @@ mod tests {
             Some("../../etc/passwd"),
             "targets are kept, resolved only in the sandbox"
         );
+    }
+
+    #[test]
+    fn special_and_writable_modes_never_reach_the_tree() {
+        let input = tar(&[
+            ("sticky/", EntryType::Directory, 0o1777, b"", None),
+            ("setgid/", EntryType::Directory, 0o2777, b"", None),
+            ("setgid/tool", EntryType::Regular, 0o2755, b"x", None),
+            ("setgid/both", EntryType::Regular, 0o6777, b"x", None),
+            ("setgid/sticky", EntryType::Regular, 0o1644, b"x", None),
+            ("setgid/world", EntryType::Regular, 0o666, b"x", None),
+            ("setgid/group", EntryType::Regular, 0o620, b"x", None),
+        ]);
+        let (_, list) = run(&input, TarLimits::default()).unwrap();
+        let mode = |p: &str| {
+            list.iter()
+                .find(|e| e.0.trim_end_matches('/') == p)
+                .unwrap_or_else(|| panic!("{p}"))
+                .2
+        };
+        assert_eq!(mode("src/sticky"), 0o755);
+        assert_eq!(mode("src/setgid"), 0o755);
+        assert_eq!(mode("src/setgid/tool"), 0o755);
+        assert_eq!(mode("src/setgid/both"), 0o755);
+        assert_eq!(mode("src/setgid/sticky"), 0o644);
+        assert_eq!(mode("src/setgid/world"), 0o644);
+        assert_eq!(mode("src/setgid/group"), 0o644);
+        for e in &list {
+            assert_eq!(e.2 & 0o7000, 0, "special bit on {}", e.0);
+            if e.1 != EntryType::Symlink {
+                assert_eq!(e.2 & 0o022, 0, "group/world writable {}", e.0);
+            }
+        }
     }
 
     #[test]

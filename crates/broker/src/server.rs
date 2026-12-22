@@ -344,16 +344,15 @@ impl Broker {
         let mut deployment = self.cfg.settings.deployment.clone();
         let mut egress = self.cfg.egress_container.clone();
         if deployment.is_empty() || egress.is_empty() {
-            let host = std::env::var("HOSTNAME")
-                .ok()
-                .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-                .map(|h| h.trim().to_string())
-                .filter(|h| {
-                    !h.is_empty()
-                        && h.bytes().all(|b| {
-                            b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'
-                        })
-                });
+            let host = match std::env::var("HOSTNAME") {
+                Ok(h) => Some(h),
+                Err(_) => tokio::fs::read_to_string("/etc/hostname").await.ok(),
+            };
+            let host = host.map(|h| h.trim().to_string()).filter(|h| {
+                !h.is_empty()
+                    && h.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
+            });
             let project = match host {
                 Some(h) => self
                     .docker
@@ -509,6 +508,8 @@ impl Broker {
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
         h.set_entry_type(tar::EntryType::Directory);
+        // The database directory: writable only by its owner, the sandbox user (the update
+        // step), readable and traversable by the scans that read the database.
         h.set_mode(0o755);
         h.set_uid(tarball::SANDBOX_UID);
         h.set_gid(tarball::SANDBOX_UID);

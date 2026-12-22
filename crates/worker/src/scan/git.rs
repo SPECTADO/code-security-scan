@@ -362,7 +362,9 @@ impl GitSource {
         if !valid_sha(sha) {
             return Err(SourceError::Failed("invalid commit id".into()));
         }
-        std::fs::create_dir_all(dest).map_err(|e| SourceError::Failed(e.to_string()))?;
+        tokio::fs::create_dir_all(dest)
+            .await
+            .map_err(|e| SourceError::Failed(e.to_string()))?;
         let d = dest.to_str().ok_or(SourceError::Failed("path".into()))?;
         run.run(&["init", "-q", d], dest, None, deadline)
             .await
@@ -386,7 +388,7 @@ impl GitSource {
         )
         .await
         .map_err(|e| map_err(e, "checkout"))?;
-        let _ = std::fs::remove_dir_all(dest.join(".git"));
+        let _ = tokio::fs::remove_dir_all(dest.join(".git")).await;
         Ok(())
     }
 
@@ -401,7 +403,8 @@ impl GitSource {
             .run(&["ls-tree", "-r", "-z", "HEAD"], dir, None, deadline)
             .await
             .map_err(|e| map_err(e, "ls-tree"))?;
-        let modules = std::fs::read_to_string(dir.join(".gitmodules"))
+        let modules = tokio::fs::read_to_string(dir.join(".gitmodules"))
+            .await
             .map(|t| parse_gitmodules(&t))
             .unwrap_or_default();
         let mut subs = Vec::new();
@@ -476,7 +479,7 @@ impl SourceProvider for GitSource {
                 return Err(SourceError::Failed("unexpected HEAD".into()));
             }
             let listed = self.submodules(&run, dest, deadline).await?;
-            let _ = std::fs::remove_dir_all(dest.join(".git"));
+            let _ = tokio::fs::remove_dir_all(dest.join(".git")).await;
             let mut rows = Vec::new();
             for (path, sha, url) in listed {
                 let target = url
@@ -501,7 +504,7 @@ impl SourceProvider for GitSource {
                             Some(rel) => {
                                 let sub_url = canonical_url(owner, repo).unwrap_or_default();
                                 let target_dir = dest.join(rel);
-                                let _ = std::fs::remove_dir_all(&target_dir);
+                                let _ = tokio::fs::remove_dir_all(&target_dir).await;
                                 match self
                                     .fetch_commit(
                                         &run,
@@ -515,8 +518,8 @@ impl SourceProvider for GitSource {
                                 {
                                     Ok(()) => SubmoduleStatus::Fetched,
                                     Err(e) => {
-                                        let _ = std::fs::remove_dir_all(&target_dir);
-                                        let _ = std::fs::create_dir_all(&target_dir);
+                                        let _ = tokio::fs::remove_dir_all(&target_dir).await;
+                                        let _ = tokio::fs::create_dir_all(&target_dir).await;
                                         match e {
                                             SourceError::TooLarge(_) => SubmoduleStatus::TooLarge,
                                             SourceError::NotAccessible(_) => {
@@ -544,7 +547,7 @@ impl SourceProvider for GitSource {
             })
         }
         .await;
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = tokio::fs::remove_dir_all(&home).await;
         result
     }
 
@@ -585,14 +588,14 @@ impl SourceProvider for GitSource {
                 let sub_url = canonical_url(o, r)
                     .ok_or_else(|| SourceError::Failed("invalid submodule".into()))?;
                 let target_dir = dest.join(rel);
-                let _ = std::fs::remove_dir_all(&target_dir);
+                let _ = tokio::fs::remove_dir_all(&target_dir).await;
                 self.fetch_commit(&run, &sub_url, sha, &target_dir, watch, deadline)
                     .await?;
             }
             Ok(())
         }
         .await;
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = tokio::fs::remove_dir_all(&home).await;
         result
     }
 }

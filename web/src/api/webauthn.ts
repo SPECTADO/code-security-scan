@@ -1,6 +1,8 @@
 // WebAuthn helpers: the server sends options with base64url binary fields
 // (`{"publicKey": {...}}`, webauthn-rs JSON) and expects the credential back in the same encoding.
 
+import { trimEndChar } from "@/lib/text";
+
 export function b64urlToBuffer(s: string): ArrayBuffer {
   const pad = "=".repeat((4 - (s.length % 4)) % 4);
   const bin = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/"));
@@ -16,7 +18,7 @@ export function bufferToB64url(buf: ArrayBuffer | ArrayBufferView): string {
       : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return trimEndChar(btoa(bin).replace(/\+/g, "-").replace(/\//g, "_"), "=");
 }
 
 /** Passkeys need a secure context (HTTPS, or `localhost`) and browser support. */

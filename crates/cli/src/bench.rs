@@ -174,7 +174,8 @@ async fn score_command(run_dir: &Path, no_db: bool) -> anyhow::Result<()> {
     println!("scan type: {}", raw.scan_kind);
     print!("{}", score::report(&scored.summary));
     let out = run_dir.join("score.json");
-    fs::write(&out, serde_json::to_vec_pretty(&scored.summary)?)
+    tokio::fs::write(&out, serde_json::to_vec_pretty(&scored.summary)?)
+        .await
         .with_context(|| format!("writing {}", out.display()))?;
     println!("\nwrote {}", out.display());
     if no_db {

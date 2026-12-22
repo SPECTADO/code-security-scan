@@ -23,9 +23,11 @@ export function CardHeader({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export function CardTitle({ className, ...props }: ComponentProps<"h3">) {
+export function CardTitle({ className, children, ...props }: ComponentProps<"h3">) {
   return (
-    <h3 className={cn("text-sm leading-6 font-semibold text-foreground", className)} {...props} />
+    <h3 className={cn("text-sm leading-6 font-semibold text-foreground", className)} {...props}>
+      {children}
+    </h3>
   );
 }
 

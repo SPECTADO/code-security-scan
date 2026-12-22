@@ -273,11 +273,10 @@ function seedAccountSessions() {
 // --- helpers ------------------------------------------------------------------------------------
 
 function b64url(buf) {
-  return Buffer.from(buf)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  const s = Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "=") end--;
+  return s.slice(0, end);
 }
 function recoveryCodes() {
   return Array.from(
@@ -1755,9 +1754,10 @@ const METHODS = {
     requireAdmin(u);
     const fields = [];
     if (!p.name) fields.push({ field: "name", reason: "required" });
-    const repo = String(p.repo_url ?? "")
-      .replace(/\/+$/, "")
-      .replace(/\.git$/, "");
+    const rawRepo = String(p.repo_url ?? "");
+    let repoEnd = rawRepo.length;
+    while (repoEnd > 0 && rawRepo[repoEnd - 1] === "/") repoEnd--; // linear, unlike /\/+$/
+    const repo = rawRepo.slice(0, repoEnd).replace(/\.git$/, "");
     if (!/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(repo))
       fields.push({ field: "repo_url", reason: "invalid_format" });
     const slug = (

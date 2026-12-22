@@ -287,4 +287,32 @@ mod tests {
             r#"{"type":"error","error":{"code":"bad_request","message":"invalid message"}}"#
         );
     }
+
+    /// Wire contract of the optional timestamps of responses: the key is always written,
+    /// `null` when empty, and a reader may rely on it. `with = "time::serde::rfc3339::option"`
+    /// without `default` therefore requires the key; the committed wire-contract fixture lists
+    /// these fields as not omittable, and adding `default` would change it.
+    #[test]
+    fn optional_timestamps_are_written_as_null_and_required() {
+        let base = serde_json::json!({
+            "protocol": PROTOCOL,
+            "user_id": uuid::Uuid::nil(),
+            "session_id": uuid::Uuid::nil(),
+            "server_time": "2026-01-01T00:00:00Z",
+            "heartbeat_secs": 25,
+            "limits": {"max_message_bytes": 1, "max_in_flight": 1, "max_subscriptions": 1}
+        });
+        let err = serde_json::from_value::<Hello>(base.clone()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing field `reauthenticated_until`"),
+            "{err}"
+        );
+        let mut with_null = base;
+        with_null["reauthenticated_until"] = serde_json::Value::Null;
+        let hello: Hello = serde_json::from_value(with_null).expect("null");
+        assert_eq!(hello.reauthenticated_until, None);
+        let written = serde_json::to_value(&hello).unwrap();
+        assert_eq!(written["reauthenticated_until"], serde_json::Value::Null);
+    }
 }

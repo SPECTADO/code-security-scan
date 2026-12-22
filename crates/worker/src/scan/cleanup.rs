@@ -33,7 +33,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
         .await?;
         destroyed = Some(id);
     }
-    let _ = std::fs::remove_dir_all(super::source::scratch_dir(env, scan.id));
+    let _ = tokio::fs::remove_dir_all(super::source::scratch_dir(env, scan.id)).await;
     let mut conn = env.pool.acquire().await?;
     let released = scans::release_stale_reservations(&mut conn, scan.id).await?;
     Ok(Outcome::done(json!({

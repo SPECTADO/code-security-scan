@@ -213,8 +213,11 @@ export function CodeBlock({
           </span>
         ) : null}
       </figcaption>
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable code region must be keyboard reachable */}
-      <pre className="overflow-x-auto py-2 font-mono text-[0.8125rem] leading-5" tabIndex={0}>
+      <pre
+        className="overflow-x-auto py-2 font-mono text-[0.8125rem] leading-5"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable code region must be keyboard reachable
+        tabIndex={0} // NOSONAR S6845: reviewed false positive, a scrollable region must be keyboard reachable (WCAG 2.1.1)
+      >
         <code>
           {lines.map((tokens, i) => {
             const n = first + i;

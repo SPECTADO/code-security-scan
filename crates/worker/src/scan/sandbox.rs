@@ -79,7 +79,7 @@ pub async fn run_sandbox_phase(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Re
         .await?;
     }
     let scratch = super::source::scratch_dir(env, scan.id);
-    std::fs::create_dir_all(&scratch)?;
+    tokio::fs::create_dir_all(&scratch).await?;
     let tar_path = scratch.join("source.tar");
     let root2 = root.clone();
     let tp = tar_path.clone();
@@ -88,7 +88,7 @@ pub async fn run_sandbox_phase(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Re
         .context("tar task")??;
     let file = tokio::fs::File::open(&tar_path).await?;
     let res = env.sandbox.upload_source(&id, Box::pin(file)).await;
-    let _ = std::fs::remove_file(&tar_path);
+    let _ = tokio::fs::remove_file(&tar_path).await;
     res.context("uploading the source")?;
     Ok(Outcome::done(json!({"sandbox_id": id, "entries": entries})))
 }

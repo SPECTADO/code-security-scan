@@ -94,7 +94,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: `bootAttempt` is a deliberate re-run trigger (the retry button on the boot error screen)
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    // `void`: the whole body is in try/catch (a failure sets the boot error screen), so it never rejects.
+    void (async () => {
       try {
         const [cfg, setup] = await Promise.all([rest.config(), rest.setupStatus()]);
         const probe = setup.initialized ? await probeSession() : ({ kind: "none" } as const);

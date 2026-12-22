@@ -43,9 +43,11 @@ export function SignInPage() {
     let cancelled = false;
     const ctrl = new AbortController();
     conditionalAbort.current = ctrl;
-    (async () => {
-      if (!(await conditionalMediationAvailable()) || cancelled) return;
+    // `void`: everything is inside try/catch; a failure shows through `setError` (a cancelled
+    // ceremony is silent by design: the user just did not pick a passkey).
+    void (async () => {
       try {
+        if (!(await conditionalMediationAvailable()) || cancelled) return;
         const challenge = await rest.passkeyStart();
         if (cancelled) return;
         const credential = await getAssertion(challenge.options, {

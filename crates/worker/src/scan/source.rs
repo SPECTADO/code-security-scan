@@ -248,7 +248,9 @@ pub async fn root(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<PathBuf> {
         .to_owned();
     let dir = scratch_dir(env, scan.id).join("src");
     let marker = tree_marker(env, scan.id);
-    if std::fs::read_to_string(&marker).ok().as_deref() == Some(expected.as_str()) && dir.is_dir() {
+    if tokio::fs::read_to_string(&marker).await.ok().as_deref() == Some(expected.as_str())
+        && tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir())
+    {
         *guard = Some(dir.clone());
         return Ok(dir);
     }
@@ -259,8 +261,8 @@ pub async fn root(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<PathBuf> {
         .context("the scan has no commit yet")?;
     let req = request_for(env, &project, scan).await?;
     let subs = scans::submodules(&env.pool, scan.id).await?;
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    tokio::fs::create_dir_all(&dir).await?;
     env.sources
         .fetch_pinned(&req, &commit, &subs, &dir)
         .await
@@ -270,7 +272,7 @@ pub async fn root(env: &ScanEnv, scan: &ScanRow) -> anyhow::Result<PathBuf> {
         stats.hash == expected,
         "the pinned commit does not match the recorded tree hash"
     );
-    std::fs::write(&marker, &expected)?;
+    tokio::fs::write(&marker, &expected).await?;
     *guard = Some(dir.clone());
     Ok(dir)
 }
@@ -306,20 +308,26 @@ async fn request_for(
 
 /// Deletes this replica's copies of scans that are no longer queued or running (§ 6.3).
 pub async fn sweep_copies(env: &ScanEnv) -> anyhow::Result<usize> {
-    let Ok(read) = std::fs::read_dir(&env.cfg.scratch_dir) else {
+    let Ok(mut read) = tokio::fs::read_dir(&env.cfg.scratch_dir).await else {
         return Ok(0);
     };
-    let ids: Vec<Uuid> = read
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()))
-        .collect();
+    let mut ids: Vec<Uuid> = Vec::new();
+    // Like std's iterator, the listing ends at the first error.
+    while let Ok(Some(e)) = read.next_entry().await {
+        if let Some(id) = e.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) {
+            ids.push(id);
+        }
+    }
     if ids.is_empty() {
         return Ok(0);
     }
     let active = scans::active_among(&env.pool, &ids).await?;
     let mut removed = 0;
     for id in ids.into_iter().filter(|i| !active.contains(i)) {
-        if std::fs::remove_dir_all(scratch_dir(env, id)).is_ok() {
+        if tokio::fs::remove_dir_all(scratch_dir(env, id))
+            .await
+            .is_ok()
+        {
             removed += 1;
         }
         env.runtime.forget(id);
@@ -500,9 +508,9 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     };
     let base = scratch_dir(env, scan.id);
     let dir = base.join("src");
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_file(tree_marker(env, scan.id));
-    std::fs::create_dir_all(&dir)?;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    let _ = tokio::fs::remove_file(tree_marker(env, scan.id)).await;
+    tokio::fs::create_dir_all(&dir).await?;
     if let Some(p) = pinned {
         return fetch_pinned_tree(env, scan, &project, anonymous, &req, &dir, p).await;
     }
@@ -545,7 +553,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             ));
         }
     };
-    std::fs::write(tree_marker(env, scan.id), &stats.hash)?;
+    tokio::fs::write(tree_marker(env, scan.id), &stats.hash).await?;
     let mut conn = env.pool.acquire().await?;
     scans::set_commit(&mut conn, scan.id, &fetched.commit_sha).await?;
     scans::record_submodules(&mut conn, scan.id, &fetched.submodules).await?;
@@ -657,7 +665,7 @@ async fn fetch_pinned_tree(
         tracing::warn!(scan_id = %scan.id, "the pinned commit's tree differs from the earlier scan's");
         return Ok(commit_unavailable());
     }
-    std::fs::write(tree_marker(env, scan.id), &stats.hash)?;
+    tokio::fs::write(tree_marker(env, scan.id), &stats.hash).await?;
     let mut conn = env.pool.acquire().await?;
     scans::set_commit(&mut conn, scan.id, &p.commit_sha).await?;
     scans::record_submodules(&mut conn, scan.id, &p.submodules).await?;

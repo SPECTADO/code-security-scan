@@ -1,6 +1,8 @@
 // Money and number text helpers. Money is stored as integer micro-USD (1 USD = 1,000,000); the UI
 // never goes through floating point: decimal text is split and padded as a string.
 
+import { groupThousands, trimEndChar } from "@/lib/text";
+
 const DECIMAL = /^\d{1,12}(?:[.,]\d{1,6})?$/;
 
 /** `"20"`, `"0.5"`, `"3,25"` -> micro-USD; `null` for an empty text; `"invalid"` otherwise. */
@@ -16,9 +18,7 @@ export function parseUsd(text: string): number | null | "invalid" {
 export function microsToText(micros: number | null | undefined): string {
   if (micros === null || micros === undefined) return "";
   const whole = Math.floor(micros / 1_000_000);
-  const frac = String(micros % 1_000_000)
-    .padStart(6, "0")
-    .replace(/0+$/, "");
+  const frac = trimEndChar(String(micros % 1_000_000).padStart(6, "0"), "0");
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
@@ -28,7 +28,7 @@ export function formatUsd(micros: number, locale = "en"): string {
   const [whole = "0", frac = ""] = text.split(".");
   const decimals = frac.padEnd(2, "0");
   const sep = locale === "cs" ? "," : ".";
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f");
+  const grouped = groupThousands(whole, "\u202f");
   return `$${grouped}${sep}${decimals}`;
 }
 

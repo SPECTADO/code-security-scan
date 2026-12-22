@@ -73,7 +73,8 @@ async fn collect() -> Vec<Check> {
 }
 
 async fn broker_report(url: &str, token_file: &str) -> anyhow::Result<Value> {
-    let token = std::fs::read_to_string(token_file)
+    let token = tokio::fs::read_to_string(token_file)
+        .await
         .with_context(|| format!("reading BROKER_TOKEN_FILE {token_file}"))?;
     let token = token.trim();
     let (status, body) = get(url, "/v1/doctor", Some(token)).await?;

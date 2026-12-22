@@ -59,7 +59,7 @@ pub async fn run(opts: RunOptions) -> anyhow::Result<PathBuf> {
     if !suite.profiles.is_empty() && !suite.profiles.iter().any(|p| p.name == opts.profile) {
         bail!("profile {:?} is not a profile of the suite", opts.profile);
     }
-    let suite_path = std::fs::canonicalize(&opts.suite)?;
+    let suite_path = tokio::fs::canonicalize(&opts.suite).await?;
     let base = suite_path
         .parent()
         .context("suite file has no directory")?
@@ -168,9 +168,12 @@ pub async fn run(opts: RunOptions) -> anyhow::Result<PathBuf> {
         .format(&time::format_description::well_known::Rfc3339)?
         .replace(':', "-");
     let dir = out.join(format!("{stamp}-{}", sanitise(&opts.profile)));
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("raw.json");
-    std::fs::write(&path, serde_json::to_vec_pretty(&raw)?)
+    tokio::fs::write(&path, serde_json::to_vec_pretty(&raw)?)
+        .await
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(dir)
 }
