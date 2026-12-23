@@ -50,6 +50,9 @@ pub enum VerdictEffect {
     /// Close as `fixed` (Critic evidence attached), subject to the isolated test fix check
     /// ([`fix_check`]).
     Fixed,
+    /// ADR 0058: the verification of an open finding failed technically, so there is no new
+    /// verdict: outcome, level, facts and severity stay as they are.
+    Keep,
     /// ADR 0043: the Critic refuted an **unverified** `new` finding (reported by an analyser
     /// only): the scanner closes it as `false_positive` (`lifecycle::check_dismissal`).
     Dismiss,
@@ -73,6 +76,8 @@ fn verified(outcome: FindingOutcome) -> VerdictEffect {
 
 /// The table of § 11.3 (`existing = None` for a new candidate).
 ///
+/// - A technical failure on an open finding keeps the earlier verdict (ADR 0058), except
+///   `protected`: that is the one outcome that reads as safe, so it goes to `needs_review`.
 /// - An existing `fixed` finding found again is judged like a new candidate: `Set` means it is
 ///   reopened as a regression (`lifecycle`: `fixed -> new` by the scanner), `Reject` leaves it
 ///   closed.
@@ -91,6 +96,11 @@ pub fn effect(result: CriticResult, existing: Option<Existing>) -> FindingsResul
         }
     };
     Ok(match result {
+        CriticResult::Failed | CriticResult::IterationLimit
+            if reexamined.is_some_and(|e| e.outcome != FindingOutcome::Protected) =>
+        {
+            VerdictEffect::Keep
+        }
         CriticResult::Exploitable => verified(FindingOutcome::Exploitable),
         CriticResult::Protected => verified(FindingOutcome::Protected),
         CriticResult::Undecided => needs_review(NeedsReviewReason::CriticUndecided),
@@ -334,13 +344,18 @@ mod tests {
                             r == CriticResult::Refuted { fixed: Some(true) } && code_changed,
                             "{r:?} {code_changed}"
                         );
-                        // Technical failures are never safe.
-                        if matches!(
-                            r,
-                            CriticResult::Failed
-                                | CriticResult::IterationLimit
-                                | CriticResult::Undecided
-                        ) {
+                        // Technical failures are never safe: the verdict stays, and `protected`
+                        // is not trusted any more (ADR 0058).
+                        let failed =
+                            matches!(r, CriticResult::Failed | CriticResult::IterationLimit);
+                        assert_eq!(
+                            e == VerdictEffect::Keep,
+                            failed && outcome != FindingOutcome::Protected,
+                            "{r:?} {outcome}"
+                        );
+                        if r == CriticResult::Undecided
+                            || (failed && outcome == FindingOutcome::Protected)
+                        {
                             assert!(matches!(
                                 e,
                                 VerdictEffect::Set {
@@ -373,8 +388,8 @@ mod tests {
     }
 
     /// ADR 0043: a refuted unverified finding nobody decided on is dismissed (never fixed
-    /// without a code change); every other verdict makes it a regular finding, never
-    /// `unverified` again; a confirmed one is treated like any verified finding.
+    /// without a code change); a failed verification leaves it unverified (ADR 0058); every other
+    /// verdict makes it a regular finding, never `unverified` again; a confirmed one is treated like any verified finding.
     #[test]
     fn unverified_findings_are_verified_or_dismissed() {
         for r in all_results() {
@@ -388,6 +403,9 @@ mod tests {
                         } else {
                             assert_eq!(e, VerdictEffect::Dismiss, "{r:?} {code_changed}");
                         }
+                    }
+                    CriticResult::Failed | CriticResult::IterationLimit => {
+                        assert_eq!(e, VerdictEffect::Keep);
                     }
                     _ => assert!(matches!(e, VerdictEffect::Set { outcome, .. }
                         if outcome != FindingOutcome::Unverified)),

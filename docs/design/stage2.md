@@ -642,9 +642,9 @@ cache read, cache write, provider cost if given).
 
 | adapter | endpoint | notes |
 |---|---|---|
-| `openai_compat` | `POST {base}/chat/completions` | OpenAI, OpenRouter, Gemini's OpenAI endpoint, vLLM, LiteLLM. `max_completion_tokens` (fallback `max_tokens` when the model config says so), `tools` + `tool_choice`, `response_format: json_schema` (strict) when `supports_json_schema`, else `json_object` + local validation. `seed` and `temperature: 0` only when the model's flags allow. OpenRouter `usage.cost` recorded as provider cost. |
+| `openai_compat` | `POST {base}/chat/completions` | OpenAI, OpenRouter, Gemini's OpenAI endpoint, vLLM, LiteLLM. `max_completion_tokens` (fallback `max_tokens` when the model config says so), `tools` + `tool_choice`, `response_format: json_schema` (strict) when `supports_json_schema`, else `json_object` with the schema stated in the system prompt (ADR 0058) + local validation. `seed` and `temperature: 0` only when the model's flags allow. OpenRouter `usage.cost` recorded as provider cost. |
 | `anthropic` | `POST {base}/v1/messages` | `anthropic-version` pinned per connector. Two versions are current (checked 2026-12-19 against Anthropic's API-version migration guide): `2023-06-01` and `2026-10-21`; on `2026-10-21` a request carrying `temperature`, `top_p` or `top_k` is rejected with 400 on **every** model, and Claude 4.7 and later models accept only default sampling values on either version. The adapter therefore sends no sampling parameters on this connector unless the model flag allows (only older models on `2023-06-01`), and Anthropic offers no `seed`: on current Claude models D6's "temperature 0 and fixed seed where the provider supports it" resolves to "not supported", recorded per call (`temperature_applied = seed_applied = false`); stability comes from the verdict cache and re-examination rules (§ 14). Structured output via `output_config.format = {type: json_schema, ...}`; parse only on `stop_reason = end_turn`, treat `refusal` (check `stop_details`) as a refusal (fallback, § 4.4). Tools with `tool_choice: auto` only: forced `any`/`tool` returns 400 on current models (Opus 5.5, Sonnet 5.5); tool definitions use `strict: true`. Prompt caching: one explicit breakpoint after the system prompt and the shared scan context (threat model, app map), since every task of a scan repeats them. |
-| `ollama` | `POST {base}/api/chat` (native) | Native API because it supports `options.num_ctx` (the OpenAI layer cannot set it, and Ollama truncates silently), `options.seed`, `options.temperature`, `format` = JSON Schema and native tools. `num_ctx` is always sent, equal to the model's configured context. |
+| `ollama` | `POST {base}/api/chat` (native) | Native API because it supports `options.num_ctx` (the OpenAI layer cannot set it, and Ollama truncates silently), `options.seed`, `options.temperature`, `format` = JSON Schema and native tools. `format` is never sent together with tools: it would stop the model from calling them; the schema is then stated in the system prompt (ADR 0058). `num_ctx` is always sent, equal to the model's configured context. |
 | `systemone` | `POST {base}{systemone_path}` | Decision engine (§ 18). Tolerant response parser; refusal, a missing answer or an unexpected type fail closed. |
 
 No streaming in stage 2: every call is a single request with a bounded `max_output_tokens`
@@ -689,7 +689,8 @@ task-level error, which the Critic treats fail-safe (§ 11.5). Off-enum values a
   `scans.config_snapshot.llm_unreachable` (sorted, distinct ids), so other worker replicas open the
   same circuits before their first call. A task whose every model is behind an open circuit is not
   retried: a hunt task fails (`tasks_failed` with the reason `llm unreachable`), a Critic or
-  re-examination task records `needs_review` (`verification_failed`, fail-safe, D3), as for any
+  re-examination task records `needs_review` (`verification_failed`, fail-safe, D3; an open finding keeps its
+  verdict, ADR 0058), as for any
   failed verification. The scan
   ends `partial` with the reason `llm_unreachable` and lists the connectors in
   `summary.llm_unreachable_connectors`. The breaker is per scan and per replica in memory; it is not
@@ -1694,7 +1695,7 @@ fixed (re-examination only): true | false | unknown
 | `protected` | finding created: outcome `protected`, level `critic`, controls stored | outcome `protected` (shown apart, lowered severity) |
 | `refuted` | not a finding; candidate `rejected` (listed in the scan detail, kept for the benchmark and audit) | if `fixed = true` **and** the code changed since the last verification (the code context fingerprint over the finding's frozen unit set differs, § 14.2, or a unit of that set is gone): state `fixed` (closed, Critic evidence attached); otherwise `needs_review` with `critic_undecided` (a refutation of a previously verified finding is not trusted on its own, and "fixed" without any code change, e.g. after a threat model or prompt change invalidated the cache, is a changed opinion, not a fix). Exception: an open `new` finding with outcome `unverified` (only the analysers reported it, § 6.9) is dismissed as `false_positive` with the Critic's reason (`fixed` with changed code: state `fixed`) |
 | `undecided` | finding created: outcome `needs_review`, level `code_only`, reason and note | outcome `needs_review` |
-| task failed (all models failed, schema invalid twice, iteration cap) | finding created: `needs_review` with `verification_failed` or `iteration_limit` | `needs_review` with the same reason |
+| task failed (all models failed, schema invalid twice, iteration cap) | finding created: `needs_review` with `verification_failed` or `iteration_limit` | no new verdict: outcome, facts and severity stay; only `protected` becomes `needs_review` with the same reason, keeping its facts (ADR 0058). The re-examination task is `failed`, so the scan ends `partial` |
 
 Fail-safe rule (OpenAnt idea): no technical failure ever reads as "safe" or "fixed". The one
 exception is the budget: candidates the Critic never got to are not findings (D6), they are listed
@@ -5311,7 +5312,8 @@ refusal rule:
 
 - A task whose every model is behind an open circuit fails without a call, like today's
   `llm unreachable`, with the reason `llm refused`; a Critic or re-examination task records
-  `needs_review` (`verification_failed`, fail-safe, D3). Hunter tasks of a group none of whose
+  `needs_review` (`verification_failed`, fail-safe, D3; an open finding keeps its verdict,
+  ADR 0058). Hunter tasks of a group none of whose
   models is left are not dispatched any more: the dispatcher marks the remaining queued Hunter
   tasks `failed` with the same reason in one statement (no call, no reservation), so the scan
   reaches finalise in seconds instead of working through thousands of tasks. Critic,
@@ -5897,7 +5899,7 @@ the cache is unchanged.
   before dispatching (replacing `groups_without_models` over the breaker) and, as in § 33.6, fails
   the queued Hunter tasks of an exhausted group in one statement; Critic, re-examination and
   control re-check tasks still run, get `OutOfRotation` without a call, and record `needs_review`
-  (`verification_failed`, fail-safe, D3). A task that ends in `OutOfRotation` fails with the note
+  (`verification_failed`, fail-safe, D3; an open finding keeps its verdict, ADR 0058). A task that ends in `OutOfRotation` fails with the note
   `llm refused` (hard class) or `llm unreachable` (soft class). Each exhausted group writes one
   `group_exhausted` event (§ 34.17).
 - **Scan end.** Finalise adds the existing partial reasons from the scan's `group_exhausted`

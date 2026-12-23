@@ -2,6 +2,10 @@
 //! 2026-12-20). The native API is used because it takes `options.num_ctx` (always sent, equal
 //! to the model's configured context: Ollama otherwise truncates silently), `options.seed`,
 //! `options.temperature`, `format` as a JSON Schema and native tools. `stream: false`.
+//!
+//! `format` and `tools` are never sent together (ADR 0058): Ollama constrains the whole answer to
+//! `format`, so the model cannot emit a native tool call and writes it as JSON text instead. A
+//! request with tools states the schema in the system prompt; the client validates the answer.
 
 use std::sync::Arc;
 
@@ -13,6 +17,7 @@ use super::{
 };
 use crate::connector::{Connector, ModelSpec, SEED};
 use crate::secret::ApiKey;
+use crate::strict_schema;
 use crate::{
     CallContext, Capabilities, ChatModel, ChatRequest, ChatResponse, ContentBlock, LlmError, Role,
     StopReason, Usage,
@@ -41,6 +46,7 @@ fn tool_name_of<'a>(req: &'a ChatRequest, id: &str) -> Option<&'a str> {
 }
 
 /// The request body; `plain`: `format: "json"` instead of the schema (plain mode, § 35.5).
+/// With tools no `format` is sent at all.
 /// Ollama compiles the schema locally and has no known size refusal; plain mode is reached only
 /// if a server answers with one of [`crate::strict_schema`]'s phrases.
 pub(crate) fn build_request(
@@ -49,8 +55,15 @@ pub(crate) fn build_request(
     plain: bool,
 ) -> (Value, bool, bool) {
     let mut messages = Vec::new();
-    if !req.system.is_empty() {
-        messages.push(json!({"role": "system", "content": req.system}));
+    // In plain mode the client has already put the schema into the system prompt.
+    let system = match &req.output_schema {
+        Some(schema) if !req.tools.is_empty() && !plain => {
+            strict_schema::with_schema_note(&req.system, schema)
+        }
+        _ => req.system.clone(),
+    };
+    if !system.is_empty() {
+        messages.push(json!({"role": "system", "content": system}));
     }
     for m in &req.messages {
         match m.role {
@@ -137,7 +150,9 @@ pub(crate) fn build_request(
             .collect();
         body.insert("tools".into(), Value::Array(tools));
     }
-    if let Some(schema) = &req.output_schema {
+    if let Some(schema) = &req.output_schema
+        && req.tools.is_empty()
+    {
         body.insert(
             "format".into(),
             if caps.json_schema && !plain {

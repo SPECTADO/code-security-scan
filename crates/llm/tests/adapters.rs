@@ -819,3 +819,90 @@ async fn keys_never_appear_in_errors_or_debug_output() {
     assert_no_key(&e);
     assert_no_key(&rec.calls());
 }
+
+// ------------------------------------------------------------------------------------------
+// A schema that no provider enforces (ADR 0058)
+// ------------------------------------------------------------------------------------------
+
+fn read_file_tool() -> llm::ToolDefinition {
+    llm::ToolDefinition {
+        name: "read_file".into(),
+        description: "Reads a file".into(),
+        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+    }
+}
+
+fn system_text(body: &Value) -> String {
+    let first = &body["messages"][0];
+    assert_eq!(first["role"], "system");
+    first["content"].as_str().unwrap().to_owned()
+}
+
+/// Ollama constrains the whole answer to `format`, so with tools it must not be sent: the model
+/// would write the tool call as JSON text. The prompt states the schema instead, once.
+#[tokio::test]
+async fn ollama_never_sends_format_with_tools() {
+    for json_schema in [true, false] {
+        let server = FakeServer::start(vec![Answer::json(
+            200,
+            ollama_ok(r#"{"verdict":"refuted"}"#),
+        )])
+        .await;
+        let h = handle(LlmConnectorKind::Ollama, &server);
+        let client = client_for(
+            resolved(&h, "m", caps(json_schema)),
+            Arc::new(InMemoryBudget::new(1_000_000_000, None)),
+            Arc::new(Recorder::default()),
+        )
+        .await;
+        let mut req = request(Some(verdict_schema()));
+        req.tools = vec![read_file_tool()];
+        client.run(AgentGroup::Critic, req).await.unwrap();
+        let body = &server.requests()[0].body;
+        assert!(body.get("format").is_none(), "json_schema={json_schema}");
+        assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+        let schema = verdict_schema().to_string();
+        assert_eq!(
+            system_text(body).matches(&schema).count(),
+            1,
+            "json_schema={json_schema}"
+        );
+    }
+}
+
+/// A model without schema support is told the schema in the prompt, also in the repair turn.
+#[tokio::test]
+async fn a_model_without_schema_support_is_told_the_schema() {
+    let schema = verdict_schema().to_string();
+    for kind in [LlmConnectorKind::Ollama, LlmConnectorKind::OpenaiCompat] {
+        let ok = |c: &str| match kind {
+            LlmConnectorKind::Ollama => ollama_ok(c),
+            _ => openai_ok(c),
+        };
+        let server = FakeServer::start(vec![
+            Answer::json(200, ok(r#"{"name":"search_code","args":{}}"#)),
+            Answer::json(200, ok(r#"{"verdict":"refuted"}"#)),
+        ])
+        .await;
+        let h = handle(kind, &server);
+        let client = client_for(
+            resolved(&h, "m", caps(false)),
+            Arc::new(InMemoryBudget::new(1_000_000_000, None)),
+            Arc::new(Recorder::default()),
+        )
+        .await;
+        client
+            .run(AgentGroup::Critic, request(Some(verdict_schema())))
+            .await
+            .unwrap();
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        for r in &reqs {
+            assert_eq!(system_text(&r.body).matches(&schema).count(), 1);
+        }
+        match kind {
+            LlmConnectorKind::Ollama => assert_eq!(reqs[0].body["format"], "json"),
+            _ => assert_eq!(reqs[0].body["response_format"]["type"], "json_object"),
+        }
+    }
+}

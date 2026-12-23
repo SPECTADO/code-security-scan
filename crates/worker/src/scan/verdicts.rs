@@ -296,6 +296,9 @@ pub enum Applied {
     /// A quick scan would have closed a finding its analysers do not cover: left unchanged
     /// (ADR 0040, D6).
     Kept(Uuid),
+    /// The verification of an open finding failed technically: its verdict and severity are
+    /// unchanged (ADR 0058).
+    NotVerified(Uuid),
     /// An unverified finding the Critic refuted, closed as a false positive (ADR 0043).
     Dismissed(Uuid),
 }
@@ -339,6 +342,12 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let applied = match effect {
         VerdictEffect::Reject => Applied::Rejected,
+        VerdictEffect::Keep => {
+            let f = a.existing.as_ref().expect("keep needs a finding");
+            tracing::warn!(scan_id = %a.scan.id, finding_id = %f.id, "verification failed; the finding keeps its earlier verdict");
+            frepo::mark_seen(&mut tx, f.id, a.scan.id, &a.entry_points, false).await?;
+            Applied::NotVerified(f.id)
+        }
         VerdictEffect::Fixed
             if matches!(
                 a.scan.kind,
@@ -403,9 +412,17 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
             needs_review_reason,
             level,
         } => {
-            let facts = out
-                .and_then(|o| o.facts.clone())
-                .unwrap_or_else(default_facts);
+            // A failed verification of an open finding (only `protected` gets here, ADR 0058) has
+            // nothing to replace the stored facts, path, evidence and context with.
+            let carried = a
+                .existing
+                .as_ref()
+                .filter(|f| out.is_none() && f.state != FindingState::Fixed);
+            let facts = match carried {
+                Some(f) => serde_json::from_value(f.facts.clone()).ok(),
+                None => out.and_then(|o| o.facts.clone()),
+            }
+            .unwrap_or_else(default_facts);
             let computed = severity::compute(&facts)?;
             let effective = severity::effective(computed, outcome, None)?;
             let (vector, score) = cvss::of_facts(&facts)?;
@@ -430,8 +447,10 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
                 exploit_path: out
                     .and_then(|o| o.exploit_path.as_ref())
                     .map(|p| serde_json::to_value(p).map(|v| m.mask_json(&v)))
-                    .transpose()?,
-                code_context_fingerprint: ctx_now.clone(),
+                    .transpose()?
+                    .or_else(|| carried.and_then(|f| f.exploit_path.clone())),
+                code_context_fingerprint: carried
+                    .map_or_else(|| ctx_now.clone(), |f| f.code_context_fingerprint.clone()),
                 context_unit_refs: frozen.clone(),
                 scan_id: a.scan.id,
                 // A Critic verdict always sets the severity by the fixed rule (ADR 0029); it
@@ -505,18 +524,20 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
                 }
             };
             frepo::mark_seen(&mut tx, id, a.scan.id, &a.entry_points, true).await?;
-            let rows = super::evidence::of_path(
-                a.root,
-                out.and_then(|o| o.exploit_path.as_ref()),
-                (
-                    &a.claim.location.file_path,
-                    a.claim.location.start_line,
-                    a.claim.location.end_line,
-                ),
-                a.scan.commit_sha.as_deref(),
-                m,
-            );
-            frepo::replace_evidence(&mut tx, id, a.scan.id, &rows).await?;
+            if carried.is_none() {
+                let rows = super::evidence::of_path(
+                    a.root,
+                    out.and_then(|o| o.exploit_path.as_ref()),
+                    (
+                        &a.claim.location.file_path,
+                        a.claim.location.start_line,
+                        a.claim.location.end_line,
+                    ),
+                    a.scan.commit_sha.as_deref(),
+                    m,
+                );
+                frepo::replace_evidence(&mut tx, id, a.scan.id, &rows).await?;
+            }
             if outcome == FindingOutcome::Protected
                 && let Some(o) = out
             {
@@ -556,6 +577,7 @@ pub async fn apply(env: &ScanEnv, a: Apply<'_>) -> anyhow::Result<Applied> {
     let event = match &applied {
         Applied::Created(id) => Some((ev::FINDING_CREATED, *id)),
         Applied::Updated(id)
+        | Applied::NotVerified(id)
         | Applied::Fixed(id)
         | Applied::Regression(id)
         | Applied::Dismissed(id) => Some((ev::FINDING_UPDATED, *id)),
@@ -664,6 +686,9 @@ pub fn applied_json(a: &Applied) -> Value {
         Applied::Fixed(id) => json!({"effect": "fixed", "finding_id": id}),
         Applied::Regression(id) => json!({"effect": "regression", "finding_id": id}),
         Applied::Kept(id) => json!({"effect": "kept", "reason": "not_covered", "finding_id": id}),
+        Applied::NotVerified(id) => {
+            json!({"effect": "kept", "reason": "verification_failed", "finding_id": id})
+        }
         Applied::Dismissed(id) => json!({"effect": "dismissed", "finding_id": id}),
     }
 }

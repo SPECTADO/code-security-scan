@@ -616,6 +616,7 @@ mod tests {
                                 assert_eq!(v, Verdict::Refuted);
                                 assert!(e.is_some_and(|e| e.outcome == FindingOutcome::Unverified));
                             }
+                            VerdictEffect::Keep => panic!("a verdict is never dropped"),
                             VerdictEffect::Fixed => {
                                 assert_eq!(v, Verdict::Refuted);
                                 assert_eq!(f, Some(true));
@@ -653,6 +654,12 @@ mod tests {
         ] {
             for e in &existing {
                 let eff = effect(failed_result(&err), *e).unwrap();
+                if e.is_some_and(|e| {
+                    e.state != FindingState::Fixed && e.outcome != FindingOutcome::Protected
+                }) {
+                    assert_eq!(eff, VerdictEffect::Keep, "{err:?}");
+                    continue;
+                }
                 assert!(
                     matches!(
                         eff,

@@ -463,6 +463,79 @@ async fn reverify_scan_rechecks_one_finding() {
     db.drop_db().await;
 }
 
+/// ADR 0058: a Critic that gives no usable answer changes neither the verdict nor the severity of
+/// an open finding; only `protected`, which reads as safe, goes to `needs_review`. The scan says
+/// that the task failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_reexamination_keeps_the_earlier_verdict() {
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    let models = Arc::new(FakeModels::new());
+    let script = Arc::new(Script::default());
+    let h = harness(&db, &fixture, models, script.clone());
+    let project = seed_project(&db, "app", "public").await;
+    let scan = start_scan(&db, project, None).await;
+    drive(&db, &h, "w1", scan, None, &no_hook).await;
+    script.critic_fails.store(true, Ordering::SeqCst);
+
+    // The job is retried twice before the failure counts; do not wait for the backoff.
+    let pool = db.pool.clone();
+    let hurry = tokio::spawn(async move {
+        loop {
+            let _ = sqlx::query(
+                "UPDATE jobs SET run_at = now() WHERE status = 'queued' AND run_at > now()",
+            )
+            .execute(&pool)
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+
+    let verdict = async || -> (Uuid, String, serde_json::Value, Option<Uuid>) {
+        sqlx::query_as(
+            "SELECT id, outcome, jsonb_build_array(severity, computed_severity, level, facts, \
+               exploit_path, code_context_fingerprint), last_verified_scan_id \
+             FROM findings WHERE project_id = $1",
+        )
+        .bind(project)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = verdict().await;
+    assert_eq!(before.1, "exploitable");
+    let reverify = async || {
+        let s = settings(&db, project).await;
+        let new = NewScan::reverify(project, before.0, None, None, &s);
+        let id = {
+            let mut c = db.pool.acquire().await.unwrap();
+            scans::create(&mut c, &new).await.unwrap().id
+        };
+        drive(&db, &h, "w1", id, None, &no_hook).await;
+        id
+    };
+
+    let rv = reverify().await;
+    assert_eq!(verdict().await, before);
+    let (status, partial, _, _) = scan_end(&db, rv).await;
+    assert_eq!(status, "partial");
+    assert!(partial.contains(&"tasks_failed".to_owned()), "{partial:?}");
+
+    sqlx::query("UPDATE findings SET outcome = 'protected' WHERE id = $1")
+        .bind(before.0)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    reverify().await;
+    let after = verdict().await;
+    assert_eq!(after.1, "needs_review");
+    assert_eq!(after.2[3], before.2[3], "the facts stay");
+    hurry.abort();
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_anonymous_repository_that_turned_private_fails_at_scan_start() {
     let db = db_or_skip!();

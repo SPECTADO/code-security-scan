@@ -858,6 +858,8 @@ struct Script {
     reexamine_fixed: std::sync::atomic::AtomicBool,
     /// Every Critic call refutes (not a real flaw, nothing fixed).
     refute_all: std::sync::atomic::AtomicBool,
+    /// Every Critic call fails: the model's output does not match the schema.
+    critic_fails: std::sync::atomic::AtomicBool,
     /// Targeted scans: the question tasks asked (check id, target units), in call order.
     pack_hunts: Mutex<Vec<(String, Vec<String>)>>,
     /// Targeted scans: check id -> the CWE the fake Hunter answers with (one candidate in
@@ -1084,6 +1086,9 @@ impl Agents for FakeAgents {
         input: CriticInput,
     ) -> Result<CriticOutput, AgentError> {
         self.call(cx, llm, AgentGroup::Critic, "critic").await?;
+        if self.script.critic_fails.load(Ordering::SeqCst) {
+            return Err(AgentError::Llm(llm::LlmError::SchemaInvalid("x".into())));
+        }
         if self.script.refute_all.load(Ordering::SeqCst) {
             return Ok(CriticOutput {
                 verdict: Verdict::Refuted,

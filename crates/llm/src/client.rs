@@ -888,7 +888,9 @@ impl Inner {
         // § 35.5: plain mode from the start when this (connector, model, schema) refused strict
         // mode before in this process.
         let key = strict_schema::Key::of(m.connector_id, &m.model_name, &req);
-        let mut plain = key.as_ref().is_some_and(strict_schema::is_refused);
+        // ADR 0058: also for a model that cannot enforce a schema; the prompt must state it then.
+        let mut plain = (req.output_schema.is_some() && !m.capabilities.json_schema)
+            || key.as_ref().is_some_and(strict_schema::is_refused);
         loop {
             attempt += 1;
             let was_trial = meta.trial.is_trial();

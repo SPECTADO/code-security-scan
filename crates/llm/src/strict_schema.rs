@@ -18,6 +18,9 @@
 //!   ([`crate::ChatModel::complete_plain`]: no provider-side schema enforcement, non-strict
 //!   tools, the schema stated in the system prompt by [`plain_request`]) and validates locally
 //!   as always.
+//! - A model without the `json_schema` flag has no enforcement to lose, so its calls with an
+//!   output schema use plain mode from the start (ADR 0058): otherwise nothing would tell it the
+//!   shape of the answer.
 //! - [`remember`] keeps, per process, which `(connector, model, schema identity)` refused strict
 //!   mode, so later calls go to plain mode at once. The memory is bounded
 //!   ([`MAX_ENTRIES`]; when full it starts over) and shared by every task of the worker; a
@@ -122,21 +125,31 @@ pub fn remember(key: Key) -> bool {
     m.insert(key)
 }
 
+/// The output schema stated as an instruction, for a request whose schema no provider enforces.
+pub fn schema_note(schema: &serde_json::Value) -> String {
+    format!(
+        "Output format: reply with only one JSON value and no other text. It must match \
+         this JSON Schema exactly (every listed property present, null where allowed):\n{schema}"
+    )
+}
+
+/// `system` with [`schema_note`] at the end.
+pub fn with_schema_note(system: &str, schema: &serde_json::Value) -> String {
+    let note = schema_note(schema);
+    if system.is_empty() {
+        note
+    } else {
+        format!("{system}\n\n{note}")
+    }
+}
+
 /// The request of plain mode: the output schema (if any) stated at the end of the system
 /// prompt, so a model without provider-side enforcement knows the shape. Messages, tools and
 /// the schema used for local validation stay as they are.
 pub fn plain_request(req: &ChatRequest) -> ChatRequest {
     let mut r = req.clone();
     if let Some(schema) = &req.output_schema {
-        let note = format!(
-            "Output format: reply with only one JSON value and no other text. It must match \
-             this JSON Schema exactly (every listed property present, null where allowed):\n{schema}"
-        );
-        if r.system.is_empty() {
-            r.system = note;
-        } else {
-            r.system = format!("{}\n\n{note}", r.system);
-        }
+        r.system = with_schema_note(&r.system, schema);
     }
     r
 }

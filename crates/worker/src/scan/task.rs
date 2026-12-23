@@ -724,6 +724,7 @@ async fn critic(
         | Applied::Updated(id)
         | Applied::Regression(id)
         | Applied::Fixed(id)
+        | Applied::NotVerified(id)
         | Applied::Kept(id) => (CandidateStatus::Verified, Some(*id)),
     };
     let mut conn = env.pool.acquire().await?;
@@ -878,6 +879,15 @@ async fn reexamine(
         },
     )
     .await?;
+    // ADR 0058: a re-examination without a verdict is a failed task, so the scan ends `partial`
+    // and says so.
+    if let Err(e) = &r {
+        return Ok(TaskEnd::Failed(if unreachable(e) {
+            unreachable_note(e).into()
+        } else {
+            format!("re-examination failed: {}", short_agent_error(e))
+        }));
+    }
     Ok(TaskEnd::Done(verdicts::applied_json(&applied)))
 }
 
