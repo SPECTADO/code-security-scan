@@ -23,6 +23,7 @@ const EVAL_TONE: Record<EvalKind, Tone> = {
   none: "neutral",
   queued: "info",
   queued_provider: "info",
+  queued_scan: "warn",
   running: "info",
   evaluated: "ok",
   not_evaluated: "neutral",
@@ -84,16 +85,20 @@ export function StateCell({
   busy,
   onAction,
   onProviderDetails,
+  onDelete,
+  onEdit,
 }: {
   model: LlmModel;
   connectorName: string;
+  onDelete: () => void;
+  onEdit: () => void;
   /** The action that is being sent for this model. */
   busy: ModelAction | null;
   onAction: (a: ModelAction) => void;
   /** Opens the details of the model's provider (Providers tab dialog). */
   onProviderDetails: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const hv = healthView(model);
   const ev = evalView(model);
   const health = useHealthText();
@@ -102,6 +107,7 @@ export function StateCell({
     none: t("llmx.st_none"),
     queued: t("llmx.st_queued"),
     queued_provider: t("llmx.st_queued_provider"),
+    queued_scan: t("llmx.st_queued_scan"),
     running: t("llmx.st_running"),
     evaluated: t("llmx.st_evaluated"),
     not_evaluated: t("llmx.st_not_evaluated"),
@@ -110,21 +116,38 @@ export function StateCell({
   const detail =
     ev.kind === "needs_price"
       ? t("llmx.st_needs_price_detail")
-      : ev.kind === "outdated"
-        ? t("llmx.st_outdated_detail")
-        : ev.kind === "not_evaluated" && ev.reason
-          ? t(REASON_KEY[ev.reason], {
-              class: ev.errorClass ? lowerFirst(t(errorClassKey(ev.errorClass))) : "",
-            })
-          : null;
-  const button = (a: ModelAction | null, primary: boolean) =>
+      : ev.kind === "queued_scan"
+        ? t("llmx.st_queued_scan_detail", { name: model.evaluation.waiting_for_scan ?? "" })
+        : ev.kind === "outdated"
+          ? t("llmx.st_outdated_detail")
+          : ev.kind === "not_evaluated" && ev.reason
+            ? t(REASON_KEY[ev.reason], {
+                class: ev.errorClass ? lowerFirst(t(errorClassKey(ev.errorClass))) : "",
+              })
+            : null;
+  // An evaluation needs an enabled model; say so instead of a button that does nothing.
+  const blocked = !model.enabled;
+  // Mostly a context window set too small: the way out is the model's own form.
+  const noGroup = ev.reason === "no_applicable_group";
+  const isEvaluation = (a: ModelAction | null) => a === "evaluate" || a === "reevaluate";
+  const removeButton = (
+    <Button
+      variant="destructive-outline"
+      size="sm"
+      onClick={onDelete}
+      data-testid={`model-remove-${model.id}`}
+      aria-label={t("llmx.act_remove_for", { name: model.display_name })}
+    >
+      {t("llmx.act_remove")}
+    </Button>
+  );
+  const button = (a: ModelAction | null) =>
     a ? (
       <Button
         key={a}
         variant="secondary"
         size="sm"
-        className={primary ? "mt-1" : "mt-0.5"}
-        disabled={busy !== null}
+        disabled={busy !== null || (blocked && isEvaluation(a))}
         aria-busy={busy === a}
         onClick={() => onAction(a)}
       >
@@ -174,9 +197,10 @@ export function StateCell({
               {t("llmx.mo_details", { name: connectorName })}
             </button>
           ) : (
-            button(hv.action, false)
+            button(hv.action)
           )}
         </div>
+        {removeButton}
       </div>
     );
   }
@@ -187,7 +211,25 @@ export function StateCell({
         <RunProgress runId={model.evaluation.run_id} label={evText.running} />
       ) : null}
       {detail ? <span className="text-xs leading-4 text-muted-foreground">{detail}</span> : null}
-      {button(ev.action, true)}
+      {noGroup ? (
+        <span className="text-xs leading-4 text-muted-foreground">
+          {t("llmx.eval_no_group_hint", { n: formatNumber(model.context_tokens) })}
+        </span>
+      ) : null}
+      {blocked && isEvaluation(ev.action) ? (
+        <span className="text-xs leading-4 text-muted-foreground">
+          {t("llmx.eval_needs_enabled")}
+        </span>
+      ) : null}
+      <div className="mt-1 flex flex-wrap gap-1.5">
+        {noGroup ? (
+          <Button variant="secondary" size="sm" onClick={onEdit}>
+            {t("llm.edit")}
+          </Button>
+        ) : null}
+        {button(ev.action)}
+        {removeButton}
+      </div>
     </div>
   );
 }

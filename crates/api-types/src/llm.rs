@@ -270,6 +270,9 @@ pub struct ModelEvaluation {
     /// `queued` while the model's connector is `out_hard`: the queue skips it until the
     /// connector is back ("waiting for the provider").
     pub waiting_for_provider: bool,
+    /// `queued` while a scan runs on, or waits for, the model's limited provider: the name of
+    /// that scan's project (§ 37).
+    pub waiting_for_scan: Option<String>,
     /// Rounded mean of `groups[].aptitude`; `null` when no group was measured (never 0 for a
     /// model that was not measured).
     pub score: Option<i16>,
@@ -296,6 +299,7 @@ impl ModelEvaluation {
             reason: None,
             error_class: None,
             waiting_for_provider: false,
+            waiting_for_scan: None,
             score: None,
             groups: Vec::new(),
             run_id: None,
@@ -459,7 +463,10 @@ pub struct LlmConnector {
     /// Only for `anthropic` (`YYYY-MM-DD`).
     pub anthropic_version: Option<String>,
     pub timeout_secs: i32,
+    /// Calls at the same time, over all scans and evaluations (§ 37).
     pub max_concurrency: i32,
+    /// Different models that may work at the same time; `null` = no limit (§ 37).
+    pub max_models: Option<i32>,
     pub last_test_status: ConnectorTestStatus,
     pub last_test_details: Option<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -504,6 +511,13 @@ pub struct CreateLlmConnectorRequest {
     /// Default 4.
     #[serde(default)]
     pub max_concurrency: Option<i32>,
+    /// Left out: 1 for `ollama`, no limit for the others; `null` = no limit.
+    #[serde(
+        default,
+        with = "crate::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_models: Option<Option<i32>>,
     #[serde(default)]
     pub enabled: bool,
 }
@@ -542,6 +556,12 @@ pub struct UpdateLlmConnectorRequest {
     pub timeout_secs: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<i32>,
+    #[serde(
+        default,
+        with = "crate::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_models: Option<Option<i32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }

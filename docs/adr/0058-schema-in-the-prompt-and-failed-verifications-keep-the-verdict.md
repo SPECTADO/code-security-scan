@@ -20,7 +20,8 @@ A full scan with a local Ollama model ended with every Critic call and most Hunt
 ## Decision
 - A call with an output schema to a model without `supports_json_schema` uses plain mode from the
   start, for every adapter.
-- The Ollama adapter never sends `format` with `tools`. The system prompt states the schema, and
+- The Ollama adapter never sends `format` with `tools` (ADR 0059: the repair turn drops the tools
+  and enforces the schema). The system prompt states the schema, and
   the answer is validated locally with one repair turn, as always. Without tools, `format` is sent
   as before.
 - A technical failure (all models failed, invalid output twice, iteration limit) of the

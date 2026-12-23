@@ -540,6 +540,28 @@ async fn run_dto(pool: &PgPool, r: ProbeRunRow) -> AppResult<ProbeRun> {
     })
 }
 
+/// Finished and planned rows of `model` in an evaluation run (§ 37).
+pub(crate) async fn run_progress(
+    pool: &PgPool,
+    run: Uuid,
+    model: Uuid,
+) -> AppResult<(Option<i32>, Option<i32>)> {
+    let Some(r) = repo::get_probe_run(pool, run).await? else {
+        return Ok((None, None));
+    };
+    let results = repo::probe_results(pool, r.id).await?;
+    Ok(model_summaries(pool, &r, &results)
+        .await?
+        .iter()
+        .find(|m| m.model_id == model)
+        .map_or((None, None), |m| {
+            (
+                Some(m.ran_tasks + m.not_run_tasks + m.skipped_tasks),
+                Some(m.planned_tasks),
+            )
+        }))
+}
+
 /// `llm_probe.get` — admin.
 pub async fn probe_get(
     state: &AppState,

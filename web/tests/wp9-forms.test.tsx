@@ -61,6 +61,7 @@ const connector: LlmConnector = {
   anthropic_version: null,
   timeout_secs: 600,
   max_concurrency: 4,
+  max_models: null,
   last_test_status: "ok",
   last_test_details: null,
   last_tested_at: null,

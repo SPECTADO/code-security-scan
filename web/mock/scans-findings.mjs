@@ -133,6 +133,7 @@ export function createScanMock(ctx) {
       phase: "done",
       partial_reasons: [],
       llm_refusals: [],
+      llm_wait: null,
       model_switches: [],
       failures: [],
       error: null,
@@ -696,6 +697,7 @@ test("quote in customer breaks out of the string", async () => {
       budget: budget(4.8),
       phases: phaseList("cleanup", "all", 140),
       requested_by: ref(alice?.id),
+      llm_wait: null,
       model_switches: [
         sw(ago(0.37), "hunters", "switched", {
           from_model_id: randomUUID(),
@@ -751,6 +753,7 @@ test("quote in customer breaks out of the string", async () => {
       phases: phaseList("report", "partial", 1300),
       requested_by: ref(alice?.id),
       gaps: true,
+      llm_wait: null,
       model_switches: [
         sw(ago(0.64), "hunters", "group_exhausted", {
           from_model_id: randomUUID(),

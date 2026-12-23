@@ -88,8 +88,13 @@ export interface ConnectorForm {
   anthropic_version: string;
   timeout_secs: string;
   max_concurrency: string;
+  /** Empty = no limit. */
+  max_models: string;
   enabled: boolean;
 }
+
+/** The limit a new provider starts with: one computer serves a local Ollama (§ 37). */
+export const defaultMaxModels = (kind: LlmConnectorKind): string => (kind === "ollama" ? "1" : "");
 
 export function connectorForm(c?: LlmConnector): ConnectorForm {
   return {
@@ -103,6 +108,7 @@ export function connectorForm(c?: LlmConnector): ConnectorForm {
     anthropic_version: c?.anthropic_version ?? "",
     timeout_secs: String(c?.timeout_secs ?? 600),
     max_concurrency: String(c?.max_concurrency ?? 4),
+    max_models: c?.max_models ? String(c.max_models) : "",
     enabled: c?.enabled ?? true,
   };
 }
@@ -113,7 +119,9 @@ export function keyWillBeCleared(c: LlmConnector, f: ConnectorForm): boolean {
   return f.base_url.trim() !== c.base_url || f.kind !== c.kind;
 }
 
-export type ConnectorErrors = Partial<Record<"timeout_secs" | "max_concurrency", string>>;
+export type ConnectorErrors = Partial<
+  Record<"timeout_secs" | "max_concurrency" | "max_models", string>
+>;
 
 export function validateConnector(f: ConnectorForm): ConnectorErrors {
   const e: ConnectorErrors = {};
@@ -121,6 +129,8 @@ export function validateConnector(f: ConnectorForm): ConnectorErrors {
   if (to === "invalid" || to === null || to < 10 || to > 3600) e.timeout_secs = "range";
   const mc = parseInteger(f.max_concurrency);
   if (mc === "invalid" || mc === null || mc < 1 || mc > 64) e.max_concurrency = "range";
+  const mm = parseInteger(f.max_models);
+  if (mm === "invalid" || (mm !== null && (mm < 1 || mm > 64))) e.max_models = "range";
   return e;
 }
 
@@ -142,6 +152,7 @@ export function buildConnectorCreate(f: ConnectorForm): CreateLlmConnectorReques
     ...kindFields(f),
     timeout_secs: parseInteger(f.timeout_secs) as number,
     max_concurrency: parseInteger(f.max_concurrency) as number,
+    max_models: parseInteger(f.max_models) as number | null,
     enabled: f.enabled,
   };
 }
@@ -164,6 +175,8 @@ export function buildConnectorPatch(c: LlmConnector, f: ConnectorForm): UpdateLl
   if (typeof to === "number" && to !== c.timeout_secs) p.timeout_secs = to;
   const mc = parseInteger(f.max_concurrency);
   if (typeof mc === "number" && mc !== c.max_concurrency) p.max_concurrency = mc;
+  const mm = parseInteger(f.max_models);
+  if (mm !== "invalid" && mm !== c.max_models) p.max_models = mm;
   if (f.enabled !== c.enabled) p.enabled = f.enabled;
   return p;
 }

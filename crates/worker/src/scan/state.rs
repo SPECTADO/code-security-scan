@@ -15,6 +15,7 @@ use app_core::domain::jobs::phase_job;
 use app_core::domain::{PhaseStatus, ScanErrorCode, ScanKind, ScanPhase, ScanStatus};
 use app_core::events;
 use app_core::jobs;
+use app_core::repo::llm_schedule;
 use app_core::repo::scans::{self, PhaseStart, ScanRow};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -90,6 +91,9 @@ pub async fn run_phase(
     let Some(scan) = scans::get(&env.pool, scan_id).await? else {
         return Ok(());
     };
+    if scan.status == ScanStatus::Queued && phase == ScanPhase::Source {
+        wait_for_providers(env, &scan).await?;
+    }
     {
         let mut conn = env.pool.acquire().await?;
         // The API (as `scanner_app`) cannot write `scan_phases`; the worker creates them.
@@ -149,6 +153,30 @@ pub async fn run_phase(
         }
     };
     transition(env, scan_id, phase, outcome).await
+}
+
+/// § 37: scans that need the same limited provider run one after another. Returns
+/// [`crate::runner::Defer`] while another scan, or an evaluation that already runs, has it. The
+/// scan stays `queued`, so its time limit has not started. A cancelled scan does not wait.
+async fn wait_for_providers(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<()> {
+    if scan.cancel_requested_at.is_some() {
+        let mut conn = env.pool.acquire().await?;
+        llm_schedule::end_wait(&mut conn, scan.id).await?;
+        return Ok(());
+    }
+    let groups = super::models::groups_of(scan.kind);
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let connectors = env
+        .models
+        .snapshot(&env.pool, scan.project_id)
+        .await?
+        .first_connectors(groups);
+    if llm_schedule::admit_scan(&env.pool, scan.id, &connectors).await? {
+        return Ok(());
+    }
+    Err(crate::runner::Defer(env.timing.scan_wait).into())
 }
 
 async fn run_body(env: &Arc<ScanEnv>, scan: &ScanRow, phase: ScanPhase) -> anyhow::Result<Outcome> {

@@ -169,6 +169,8 @@ describe("the models list", () => {
             busy={null}
             onAction={() => {}}
             onProviderDetails={opened}
+            onDelete={() => {}}
+            onEdit={() => {}}
           />
         </I18nProvider>
       </QueryClientProvider>,

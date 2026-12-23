@@ -18,6 +18,7 @@ import {
   buildPutConfig,
   connectorForm,
   criticSharesFamily,
+  defaultMaxModels,
   draftEqual,
   draftOf,
   groupWarnings,
@@ -122,6 +123,7 @@ function connector(extra: Partial<LlmConnector> = {}): LlmConnector {
     anthropic_version: null,
     timeout_secs: 600,
     max_concurrency: 4,
+    max_models: null,
     last_test_status: "untested",
     last_test_details: null,
     last_tested_at: null,
@@ -209,6 +211,22 @@ describe("LLM connector form", () => {
     ).toBe(false);
   });
 
+  it("limits the models at the same time; empty means no limit", () => {
+    // A new Ollama provider starts with one model, the others without a limit.
+    expect(defaultMaxModels("ollama")).toBe("1");
+    expect(defaultMaxModels("anthropic")).toBe("");
+    expect(buildConnectorCreate({ ...connectorForm(), max_models: "" }).max_models).toBeNull();
+    const c = connector({ max_models: 1 });
+    expect(connectorForm(c).max_models).toBe("1");
+    expect(buildConnectorPatch(c, connectorForm(c))).toEqual({});
+    expect(buildConnectorPatch(c, { ...connectorForm(c), max_models: "" })).toEqual({
+      max_models: null,
+    });
+    expect(buildConnectorPatch(c, { ...connectorForm(c), max_models: "2" })).toEqual({
+      max_models: 2,
+    });
+  });
+
   it("validates ranges and recognises OpenRouter by host", () => {
     expect(validateConnector({ ...connectorForm(), timeout_secs: "5" })).toHaveProperty(
       "timeout_secs",
@@ -216,6 +234,7 @@ describe("LLM connector form", () => {
     expect(validateConnector({ ...connectorForm(), max_concurrency: "65" })).toHaveProperty(
       "max_concurrency",
     );
+    expect(validateConnector({ ...connectorForm(), max_models: "0" })).toHaveProperty("max_models");
     expect(validateConnector(connectorForm())).toEqual({});
     expect(isOpenRouter(connector())).toBe(true);
     expect(isOpenRouter(connector({ base_url: "https://openrouter.ai.evil.example/v1" }))).toBe(
@@ -298,6 +317,7 @@ function model(extra: Partial<LlmModel> = {}): LlmModel {
       reason: null,
       error_class: null,
       waiting_for_provider: false,
+      waiting_for_scan: null,
       score: null,
       groups: [],
       run_id: null,

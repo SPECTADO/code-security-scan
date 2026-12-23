@@ -886,15 +886,19 @@ pub async fn cancel_queued(conn: &mut PgConnection, id: Uuid) -> AppResult<bool>
 /// `FOR UPDATE SKIP LOCKED`, so two workers never take the same model). Call inside a
 /// transaction that then inserts the run and marks the model `running`.
 pub async fn lock_next_queued(conn: &mut PgConnection) -> AppResult<Option<LlmModelRow>> {
-    let id: Option<Uuid> = sqlx::query_scalar(
+    // § 37: a scan goes first on a limited provider.
+    super::llm_schedule::lock_schedule(&mut *conn).await?;
+    let id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT m.id FROM llm_models m
           WHERE m.evaluation_status = 'queued'
             AND NOT EXISTS (SELECT 1 FROM llm_connector_health h
                              WHERE h.connector_id = m.connector_id AND h.state <> 'healthy')
+            AND NOT {}
           ORDER BY m.evaluation_requested_at, m.id
           LIMIT 1
           FOR UPDATE OF m SKIP LOCKED",
-    )
+        super::llm_schedule::EVALUATION_GIVES_WAY
+    )))
     .fetch_optional(&mut *conn)
     .await?;
     match id {

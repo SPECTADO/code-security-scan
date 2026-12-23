@@ -153,6 +153,7 @@ export function createLlmSettingsMock(ctx) {
       reason: e.reason,
       error_class: e.error_class,
       waiting_for_provider: e.status === "queued" && conn?.state === "out_hard",
+      waiting_for_scan: null,
       score: e.score,
       groups: e.groups,
       run_id: e.run_id,
@@ -920,6 +921,43 @@ export function createLlmSettingsMock(ctx) {
   };
 
   return {
+    /** One local model works on a scan and an evaluation waits for it (§ 37). */
+    "llm_activity.get": () => {
+      ensureSeed();
+      return {
+        models: [
+          {
+            model_id: "00000000-0000-4000-8000-000000000037",
+            model_name: "qwen3:14b",
+            provider_name: "local-ollama",
+            provider_max_models: 1,
+            work: "scan",
+            agent_group: "critic",
+            scan_id: null,
+            scan_kind: null,
+            project_id: null,
+            project_name: null,
+            since: new Date(Date.now() - 6 * 60_000).toISOString(),
+            active_calls: 2,
+            waiting_calls: 1,
+            done: 8,
+            total: 17,
+          },
+        ],
+        queue: [
+          {
+            work: "evaluation",
+            model_name: "mimo-v2.6",
+            scan_id: null,
+            scan_kind: null,
+            project_id: null,
+            project_name: null,
+            waits_for: "scan",
+            since: new Date(Date.now() - 60_000).toISOString(),
+          },
+        ],
+      };
+    },
     "llm_settings.get": ({ u }) => {
       requireAdmin(u);
       ensureSeed();

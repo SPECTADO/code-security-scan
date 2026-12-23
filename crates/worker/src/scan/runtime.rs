@@ -60,6 +60,10 @@ impl ScanRuntime {
                     .with_scan(scan.id)
                     .with_payload_log(cfg.llm_debug_log_days > 0)
                     .with_roles(snapshot.roles())
+                    .with_limiter(Arc::new(crate::llm_limits::DbLimiter::new(
+                        env.pool.clone(),
+                        env.timing.model_switch,
+                    )))
                     .with_health(Arc::new(crate::llm_health::DbGate::new(
                         env.runtime.health(env),
                         env.pool.clone(),

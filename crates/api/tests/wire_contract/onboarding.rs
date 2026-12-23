@@ -9,6 +9,50 @@ fn text() -> LocalizedText {
         cs: "x".into(),
     }
 }
+pub(super) fn ex_scan_llm_wait() -> ScanLlmWait {
+    ScanLlmWait {
+        waits_for: LlmWaitsFor::Scan,
+        project_id: Some(id(9)),
+        since: ts(),
+    }
+}
+fn ex_llm_activity_model() -> LlmActivityModel {
+    LlmActivityModel {
+        model_id: id(9),
+        model_name: "x".into(),
+        provider_name: "x".into(),
+        provider_max_models: Some(1),
+        work: LlmWork::Scan,
+        agent_group: AgentGroup::Critic,
+        scan_id: Some(id(9)),
+        scan_kind: Some(ScanKind::Quick),
+        project_id: Some(id(9)),
+        project_name: Some("x".into()),
+        since: ts(),
+        active_calls: 1,
+        waiting_calls: 1,
+        done: Some(1),
+        total: Some(1),
+    }
+}
+fn ex_llm_activity_queued() -> LlmActivityQueued {
+    LlmActivityQueued {
+        work: LlmWork::Scan,
+        model_name: Some("x".into()),
+        scan_id: Some(id(9)),
+        scan_kind: Some(ScanKind::Quick),
+        project_id: Some(id(9)),
+        project_name: Some("x".into()),
+        waits_for: LlmWaitsFor::Scan,
+        since: ts(),
+    }
+}
+fn ex_llm_activity() -> LlmActivity {
+    LlmActivity {
+        models: vec![ex_llm_activity_model()],
+        queue: vec![ex_llm_activity_queued()],
+    }
+}
 fn ex_role_needs() -> RoleNeeds {
     RoleNeeds {
         tools: true,
@@ -649,6 +693,13 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Auth,
         ModelNotFound
     }));
+    all.extend(enum_values!(LlmWork {
+        Scan,
+        Evaluation,
+        Profile,
+        Proposal
+    }));
+    all.extend(enum_values!(LlmWaitsFor { Scan, Evaluation }));
     all.extend(enum_values!(AssignmentPlace {
         Primary,
         Backup1,
@@ -850,6 +901,10 @@ pub(super) fn add_types(c: &mut Contract) {
     );
     c.add("AssignmentRemoval", Rs, ex_assignment_removal());
     c.add("AssignmentRemovals", Rs, ex_assignment_removals());
+    c.add("LlmActivityModel", Rs, ex_llm_activity_model());
+    c.add("LlmActivityQueued", Rs, ex_llm_activity_queued());
+    c.add("LlmActivity", Rs, ex_llm_activity());
+    c.add("ScanLlmWait", Rs, ex_scan_llm_wait());
     c.add("EvaluationCounts", Rs, ex_evaluation_counts());
     c.add("DecisionModelSummary", Rs, ex_decision_model_summary());
     c.add("LlmSettings", Rs, ex_llm_settings());

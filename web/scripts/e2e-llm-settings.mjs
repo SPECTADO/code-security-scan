@@ -682,9 +682,8 @@ async function flows() {
     await step("flows: deleting a model lists its places and removes them", async () => {
       await gotoTab("models");
       await clickSelector(
-        "button[aria-label='Actions for model GPT-5 mini'], button[aria-label='Akce modelu GPT-5 mini']",
+        "button[aria-label='Remove GPT-5 mini'], button[aria-label='Odebrat GPT-5 mini']",
       );
-      await clickText(ctx.lang === "en" ? "Delete" : "Smazat");
       await waitFor("impact", () =>
         evaluate("!!document.querySelector('[data-testid=delete-model-impact]')"),
       );

@@ -24,6 +24,7 @@ export interface OnboardingMethods {
     params: O.EvaluationCancelParams;
     result: S.ModelEvaluation;
   };
+  "llm_activity.get": { params: NoParams; result: O.LlmActivity };
   "llm_settings.get": { params: NoParams; result: O.LlmSettings };
   "llm_settings.update": { params: O.UpdateLlmSettingsParams; result: O.LlmSettings };
   "llm_assignment.propose": {
@@ -55,6 +56,7 @@ export const ONBOARDING_METHOD_NAMES = [
   "llm_models.evaluate",
   "llm_models.evaluate_missing",
   "llm_models.evaluation_cancel",
+  "llm_activity.get",
   "llm_settings.get",
   "llm_settings.update",
   "llm_assignment.propose",

@@ -19,7 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { type MessageKey, useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChainCard, ContinueAction, ContinueScanDialog } from "./Continue";
-import { ModelSwitchesNotice } from "./failover";
+import { LlmWaitNotice, ModelSwitchesNotice } from "./failover";
 import { durationMs, formatDuration, isActive, isTargetedKind, shortSha } from "./logic";
 import { NotScannedTab } from "./NotScanned";
 import {
@@ -240,6 +240,7 @@ export function ScanDetail({ project }: { project: Project }) {
           onShow={() => setTab("not_scanned")}
           onShowFailures={() => setTab("usage")}
         />
+        <LlmWaitNotice scan={scan} />
         <ModelSwitchesNotice scan={scan} />
         <ChainCard project={project} scan={scan} />
         <div className="grid gap-4 lg:grid-cols-3">

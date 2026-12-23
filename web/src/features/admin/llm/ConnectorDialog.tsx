@@ -27,6 +27,7 @@ import {
   buildConnectorPatch,
   type ConnectorForm,
   connectorForm,
+  defaultMaxModels,
   isLoopbackUrl,
   keyWillBeCleared,
   SYSTEMONE_PATHS,
@@ -92,7 +93,7 @@ export function ConnectorDialog({
   const set = <K extends keyof ConnectorForm>(k: K, v: ConnectorForm[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
   const fe = (name: string): string | undefined => serverErrors[name];
-  const rangeError = (k: "timeout_secs" | "max_concurrency") =>
+  const rangeError = (k: "timeout_secs" | "max_concurrency" | "max_models") =>
     touched && local[k] ? t("llm.range_error") : undefined;
 
   const submit = (e: FormEvent) => {
@@ -149,7 +150,15 @@ export function ConnectorDialog({
                 id="lc-kind"
                 name="kind"
                 value={form.kind}
-                onChange={(e) => set("kind", e.target.value as LlmConnectorKind)}
+                onChange={(e) => {
+                  const kind = e.target.value as LlmConnectorKind;
+                  // A new provider follows the default of its kind; a saved limit stays.
+                  setForm((f) => ({
+                    ...f,
+                    kind,
+                    ...(connector ? {} : { max_models: defaultMaxModels(kind) }),
+                  }));
+                }}
               >
                 {KINDS.map((k) => (
                   <option key={k} value={k}>
@@ -304,6 +313,23 @@ export function ConnectorDialog({
                   autoComplete="off"
                   value={form.max_concurrency}
                   onChange={(e) => set("max_concurrency", e.target.value)}
+                />
+              </Field>
+              <Field
+                id="lc-models"
+                label={t("llm.max_models")}
+                help={t("llm.max_models_help")}
+                error={rangeError("max_models") ?? fe("max_models")}
+                className="sm:col-span-2"
+              >
+                <Input
+                  id="lc-models"
+                  name="max_models"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder={t("llm.max_models_none")}
+                  value={form.max_models}
+                  onChange={(e) => set("max_models", e.target.value)}
                 />
               </Field>
             </div>

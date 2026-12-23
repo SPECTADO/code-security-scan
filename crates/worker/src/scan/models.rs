@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use anyhow::Context as _;
 use app_core::crypto::Keyring;
 use app_core::domain::AgentGroup;
+use app_core::domain::ScanKind;
 use app_core::repo::{agent_configs, llm_connectors, llm_models};
 use app_core::secrets::{self, SecretPurpose};
 use llm::{ApiKey, ConnectorConfig, ConnectorHandle, ResolvedGroup, StackAddresses};
@@ -79,10 +80,40 @@ impl ModelSnapshot {
             .collect()
     }
 
+    /// The connectors `groups` call first: the primary of each chain and the ensembles. Backups
+    /// are left out: they serve only when a primary fails, and the call limits cover them.
+    pub fn first_connectors(&self, groups: &[AgentGroup]) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = self
+            .groups
+            .iter()
+            .filter(|g| groups.contains(&g.group))
+            .flat_map(|g| g.fallback.first().into_iter().chain(&g.ensemble))
+            .map(|m| m.connector_id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     pub fn has(&self, group: AgentGroup) -> bool {
         self.groups
             .iter()
             .any(|g| g.group == group && !g.fallback.is_empty())
+    }
+}
+
+/// The agent groups a scan of `kind` calls (§ 6.8, § 6.9, § 36.1).
+pub fn groups_of(kind: ScanKind) -> &'static [AgentGroup] {
+    match kind {
+        ScanKind::Full => AgentGroup::ALL,
+        ScanKind::Reverify => &[AgentGroup::Critic],
+        ScanKind::Quick => &[AgentGroup::Critic, AgentGroup::Reporter],
+        ScanKind::Targeted => &[
+            AgentGroup::Critic,
+            AgentGroup::Reporter,
+            AgentGroup::Hunters,
+        ],
+        ScanKind::ToolsOnly => &[],
     }
 }
 

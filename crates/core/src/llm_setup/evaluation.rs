@@ -61,6 +61,7 @@ pub fn view(
         reason: e.reason,
         error_class: e.error_class,
         waiting_for_provider: e.status == EvaluationStatus::Queued && connector_out_hard,
+        waiting_for_scan: None,
         score: score(&groups),
         groups,
         run_id: e.run_id,

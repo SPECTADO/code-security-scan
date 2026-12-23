@@ -6,6 +6,7 @@ import { auth } from "./messages/cs/auth";
 import { common } from "./messages/cs/common";
 import { findings } from "./messages/cs/findings";
 import { llm } from "./messages/cs/llm";
+import { llma } from "./messages/cs/llma";
 import { llmx } from "./messages/cs/llmx";
 import { planned } from "./messages/cs/planned";
 import { profile } from "./messages/cs/profile";
@@ -26,6 +27,7 @@ export const cs: Dictionary = {
   ...projects,
   ...planned,
   ...llm,
+  ...llma,
   ...llmx,
   ...scanSettings,
   ...scans,

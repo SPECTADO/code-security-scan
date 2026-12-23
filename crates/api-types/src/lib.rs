@@ -22,6 +22,7 @@ pub mod error;
 pub mod findings;
 pub mod github;
 pub mod llm;
+pub mod llm_activity;
 pub mod llm_setup;
 pub mod me;
 pub mod members;

@@ -349,6 +349,7 @@ async fn authorisation_matrix() {
         ),
         // --- WS: projects: members read, admins write, non-members see nothing
         ws("projects.list", json!({}), full(200)),
+        ws("llm_activity.get", json!({}), full(200)),
         ws(
             "projects.create",
             json!({"name":"Q","repo_url":"nope"}),

@@ -59,6 +59,18 @@ pub async fn level_for(
     level.as_deref().map(super::level_from_db).transpose()
 }
 
+/// The non-archived projects a user is a member of.
+pub async fn project_ids_of(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT m.project_id FROM project_members m
+         JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
+         WHERE m.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Members of a non-archived project ordered by username (empty for archived/missing projects).
 pub async fn list(pool: &PgPool, project_id: Uuid) -> AppResult<Vec<MemberRow>> {
     let sql = format!(

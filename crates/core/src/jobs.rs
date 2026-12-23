@@ -202,6 +202,26 @@ pub async fn fail(
     Ok(())
 }
 
+/// Puts a running job back into the queue to run again after `delay`, without using up an attempt
+/// (the job could not start yet; it did not fail).
+pub async fn defer(pool: &PgPool, id: Uuid, worker_id: &str, delay: Duration) -> AppResult<()> {
+    let res = sqlx::query(
+        "UPDATE jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0),
+             run_at = now() + make_interval(secs => $3),
+             locked_by = NULL, locked_at = NULL, lease_expires_at = NULL
+         WHERE id = $1 AND status = 'running' AND locked_by = $2",
+    )
+    .bind(id)
+    .bind(worker_id)
+    .bind(secs(delay))
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::conflict("job lease lost"));
+    }
+    Ok(())
+}
+
 /// Returns running jobs with an expired lease to the queue (or fails them when out of
 /// attempts). Returns the number of jobs touched. Run periodically by every worker.
 pub async fn requeue_expired(pool: &PgPool) -> AppResult<u64> {

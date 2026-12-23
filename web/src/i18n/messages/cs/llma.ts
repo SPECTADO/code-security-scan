@@ -1,0 +1,48 @@
+// The LLM activity indicator and waiting scans (docs/design/stage2.md § 37).
+import type { llma as en } from "../en/llma";
+
+export const llma: Record<keyof typeof en, string> = {
+  "llma.idle": "Žádný model právě nepracuje",
+  "llma.idle_short": "LLM nečinné",
+  "llma.queue_only": "Práce pro LLM čeká",
+  "llma.title_one": "1 model pracuje",
+  "llma.title_many": "Pracujících modelů: {n}",
+  "llma.open": "Činnost LLM: {text}",
+  "llma.limit": "{name} {n} / {max}",
+  "llma.load_failed": "Činnost se nepodařilo načíst.",
+  "llma.work.critic": "Kritik ověřuje nálezy",
+  "llma.work.hunters": "Hledání zranitelností",
+  "llma.work.first_pass": "První průchod kódem",
+  "llma.work.mapping": "Mapování projektu",
+  "llma.work.planner": "Plánování skenu",
+  "llma.work.reporter": "Psaní zprávy",
+  "llma.work.test_writer": "Psaní testů",
+  "llma.work.decision": "Rozhodovací model odpovídá",
+  "llma.work.evaluation": "Hodnocení modelu",
+  "llma.work.profile": "Popis projektu",
+  "llma.work.proposal": "Porovnání modelů pro návrh",
+  "llma.short.critic": "ověřuje nálezy",
+  "llma.short.hunters": "hledá zranitelnosti",
+  "llma.short.first_pass": "první průchod",
+  "llma.short.mapping": "mapuje projekt",
+  "llma.short.planner": "plánuje sken",
+  "llma.short.reporter": "píše zprávu",
+  "llma.short.test_writer": "píše testy",
+  "llma.short.decision": "rozhoduje",
+  "llma.short.evaluation": "hodnocení",
+  "llma.short.profile": "profil projektu",
+  "llma.short.proposal": "návrh",
+  "llma.progress": "hotovo {done} z {total}",
+  "llma.calls": "běžících volání: {n}",
+  "llma.other_project": "Sken jiného projektu",
+  "llma.queue": "Ve frontě",
+  "llma.queue_evaluation": "Hodnocení {name}",
+  "llma.waits_scan": "Čeká na sken",
+  "llma.waits_evaluation": "Čeká na hodnocení",
+  "llma.scan_waits_scan":
+    "Sken čeká na sken projektu {name}, protože oba používají stejného poskytovatele modelů. Časový limit začne běžet až se skutečným startem.",
+  "llma.scan_waits_other":
+    "Sken čeká na jiný sken, který používá stejného poskytovatele modelů. Časový limit začne běžet až se skutečným startem.",
+  "llma.scan_waits_evaluation":
+    "Sken čeká, až doběhne rozběhnuté hodnocení modelu. Časový limit začne běžet až se skutečným startem.",
+};

@@ -339,6 +339,7 @@ fn expected(access: &str, method: &str) -> [Want; 4] {
     }
     match access.split([',', ' ']).next().unwrap() {
         "admin" | "admin+reauth" => [FORBIDDEN, FORBIDDEN, FORBIDDEN, Pass],
+        "user" => [Pass, Pass, Pass, Pass],
         "member" => [Pass, Pass, NOT_FOUND, Pass],
         "resolver" => [FORBIDDEN, Pass, NOT_FOUND, Pass],
         "project-admin" | "project-admin+reauth" => [FORBIDDEN, FORBIDDEN, NOT_FOUND, Pass],
@@ -406,7 +407,7 @@ async fn every_stage2_method_enforces_its_access_rule() {
     let stage2: Vec<_> = api::ws::methods::all().filter(|m| m.stage == 2).collect();
     assert_eq!(
         stage2.len(),
-        88,
+        89,
         "stage-2 method count changed: update this test and the design"
     );
 

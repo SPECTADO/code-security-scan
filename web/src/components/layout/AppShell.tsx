@@ -8,6 +8,7 @@ import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { InsecureTransportBar } from "./InsecureTransportBar";
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { LlmActivityIndicator } from "./LlmActivityIndicator";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { SidebarContent } from "./Sidebar";
 import { ThemeToggle } from "./ThemeToggle";
@@ -80,7 +81,8 @@ export function AppShell() {
               <MenuIcon />
             </Button>
             <ProjectSwitcher />
-            <div className="ml-auto flex items-center gap-0.5">
+            <div className="ml-auto flex min-w-0 items-center gap-0.5">
+              <LlmActivityIndicator />
               <div className="hidden items-center gap-0.5 md:flex">
                 <LanguageSwitcher showLabel />
                 <ThemeToggle />

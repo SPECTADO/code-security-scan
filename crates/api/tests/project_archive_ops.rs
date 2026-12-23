@@ -424,7 +424,9 @@ const OWNED: &[&str] = &[
     "findings",
     "index_snapshots",
     "llm_call_payloads",
+    "llm_call_leases",
     "llm_calls",
+    "llm_connector_holds",
     "project_auto_scans",
     "project_members",
     "project_profile_runs",
@@ -436,6 +438,7 @@ const OWNED: &[&str] = &[
     "repo_access_manual_checks",
     "scan_check_findings",
     "scan_checks",
+    "scan_llm_waits",
     "scan_model_events",
     "scan_packs",
     "scan_phases",
@@ -464,6 +467,10 @@ const NOT_SEEDED: &[&str] = &[
     "finding_evidence",
     "finding_test_runs",
     "finding_tests",
+    // § 37: who uses a provider now; removed with the scan, gone in minutes anyway.
+    "llm_call_leases",
+    "llm_connector_holds",
+    "scan_llm_waits",
     "protecting_controls",
     // § 36.9.1: targeted-scan plans and check rows, removed with their scan.
     "scan_check_findings",

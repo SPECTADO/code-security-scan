@@ -53,7 +53,15 @@ pub(crate) fn build_request(
     spec: &ModelSpec,
     req: &ChatRequest,
     plain: bool,
+    repair: bool,
 ) -> (Value, bool, bool) {
+    // ADR 0058: `format` binds the whole answer, so it cannot go together with tools. The repair
+    // turn needs the answer and nothing else: no tools, and the schema enforced for every model.
+    let tools: &[crate::ToolDefinition] = if repair && req.output_schema.is_some() {
+        &[]
+    } else {
+        &req.tools
+    };
     let mut messages = Vec::new();
     // In plain mode the client has already put the schema into the system prompt.
     let system = match &req.output_schema {
@@ -138,9 +146,8 @@ pub(crate) fn build_request(
     body.insert("messages".into(), Value::Array(messages));
     body.insert("stream".into(), json!(false));
     body.insert("options".into(), Value::Object(options));
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
+    if !tools.is_empty() {
+        let tools: Vec<Value> = tools
             .iter()
             .map(|t| {
                 json!({"type": "function", "function": {
@@ -151,11 +158,11 @@ pub(crate) fn build_request(
         body.insert("tools".into(), Value::Array(tools));
     }
     if let Some(schema) = &req.output_schema
-        && req.tools.is_empty()
+        && tools.is_empty()
     {
         body.insert(
             "format".into(),
-            if caps.json_schema && !plain {
+            if repair || (caps.json_schema && !plain) {
                 schema.clone()
             } else {
                 json!("json")
@@ -275,7 +282,7 @@ impl OllamaModel {
         let c = &self.connector;
         cancellable(cx, async {
             let _permit = c.permits.acquire().await.map_err(|_| LlmError::Cancelled)?;
-            let (body, temperature, seed) = build_request(&self.spec, req, plain);
+            let (body, temperature, seed) = build_request(&self.spec, req, plain, cx.repair);
             let url = c.url("/api/chat")?;
             let reply = c
                 .http

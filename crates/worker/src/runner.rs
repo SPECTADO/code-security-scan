@@ -29,6 +29,8 @@ pub const RETRY_BACKOFF: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded,
+    /// The handler could not start its work yet ([`Defer`]); the job runs again later.
+    Deferred,
     /// The handler returned an error or panicked; the failure was recorded.
     Failed(String),
     /// The lease was lost; the handler was cancelled and nothing was recorded (the job belongs
@@ -37,6 +39,19 @@ pub enum Outcome {
     /// No handler is registered for the job's kind.
     NoHandler,
 }
+
+/// Returned (as an error) by a handler whose job cannot start yet: the job goes back to the queue
+/// for this long and does not lose an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Defer(pub Duration);
+
+impl std::fmt::Display for Defer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not started yet; next try in {} s", self.0.as_secs())
+    }
+}
+
+impl std::error::Error for Defer {}
 
 /// Aborts the task when dropped.
 struct AbortOnDrop<T>(JoinHandle<T>);
@@ -125,6 +140,13 @@ pub async fn process(
             jobs::complete(pool, job.id, &cfg.worker_id, output).await,
             Outcome::Succeeded,
         ),
+        Ok(Err(e)) if e.downcast_ref::<Defer>().is_some() => {
+            let delay = e.downcast_ref::<Defer>().map_or(RETRY_BACKOFF, |d| d.0);
+            (
+                jobs::defer(pool, job.id, &cfg.worker_id, delay).await,
+                Outcome::Deferred,
+            )
+        }
         Ok(Err(e)) => {
             let msg = format!("{e:#}");
             tracing::warn!(error = %msg, "job failed");

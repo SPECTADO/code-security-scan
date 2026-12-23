@@ -8870,3 +8870,46 @@ written with the change.
   The backend already refused everyone but a global administrator (`projects.scan_config.put`) and
   took the ceiling from the settings snapshot; the new test
   `the_project_targeted_ceiling_is_set_by_an_admin_and_enforced_on_the_scan` pins both.
+
+## 37. Shared LLM limits, scan order on limited providers, activity view (ADR 0059, D35)
+
+### 37.1 Data (migration `20261223000022`)
+
+- `llm_connectors.max_models` (1 to 64, `NULL` = no limit; existing `ollama` rows get 1).
+- `llm_call_leases`: one row per call that waits, runs or ended less than 15 s ago. An active lease
+  expires after 90 s and a waiting one after 30 s unless the worker renews it, so a crash frees both.
+- `llm_model_slots`: the models that hold one of the provider's `max_models` places.
+- `llm_connector_holds`: the scan that owns a limited provider. It counts only while the scan is
+  `running`.
+- `scan_llm_waits`: queued scans that wait, and for whom. The waiting job renews `seen_at`; after two
+  minutes without renewal the wait no longer holds others back.
+
+All rows go with their scan or provider (`ON DELETE CASCADE`), so `projects.delete` (§ 35.2) needs no
+extra step.
+
+### 37.2 Calls
+
+`LlmClient` asks a `CallLimiter` for a permit before it reserves budget. `DbLimiter` takes an advisory
+lock per connector and lets the pure function `llm_schedule::decide` choose: go, go and evict an idle
+model, or wait. A place is given up when its model has been idle for 5 s, or has held it for 600 s while
+others wait (`SwitchRule`). This replaces the per-client semaphore as the limit that counts; database
+errors let the call go ahead.
+
+### 37.3 Order of scans and evaluations
+
+- Before the source phase, a queued scan asks `admit_scan` for the providers its groups call first
+  (primaries and ensembles; the groups follow from the scan kind). If a running scan or a running
+  evaluation has one of them, the job returns `Defer` (10 s): back to the queue, no attempt lost,
+  `started_at` still empty. Waiting scans are admitted in the order they were created.
+- `lock_next_queued` skips models whose limited provider has a running or waiting scan. The
+  evaluation job then sleeps with `Defer` (15 s).
+- When the Hunters' and the Critic's models share a provider that holds one of them, the dispatcher
+  starts hunts first while the Hunters' model is loaded, at most for `max_hold`. Otherwise the Critic
+  goes first (§ 6.2). This order never causes a skip for budget.
+
+### 37.4 Activity view
+
+`llm_activity.get` reads the leases and the waits (`docs/api/stage2.md`). The header shows a dot, the
+model and a few words about the work; a click opens the details and the queue. The Models tab has
+"Re-evaluate" and "Remove" in each row, with the reason when an action is not available. A waiting
+scan says on its page what it waits for.

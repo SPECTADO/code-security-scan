@@ -4,8 +4,10 @@
 
 import { InfoIcon, TriangleAlertIcon } from "lucide-react";
 import { Link } from "react-router";
+import { useRpc } from "@/api/queries";
 import type { ModelRole, ModelSwitch, Scan, UsageRole } from "@/api/types";
 import { useMe } from "@/app/session";
+import { Alert } from "@/components/ui/alert";
 import { type MessageKey, useI18n } from "@/i18n";
 import { errorClassKey, isHardRefusal } from "@/lib/llmErrors";
 
@@ -64,6 +66,24 @@ function useSwitchText() {
     return parts.length > 0 ? parts.join(" ") : null;
   };
   return { time, line, why };
+}
+
+/** Why a queued scan has not started: its provider works for another scan or an evaluation. */
+export function LlmWaitNotice({ scan }: { scan: Pick<Scan, "llm_wait" | "status"> }) {
+  const { t } = useI18n();
+  const wait = scan.status === "queued" ? scan.llm_wait : null;
+  const projects = useRpc("projects.list", { per_page: 200 }, { enabled: wait !== null });
+  if (!wait) return null;
+  const name = projects.data?.items.find((p) => p.id === wait.project_id)?.name;
+  return (
+    <Alert tone="info">
+      {wait.waits_for === "evaluation"
+        ? t("llma.scan_waits_evaluation")
+        : name
+          ? t("llma.scan_waits_scan", { name })
+          : t("llma.scan_waits_other")}
+    </Alert>
+  );
 }
 
 /** Neutral notice: a switch is not an error, but results can differ; a dead end is a warning. */

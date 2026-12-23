@@ -27,6 +27,7 @@ use api_types::config::PublicConfig;
 use api_types::findings::*;
 use api_types::github::*;
 use api_types::llm::*;
+use api_types::llm_activity::*;
 use api_types::llm_setup::*;
 use api_types::me::*;
 use api_types::members::*;
@@ -603,6 +604,7 @@ fn methods() -> Vec<(&'static str, String, String)> {
             "llm_models.evaluate" => ops::llm_setup::models_evaluate: EvaluateModelsParams => EvaluateModelsResult;
             "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing: NoParams => EvaluateMissingResult;
             "llm_models.evaluation_cancel" => ops::llm_setup::models_evaluation_cancel: EvaluationCancelParams => ModelEvaluation;
+            "llm_activity.get" => ops::llm_activity::get: NoParams => LlmActivity;
             "llm_settings.get" => ops::llm_setup::settings_get: NoParams => LlmSettings;
             "llm_settings.update" => ops::llm_setup::settings_update: UpdateLlmSettingsParams => LlmSettings;
             "llm_assignment.propose" => ops::llm_setup::assignment_propose: ProposeAssignmentParams => AssignmentProposal;

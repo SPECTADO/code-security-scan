@@ -381,4 +381,11 @@ export const llmx: Record<keyof typeof en, string> = {
   "llmx.dec_removed_note": "Rozhoduje pevné pravidlo, dokud nevyberete jiný rozhodovací model.",
   "llmx.rm_removed_ens": "Odebráno ze souboru modelů: {model}",
   "llmx.rm_removed_extra": "Odebráno také: {model}",
+  "llmx.st_queued_scan": "Čeká na sken",
+  "llmx.st_queued_scan_detail": "Začne, až doběhne sken projektu {name}.",
+  "llmx.act_remove": "Odebrat",
+  "llmx.act_remove_for": "Odebrat {name}",
+  "llmx.eval_needs_enabled": "Model je vypnutý. Aby šel ohodnotit, zapněte ho.",
+  "llmx.eval_no_group_hint":
+    "Kontext modelu je {n} tokenů. Zvyšte ho, případně zkontrolujte nástroje a limit výstupu v úpravě modelu.",
 };

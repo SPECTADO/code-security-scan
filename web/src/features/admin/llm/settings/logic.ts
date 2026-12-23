@@ -45,6 +45,7 @@ export type EvalKind =
   | "none"
   | "queued"
   | "queued_provider"
+  | "queued_scan"
   | "running"
   | "evaluated"
   | "not_evaluated"
@@ -75,13 +76,17 @@ export function evalView(m: LlmModel): EvalView {
     case "queued":
       return {
         ...base,
-        kind: e.waiting_for_provider ? "queued_provider" : "queued",
+        kind: e.waiting_for_provider
+          ? "queued_provider"
+          : e.waiting_for_scan !== null
+            ? "queued_scan"
+            : "queued",
         action: "cancel",
       };
     case "running":
       return { ...base, kind: "running", action: "cancel" };
     case "evaluated":
-      return { ...base, kind: "evaluated", action: null };
+      return { ...base, kind: "evaluated", action: "reevaluate" };
     case "not_evaluated":
       return {
         kind: "not_evaluated",

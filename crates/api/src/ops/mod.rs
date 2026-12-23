@@ -23,6 +23,7 @@ pub mod users;
 pub mod agent_configs;
 pub mod findings;
 pub mod llm;
+pub mod llm_activity;
 pub mod registries;
 pub mod scan_settings;
 pub mod scans;

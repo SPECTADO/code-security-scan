@@ -239,4 +239,8 @@ export const llm: Record<keyof typeof en, string> = {
     "Pozdější úspěšné volání toto neruší. Test spojení jen vypíše modely, takže chybějící kredit neukáže.",
   "llm.last_failure_message": "Zpráva poskytovatele",
   "llm.http_status": "HTTP {status}",
+  "llm.max_models": "Modelů současně",
+  "llm.max_models_help":
+    "Kolik různých modelů smí u poskytovatele běžet najednou. Pro Ollamu na jednom počítači nechte 1: skeny pak běží po sobě a modely se přepínají co nejméně. Prázdné pole znamená bez omezení.",
+  "llm.max_models_none": "Bez omezení",
 };

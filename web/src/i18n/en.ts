@@ -10,6 +10,7 @@ import { auth } from "./messages/en/auth";
 import { common } from "./messages/en/common";
 import { findings } from "./messages/en/findings";
 import { llm } from "./messages/en/llm";
+import { llma } from "./messages/en/llma";
 import { llmx } from "./messages/en/llmx";
 import { planned } from "./messages/en/planned";
 import { profile } from "./messages/en/profile";
@@ -28,6 +29,7 @@ export const en = {
   ...projects,
   ...planned,
   ...llm,
+  ...llma,
   ...llmx,
   ...scanSettings,
   ...scans,

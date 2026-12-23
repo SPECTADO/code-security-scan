@@ -238,4 +238,8 @@ export const llm = {
     "A later successful call does not clear this. The connection test only lists models, so it cannot show missing credit.",
   "llm.last_failure_message": "Provider message",
   "llm.http_status": "HTTP {status}",
+  "llm.max_models": "Models at the same time",
+  "llm.max_models_help":
+    "How many different models this provider may run at once. Keep 1 for Ollama on one computer: scans then run one after another and models are switched as little as possible. Empty means no limit.",
+  "llm.max_models_none": "No limit",
 } as const;

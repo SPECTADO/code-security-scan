@@ -481,6 +481,16 @@
       "blocked_by_network_policy",
       "other"
     ],
+    "LlmWaitsFor": [
+      "scan",
+      "evaluation"
+    ],
+    "LlmWork": [
+      "scan",
+      "evaluation",
+      "profile",
+      "proposal"
+    ],
     "Locale": [
       "en",
       "cs"
@@ -1144,6 +1154,10 @@
     "github_credentials.update": {
       "params": "UpdateGithubCredentialParams",
       "result": "GithubCredential"
+    },
+    "llm_activity.get": {
+      "params": "NoParams",
+      "result": "LlmActivity"
     },
     "llm_assignment.apply": {
       "params": "ApplyAssignmentParams",
@@ -3517,6 +3531,7 @@
         "key": "x",
         "kind": "openai_compat",
         "max_concurrency": 1,
+        "max_models": 1,
         "name": "x",
         "systemone_path": "x",
         "timeout_secs": 1
@@ -3537,6 +3552,7 @@
         "anthropic_version",
         "key",
         "max_concurrency",
+        "max_models",
         "systemone_path",
         "timeout_secs"
       ],
@@ -3546,6 +3562,7 @@
         "enabled",
         "key",
         "max_concurrency",
+        "max_models",
         "systemone_path",
         "timeout_secs"
       ]
@@ -3790,7 +3807,8 @@
           "score": 1,
           "status": "not_evaluated",
           "version": 1,
-          "waiting_for_provider": true
+          "waiting_for_provider": true,
+          "waiting_for_scan": "x"
         },
         "health": {
           "back_at": "2026-12-18T10:00:00Z",
@@ -5795,7 +5813,8 @@
               "score": 1,
               "status": "not_evaluated",
               "version": 1,
-              "waiting_for_provider": true
+              "waiting_for_provider": true,
+              "waiting_for_scan": "x"
             },
             "family": "x",
             "health": {
@@ -5883,7 +5902,8 @@
               "score": 1,
               "status": "not_evaluated",
               "version": 1,
-              "waiting_for_provider": true
+              "waiting_for_provider": true,
+              "waiting_for_scan": "x"
             },
             "family": "x",
             "health": {
@@ -5995,6 +6015,169 @@
       },
       "nullable": [],
       "omittable": []
+    },
+    "LlmActivity": {
+      "direction": "response",
+      "full": {
+        "models": [
+          {
+            "active_calls": 1,
+            "agent_group": "critic",
+            "done": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "project_name": "x",
+            "provider_max_models": 1,
+            "provider_name": "x",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "scan_kind": "quick",
+            "since": "2026-12-18T10:00:00Z",
+            "total": 1,
+            "waiting_calls": 1,
+            "work": "scan"
+          }
+        ],
+        "queue": [
+          {
+            "model_name": "x",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "project_name": "x",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "scan_kind": "quick",
+            "since": "2026-12-18T10:00:00Z",
+            "waits_for": "scan",
+            "work": "scan"
+          }
+        ]
+      },
+      "minimal": {
+        "models": [
+          {
+            "active_calls": 1,
+            "agent_group": "critic",
+            "done": 1,
+            "model_id": "09090909-0909-0909-0909-090909090909",
+            "model_name": "x",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "project_name": "x",
+            "provider_max_models": 1,
+            "provider_name": "x",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "scan_kind": "quick",
+            "since": "2026-12-18T10:00:00Z",
+            "total": 1,
+            "waiting_calls": 1,
+            "work": "scan"
+          }
+        ],
+        "queue": [
+          {
+            "model_name": "x",
+            "project_id": "09090909-0909-0909-0909-090909090909",
+            "project_name": "x",
+            "scan_id": "09090909-0909-0909-0909-090909090909",
+            "scan_kind": "quick",
+            "since": "2026-12-18T10:00:00Z",
+            "waits_for": "scan",
+            "work": "scan"
+          }
+        ]
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "LlmActivityModel": {
+      "direction": "response",
+      "full": {
+        "active_calls": 1,
+        "agent_group": "critic",
+        "done": 1,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "project_name": "x",
+        "provider_max_models": 1,
+        "provider_name": "x",
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "scan_kind": "quick",
+        "since": "2026-12-18T10:00:00Z",
+        "total": 1,
+        "waiting_calls": 1,
+        "work": "scan"
+      },
+      "minimal": {
+        "active_calls": 1,
+        "agent_group": "critic",
+        "done": null,
+        "model_id": "09090909-0909-0909-0909-090909090909",
+        "model_name": "x",
+        "project_id": null,
+        "project_name": null,
+        "provider_max_models": null,
+        "provider_name": "x",
+        "scan_id": null,
+        "scan_kind": null,
+        "since": "2026-12-18T10:00:00Z",
+        "total": null,
+        "waiting_calls": 1,
+        "work": "scan"
+      },
+      "nullable": [
+        "done",
+        "project_id",
+        "project_name",
+        "provider_max_models",
+        "scan_id",
+        "scan_kind",
+        "total"
+      ],
+      "omittable": [
+        "done",
+        "project_id",
+        "project_name",
+        "provider_max_models",
+        "scan_id",
+        "scan_kind",
+        "total"
+      ]
+    },
+    "LlmActivityQueued": {
+      "direction": "response",
+      "full": {
+        "model_name": "x",
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "project_name": "x",
+        "scan_id": "09090909-0909-0909-0909-090909090909",
+        "scan_kind": "quick",
+        "since": "2026-12-18T10:00:00Z",
+        "waits_for": "scan",
+        "work": "scan"
+      },
+      "minimal": {
+        "model_name": null,
+        "project_id": null,
+        "project_name": null,
+        "scan_id": null,
+        "scan_kind": null,
+        "since": "2026-12-18T10:00:00Z",
+        "waits_for": "scan",
+        "work": "scan"
+      },
+      "nullable": [
+        "model_name",
+        "project_id",
+        "project_name",
+        "scan_id",
+        "scan_kind"
+      ],
+      "omittable": [
+        "model_name",
+        "project_id",
+        "project_name",
+        "scan_id",
+        "scan_kind"
+      ]
     },
     "LlmCallFailure": {
       "direction": "response",
@@ -6224,6 +6407,7 @@
         "last_test_status": "untested",
         "last_tested_at": "2026-12-18T10:00:00Z",
         "max_concurrency": 1,
+        "max_models": 1,
         "model_count": 1,
         "name": "x",
         "systemone_path": "x",
@@ -6262,6 +6446,7 @@
         "last_test_status": "untested",
         "last_tested_at": null,
         "max_concurrency": 1,
+        "max_models": null,
         "model_count": 1,
         "name": "x",
         "systemone_path": null,
@@ -6276,6 +6461,7 @@
         "last_failure",
         "last_test_details",
         "last_tested_at",
+        "max_models",
         "systemone_path"
       ],
       "omittable": [
@@ -6284,6 +6470,7 @@
         "key_hint",
         "last_failure",
         "last_test_details",
+        "max_models",
         "systemone_path"
       ]
     },
@@ -6316,7 +6503,8 @@
           "score": 1,
           "status": "not_evaluated",
           "version": 1,
-          "waiting_for_provider": true
+          "waiting_for_provider": true,
+          "waiting_for_scan": "x"
         },
         "family": "x",
         "health": {
@@ -6393,7 +6581,8 @@
           "score": 1,
           "status": "not_evaluated",
           "version": 1,
-          "waiting_for_provider": true
+          "waiting_for_provider": true,
+          "waiting_for_scan": "x"
         },
         "family": null,
         "health": {
@@ -6586,7 +6775,8 @@
             "score": 1,
             "status": "not_evaluated",
             "version": 1,
-            "waiting_for_provider": true
+            "waiting_for_provider": true,
+            "waiting_for_scan": "x"
           },
           "health": {
             "back_at": "2026-12-18T10:00:00Z",
@@ -6690,7 +6880,8 @@
             "score": 1,
             "status": "not_evaluated",
             "version": 1,
-            "waiting_for_provider": true
+            "waiting_for_provider": true,
+            "waiting_for_scan": "x"
           },
           "health": {
             "back_at": "2026-12-18T10:00:00Z",
@@ -7073,7 +7264,8 @@
         "score": 1,
         "status": "not_evaluated",
         "version": 1,
-        "waiting_for_provider": true
+        "waiting_for_provider": true,
+        "waiting_for_scan": "x"
       },
       "minimal": {
         "ceiling_micros": null,
@@ -7093,7 +7285,8 @@
         "score": null,
         "status": "not_evaluated",
         "version": null,
-        "waiting_for_provider": true
+        "waiting_for_provider": true,
+        "waiting_for_scan": null
       },
       "nullable": [
         "ceiling_micros",
@@ -7104,7 +7297,8 @@
         "requested_at",
         "run_id",
         "score",
-        "version"
+        "version",
+        "waiting_for_scan"
       ],
       "omittable": [
         "ceiling_micros",
@@ -7113,7 +7307,8 @@
         "reason",
         "run_id",
         "score",
-        "version"
+        "version",
+        "waiting_for_scan"
       ]
     },
     "ModelHealth": {
@@ -10187,6 +10382,11 @@
             "model_name": "x"
           }
         ],
+        "llm_wait": {
+          "project_id": "09090909-0909-0909-0909-090909090909",
+          "since": "2026-12-18T10:00:00Z",
+          "waits_for": "scan"
+        },
         "model_switches": [
           {
             "agent_group": "hunters",
@@ -10279,6 +10479,7 @@
             "model_name": "x"
           }
         ],
+        "llm_wait": null,
         "model_switches": [
           {
             "agent_group": "hunters",
@@ -10344,6 +10545,7 @@
         "error_code",
         "estimate",
         "finished_at",
+        "llm_wait",
         "requested_by",
         "schedule_id",
         "started_at",
@@ -10361,6 +10563,7 @@
         "error",
         "error_code",
         "estimate",
+        "llm_wait",
         "requested_by",
         "schedule_id",
         "summary",
@@ -11239,6 +11442,25 @@
         "next_before"
       ],
       "omittable": []
+    },
+    "ScanLlmWait": {
+      "direction": "response",
+      "full": {
+        "project_id": "09090909-0909-0909-0909-090909090909",
+        "since": "2026-12-18T10:00:00Z",
+        "waits_for": "scan"
+      },
+      "minimal": {
+        "project_id": null,
+        "since": "2026-12-18T10:00:00Z",
+        "waits_for": "scan"
+      },
+      "nullable": [
+        "project_id"
+      ],
+      "omittable": [
+        "project_id"
+      ]
     },
     "ScanPack": {
       "direction": "response",
@@ -13081,6 +13303,7 @@
           "key": "x",
           "kind": "openai_compat",
           "max_concurrency": 1,
+          "max_models": 1,
           "name": "x",
           "systemone_path": "x",
           "timeout_secs": 1
@@ -13096,6 +13319,7 @@
           "key": "x",
           "kind": "openai_compat",
           "max_concurrency": 1,
+          "max_models": 1,
           "name": "x",
           "systemone_path": "x",
           "timeout_secs": 1
@@ -13114,6 +13338,7 @@
         "key": "x",
         "kind": "openai_compat",
         "max_concurrency": 1,
+        "max_models": 1,
         "name": "x",
         "systemone_path": "x",
         "timeout_secs": 1
@@ -13127,6 +13352,7 @@
         "key",
         "kind",
         "max_concurrency",
+        "max_models",
         "name",
         "systemone_path",
         "timeout_secs"
@@ -13139,6 +13365,7 @@
         "key",
         "kind",
         "max_concurrency",
+        "max_models",
         "name",
         "systemone_path",
         "timeout_secs"

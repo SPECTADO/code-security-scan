@@ -75,7 +75,8 @@ web/
       ui/                       shadcn/ui copies (button, input, dialog, sheet, dropdown-menu, switch, ...)
       layout/                   AppShell, Sidebar, MobileDrawer, TopBar, ProjectSwitcher,
                                 LanguageSwitcher, ThemeToggle, UserMenu, InsecureTransportBar,
-                                ConnectionStatus
+                                ConnectionStatus, LlmActivityIndicator (which model works on
+                                what, polled every 5 s; details in a popover, § 37)
       viz/                      Sparkline (SVG), Donut (SVG), SeverityBar (SVG), TrendChart (canvas)
       feedback/                 EmptyState, ErrorState, Skeleton, Toasts (top on phones, bottom
                                 right from `sm`, so they never cover a sheet's buttons),

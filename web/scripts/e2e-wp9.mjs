@@ -52,6 +52,24 @@ export async function runAdminAndThreatModel(h, projectPath) {
   });
   await shots("30-llm-settings");
 
+  await step("header: which model works, on what, and what waits", async () => {
+    await clickSelector("[data-testid=llm-activity]");
+    await waitFor("activity popover", has("Critic verifies findings"));
+    await want("local-ollama 1 / 1", "8 of 17 done", "Evaluation of mimo-v2.6", "Waits for a scan");
+    await noOverflowOnPhone("activity popover");
+  });
+  await shots("30b-llm-activity");
+  await step("llm: a model row evaluates again and removes", async () => {
+    await clickSelector("[data-testid=llm-activity]");
+    await clickSelector("[data-testid=llm-tab-models]");
+    await waitFor("row actions", has("Remove"));
+    await noOverflowOnPhone("models tab");
+  });
+  await shots("30c-llm-models");
+  await step("llm: back to the providers", async () => {
+    await clickSelector("[data-testid=llm-tab-providers]");
+  });
+
   await step("llm: add a provider; the key is never echoed back", async () => {
     await clickText("Add provider");
     await waitFor("dialog", has("Create connector"));

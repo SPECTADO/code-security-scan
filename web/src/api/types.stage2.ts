@@ -769,6 +769,14 @@ export const TM_CHANGE_KIND_VALUES: readonly TmChangeKind[] = [
 ] as const;
 
 /** An LLM endpoint configured by an admin. */
+/** `Scan.llm_wait`: the scan's limited provider is taken (§ 37). */
+export type LlmWaitsFor = "scan" | "evaluation";
+export interface ScanLlmWait {
+  waits_for: LlmWaitsFor;
+  project_id: Uuid | null;
+  since: Timestamp;
+}
+
 export interface LlmConnector {
   id: Uuid;
   name: string;
@@ -785,6 +793,8 @@ export interface LlmConnector {
   anthropic_version: string | null;
   timeout_secs: number;
   max_concurrency: number;
+  /** Different models at the same time; `null` = no limit (§ 37). */
+  max_models: number | null;
   last_test_status: ConnectorTestStatus;
   last_test_details: unknown | null;
   last_tested_at: Timestamp | null;
@@ -848,6 +858,8 @@ export interface ModelEvaluation {
   error_class: LlmErrorClass | null;
   /** Queued behind a connector that is out of rotation. */
   waiting_for_provider: boolean;
+  /** Queued behind a scan on the same limited provider: that scan's project (§ 37). */
+  waiting_for_scan: string | null;
   score: number | null;
   groups: GroupEvaluation[];
   run_id: Uuid | null;
@@ -881,6 +893,7 @@ export interface CreateLlmConnectorRequest {
   timeout_secs?: number | null;
   /** Default 4. */
   max_concurrency?: number | null;
+  max_models?: number | null;
   enabled?: boolean;
 }
 
@@ -896,6 +909,7 @@ export interface UpdateLlmConnectorRequest {
   anthropic_version?: string | null;
   timeout_secs?: number;
   max_concurrency?: number;
+  max_models?: number | null;
   enabled?: boolean;
 }
 
@@ -1347,6 +1361,8 @@ export interface Scan {
   llm_refusals: LlmRefusal[];
   /** Model switches of this scan, oldest first (§ 34.17); provider text never included. */
   model_switches: ModelSwitch[];
+  /** Why a queued scan has not started (§ 37). */
+  llm_wait: ScanLlmWait | null;
   /** The scan this one continues (§ 32), if it is a continuation. */
   continues_scan_id: Uuid | null;
   /** The scan that continues this one, if any. */

@@ -2153,3 +2153,244 @@ async fn a_full_scan_reexamines_unverified_findings() {
     drop(fixture);
     db.drop_db().await;
 }
+
+/// § 37: scans that need the same limited provider run one after another, oldest first; the
+/// waiting one stays `queued` (its time limit has not started) and says what it waits for. An
+/// evaluation neither starts next to a scan nor before a waiting one, and a running evaluation is
+/// not interrupted.
+#[tokio::test]
+async fn scans_on_a_limited_provider_run_one_after_another() {
+    use app_core::repo::{llm_models, llm_schedule};
+    let db = db_or_skip!();
+    let fixture = Fixture::new();
+    seed_models(&db).await;
+    let (connector, model): (Uuid, Uuid) =
+        sqlx::query_as("SELECT connector_id, id FROM llm_models")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE llm_connectors SET max_models = 1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut fake = FakeModels::new();
+    fake.model.id = model;
+    fake.model.connector_id = connector;
+    let h = harness(&db, &fixture, Arc::new(fake), Arc::new(Script::default()));
+    let first_project = seed_project(&db, "first", "public").await;
+    let second_project = seed_project(&db, "second", "public").await;
+    let first = start_scan(&db, first_project, None).await;
+    let second = start_scan(&db, second_project, None).await;
+
+    // The first one takes the provider; the second one and an evaluation wait.
+    assert!(
+        llm_schedule::admit_scan(&db.worker, first, &[connector])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !llm_schedule::admit_scan(&db.worker, second, &[connector])
+            .await
+            .unwrap()
+    );
+    let wait = llm_schedule::scan_wait(&db.pool, second)
+        .await
+        .unwrap()
+        .expect("the second scan waits");
+    assert_eq!(wait.scan_id, Some(first));
+    assert_eq!(wait.project_name.as_deref(), Some("first"));
+    let started: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT started_at FROM scans WHERE id = $1")
+            .bind(second)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(started.is_none(), "the time limit starts with the scan");
+    sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'queued', evaluation_requested_at = now(), \
+         evaluation_ceiling_micros = 1000000",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let next_evaluation = async || {
+        let mut tx = db.worker.begin().await.unwrap();
+        let next = llm_models::lock_next_queued(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        next.map(|m| m.id)
+    };
+    assert_eq!(next_evaluation().await, None);
+    assert!(
+        llm_schedule::evaluation_waits_for_scan(&db.worker)
+            .await
+            .unwrap()
+    );
+    let queue = llm_schedule::queue(&db.pool).await.unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(queue.iter().all(|q| q.waits_for_scan));
+
+    // An evaluation that runs already holds a scan back, not the other way round.
+    sqlx::query("UPDATE scans SET status = 'cancelled', finished_at = now() WHERE id = $1")
+        .bind(first)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(next_evaluation().await, None, "the waiting scan goes first");
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_probe_runs (status, model_ids, groups, probe_version, cost_ceiling_micros) \
+         VALUES ('running', ARRAY[$1], ARRAY['critic'], 1, 1000000) RETURNING id",
+    )
+    .bind(model)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !llm_schedule::admit_scan(&db.worker, second, &[connector])
+            .await
+            .unwrap()
+    );
+    let wait = llm_schedule::scan_wait(&db.pool, second)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.scan_id, None);
+    sqlx::query(
+        "UPDATE llm_probe_runs SET status = 'completed', finished_at = now() WHERE id = $1",
+    )
+    .bind(run)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE llm_models SET evaluation_status = 'none'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // Through the real jobs: both scans finish, one after the other, and no attempt is lost.
+    let third = start_scan(&db, first_project, None).await;
+    drive(&db, &h, "w1", second, None, &no_hook).await;
+    drive(&db, &h, "w1", third, None, &no_hook).await;
+    let span = async |id: Uuid| -> (time::OffsetDateTime, time::OffsetDateTime) {
+        sqlx::query_as("SELECT started_at, finished_at FROM scans WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    let (a, b) = (span(second).await, span(third).await);
+    assert!(b.0 >= a.1, "the third scan started before the second ended");
+    let attempts: i32 =
+        sqlx::query_scalar("SELECT max(attempts) FROM jobs WHERE kind = 'scan.source'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, 1, "waiting must not use up attempts");
+
+    drop(h);
+    drop(fixture);
+    db.drop_db().await;
+}
+
+/// § 37: two workers never have two models at work on a provider with one place, nor more calls
+/// than `max_concurrency`, and the work of the loaded model is finished first.
+#[tokio::test]
+async fn call_limits_hold_across_workers() {
+    use app_core::repo::llm_schedule::{self, SwitchRule};
+    use llm::limits::{CallInfo, CallLimiter};
+    use worker::llm_limits::DbLimiter;
+    let db = db_or_skip!();
+    seed_models(&db).await;
+    let (connector, a): (Uuid, Uuid) = sqlx::query_as("SELECT connector_id, id FROM llm_models")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let b: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_models (connector_id, model_name, display_name, context_tokens, \
+           max_output_tokens, supports_tools, supports_json_schema, supports_sampling_params, \
+           supports_seed) VALUES ($1, 'n', 'n', 8000, 1000, true, true, false, false) RETURNING id",
+    )
+    .bind(connector)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE llm_connectors SET max_models = 1, max_concurrency = 2")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let rule = SwitchRule {
+        idle: Duration::from_millis(300),
+        max_hold: Duration::from_secs(600),
+    };
+    let workers = [
+        Arc::new(DbLimiter::new(db.worker.clone(), rule)),
+        Arc::new(DbLimiter::new(db.worker.clone(), rule)),
+    ];
+    let running: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+    let order: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..12usize {
+        let model = if i % 2 == 0 { a } else { b };
+        let (w, running, order) = (workers[i % 4 / 2].clone(), running.clone(), order.clone());
+        set.spawn(async move {
+            let permit = w
+                .acquire(CallInfo {
+                    connector_id: connector,
+                    model_id: model,
+                    scan_id: None,
+                    task_id: None,
+                    run_id: None,
+                    purpose: "scan",
+                    agent_group: "critic",
+                })
+                .await;
+            {
+                let mut r = running.lock().unwrap();
+                r.push(model);
+                assert!(r.len() <= 2, "too many calls: {r:?}");
+                assert!(r.iter().all(|m| *m == model), "two models at once: {r:?}");
+                order.lock().unwrap().push(model);
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let mut r = running.lock().unwrap();
+            let at = r.iter().position(|m| *m == model).unwrap();
+            r.remove(at);
+            drop(r);
+            drop(permit);
+        });
+    }
+    while let Some(r) = set.join_next().await {
+        r.unwrap();
+    }
+    let order = order.lock().unwrap().clone();
+    assert_eq!(order.len(), 12);
+    let switches = order.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(switches, 1, "{order:?}");
+
+    // The dispatcher keeps to the loaded model's work, and only for `max_hold`.
+    let (loaded, other) = (order[11], order[0]);
+    let mut conn = db.pool.acquire().await.unwrap();
+    for (l, o, hold, want) in [
+        (loaded, other, rule.max_hold, true),
+        (other, loaded, rule.max_hold, false),
+        (loaded, other, Duration::ZERO, false),
+    ] {
+        let rule = SwitchRule {
+            max_hold: hold,
+            ..rule
+        };
+        let stay = llm_schedule::stay_with(&mut conn, connector, l, o, rule).await;
+        assert_eq!(stay.unwrap(), want);
+    }
+    drop(conn);
+
+    // A finished call stays visible for a moment; an abandoned wait leaves nothing.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let seen = llm_schedule::activity(&db.pool).await.unwrap();
+    assert!(
+        seen.iter()
+            .all(|r| r.active_calls == 0 && r.waiting_calls == 0)
+    );
+    assert!(!seen.is_empty());
+
+    db.drop_db().await;
+}

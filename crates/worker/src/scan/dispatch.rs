@@ -17,6 +17,7 @@ use std::sync::Arc;
 use app_core::domain::jobs::task_job;
 use app_core::domain::{AgentGroup, ScanKind, ScanPhase, TaskKind, TaskStatus};
 use app_core::jobs;
+use app_core::repo::llm_schedule;
 use app_core::repo::scans::{self, ScanRow};
 use app_core::repo::tasks::{self, NewTask, TaskRow};
 use serde_json::json;
@@ -36,6 +37,26 @@ fn is_critic_like(k: TaskKind) -> bool {
         k,
         TaskKind::Critic | TaskKind::Reexamine | TaskKind::ControlRecheck
     )
+}
+
+/// § 37: the hunters' and the Critic's models share a provider that holds one of them, and the
+/// hunters' model is loaded: hunts go first for a while instead of a model switch per candidate.
+async fn stay_with_hunters(
+    env: &ScanEnv,
+    conn: &mut PgConnection,
+    scan: &ScanRow,
+) -> anyhow::Result<bool> {
+    let models = super::models::ModelSnapshot::of(&scan.config_snapshot);
+    let first = |g| models.chain(g).first().copied();
+    let (Some((hunter, on)), Some((critic, critic_on))) =
+        (first(AgentGroup::Hunters), first(AgentGroup::Critic))
+    else {
+        return Ok(false);
+    };
+    if hunter == critic || on != critic_on {
+        return Ok(false);
+    }
+    Ok(llm_schedule::stay_with(conn, on, hunter, critic, env.timing.model_switch).await?)
 }
 
 /// Budget figures of one dispatch decision (micro-USD).
@@ -336,9 +357,10 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
             fail_groups_without_models(env, &mut conn, &scan).await?;
             let running = tasks::count_running(&mut conn, scan.id).await?;
             let mut slots = env.timing.max_parallel_tasks - running;
+            let mut hunts_first = stay_with_hunters(env, &mut conn, &scan).await?;
             while slots > 0 {
                 let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-                let next = tasks::next_queued(&mut tx, scan.id, 1).await?;
+                let next = tasks::next_queued(&mut tx, scan.id, 1, hunts_first).await?;
                 let Some(t) = next.into_iter().next() else {
                     tx.commit().await?;
                     break;
@@ -349,6 +371,12 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                     dispatch_one(&mut tx, scan.id, &t).await?;
                     tx.commit().await?;
                     slots -= 1;
+                    continue;
+                }
+                if hunts_first && !critic {
+                    // Out of the usual order only to save a model switch: never a reason to skip.
+                    hunts_first = false;
+                    tx.commit().await?;
                     continue;
                 }
                 // The next task does not fit: it and every lower-priority task of its kind are

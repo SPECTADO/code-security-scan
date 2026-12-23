@@ -483,3 +483,31 @@ building-block survey. Summary in `docs/design/stage2.md` § 26 and the update n
     keeps a note of what was removed, why and when, and a banner offers a new proposal. Models
     that are out **for a time** (soft failures, rate limit; they come back by themselves) stay in
     their place, greyed, with "Out of rotation until HH:MM".
+
+## Decision added on 2026-12-23: LLM activity, limits and scheduling (approved by Ladislav Soukup on 2026-12-23)
+
+Goal: a local provider (Ollama) serves scans and evaluations without overload and without needless
+model switches, and people can see what it is doing.
+
+This is decision **D35** (ADR 0059).
+
+Decided by the owner:
+- A scan goes before an evaluation on the same limited provider. An evaluation that already runs
+  is not interrupted; the scan waits for its end.
+- Scans that need the same limited provider run one after another. The waiting scan stays queued,
+  says what it waits for, and its time limit starts with the real start.
+
+Confirmed with the mockup:
+- Provider setting "Models at the same time": 1 by default for Ollama, no limit for the others.
+- This limit and `max_concurrency` count across all scans, evaluations and worker replicas.
+- Within a scan, work for the loaded model goes first; a bound on the wait keeps the other work
+  from starving.
+- Header indicator with the model, the job, its progress and the queue. Everyone signed in sees that
+  a model works; project names only for projects they can access.
+- "Evaluate again" and "Remove" directly in the model row, with the reason when unavailable.
+- The repair turn of an Ollama call enforces the schema and sends no tools (extends ADR 0058).
+
+Out of scope: moving a running scan to another provider, pausing a scan, loading models ahead.
+
+Done when: tests cover the shared limits with two workers, both waiting rules and the order of work
+by model; a quick scan on Ollama runs with one loaded model per phase; docs and ADR are updated.

@@ -29,6 +29,7 @@ use crate::cost::{self, call_cost, is_priced};
 use crate::health::{
     self, Admission, EventModel, GateModel, HealthGate, ModelEvent, OutInfo, TrialClaim,
 };
+use crate::limits::{CallInfo, CallLimiter, CallPermit};
 use crate::strict_schema;
 use crate::validate::{self, Invalid};
 use crate::{
@@ -83,6 +84,8 @@ struct Inner {
     /// trials (scans), otherwise only report signals (probe calls, § 34.12).
     health: Option<Arc<dyn HealthGate>>,
     consult_health: bool,
+    /// Limits shared with every other client of the instance (§ 37).
+    limiter: Option<Arc<dyn CallLimiter>>,
     /// The configured place of each chain model (`(group, model)`); missing = its index.
     roles: Arc<HashMap<(AgentGroup, Uuid), ModelRole>>,
     /// Per group: the backup that served the latest switched call of this scan (on this
@@ -255,6 +258,33 @@ impl Inner {
             task_id: self.task_id,
             group,
             cancel: self.cancel.clone(),
+            repair: false,
+        }
+    }
+
+    /// Waits for a place under the shared limits (§ 37); `Cancelled` when the client is
+    /// cancelled meanwhile. Nothing is reserved or counted as latency while it waits.
+    async fn place(
+        &self,
+        group: AgentGroup,
+        m: &ResolvedModel,
+    ) -> Result<Option<CallPermit>, LlmError> {
+        let Some(limiter) = &self.limiter else {
+            return Ok(None);
+        };
+        let call = CallInfo {
+            connector_id: m.connector_id,
+            model_id: m.id,
+            scan_id: self.scan_id,
+            task_id: self.task_id,
+            run_id: self.subject.1,
+            purpose: self.subject.0.as_str(),
+            agent_group: group.as_str(),
+        };
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(LlmError::Cancelled),
+            permit = limiter.acquire(call) => Ok(Some(permit)),
         }
     }
 
@@ -737,6 +767,7 @@ impl Inner {
         meta: CallMeta,
         plain: bool,
         last_try: bool,
+        repair: bool,
     ) -> Result<Attempt, LlmError> {
         let plain_req;
         let req = if plain {
@@ -750,6 +781,13 @@ impl Inner {
             self.release(m, meta.trial).await;
             return Err(LlmError::Cancelled);
         }
+        let permit = match self.place(group, m).await {
+            Ok(p) => p,
+            Err(e) => {
+                self.release(m, meta.trial).await;
+                return Err(e);
+            }
+        };
         let input = cost::estimate_input_tokens(req);
         let (micros, tokens) =
             cost::reservation(&m.prices, input, u64::from(req.max_output_tokens));
@@ -763,13 +801,18 @@ impl Inner {
                 return Err(e);
             }
         };
+        let cx = CallContext {
+            repair,
+            ..self.cx(group)
+        };
         let started = Instant::now();
         let result = if plain {
-            chat.complete_plain(req, &self.cx(group)).await
+            chat.complete_plain(req, &cx).await
         } else {
-            chat.complete(req, &self.cx(group)).await
+            chat.complete(req, &cx).await
         };
         let latency = started.elapsed();
+        drop(permit);
         match result {
             Ok(resp) => {
                 let cost = self.settle(m, r, resp.usage.as_ref(), true, true).await?;
@@ -905,6 +948,7 @@ impl Inner {
                     meta,
                     plain,
                     last_try,
+                    repaired,
                 )
                 .await?;
             meta.trial = TrialClaim::default();
@@ -1090,6 +1134,13 @@ impl Inner {
         let output = 16 * req.questions.len() as u64;
         let (micros, tokens) = cost::reservation(&m.prices, input, output);
         let group = AgentGroup::Decision;
+        let permit = match self.place(group, m).await {
+            Ok(p) => p,
+            Err(e) => {
+                self.release(m, meta.trial).await;
+                return Err(e);
+            }
+        };
         let r = match self
             .reserve(group, m, prompt, attempt, micros, tokens, meta)
             .await
@@ -1103,6 +1154,7 @@ impl Inner {
         let started = Instant::now();
         let result = engine.decide(req, &self.cx(group)).await;
         let latency = started.elapsed();
+        drop(permit);
         let (usage, answered, billed) = match &result {
             Ok(resp) => (resp.usage, true, true),
             Err(LlmError::SchemaInvalid(_) | LlmError::Refused) => (None, true, true),
@@ -1278,6 +1330,7 @@ impl LlmClient {
                 log_payloads: false,
                 health: None,
                 consult_health: false,
+                limiter: None,
                 roles: Arc::default(),
                 served: Arc::default(),
                 last_failure: Default::default(),
@@ -1296,6 +1349,11 @@ impl LlmClient {
             i.health = Some(gate);
             i.consult_health = true;
         })
+    }
+
+    /// Every call waits for a place under the limits shared by the whole instance (§ 37).
+    pub fn with_limiter(self, limiter: Arc<dyn CallLimiter>) -> Self {
+        self.rebuild(|i| i.limiter = Some(limiter))
     }
 
     /// Reports every attempt's signal without consulting health (§ 34.12: probe calls measure
@@ -1374,6 +1432,7 @@ impl LlmClient {
                 log_payloads: shared.log_payloads,
                 health: shared.health.clone(),
                 consult_health: shared.consult_health,
+                limiter: shared.limiter.clone(),
                 roles: shared.roles.clone(),
                 served: shared.served.clone(),
                 last_failure: Default::default(),
@@ -1410,6 +1469,7 @@ impl LlmClient {
                 log_payloads: i.log_payloads,
                 health: i.health.clone(),
                 consult_health: i.consult_health,
+                limiter: i.limiter.clone(),
                 roles: i.roles.clone(),
                 served: i.served.clone(),
                 last_failure: Default::default(),

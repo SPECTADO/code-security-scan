@@ -535,6 +535,7 @@ answer `not_found`. Keyset lists: `scans.list` (`before` = `created_at`), `scans
 | `llm_models.evaluate` | `llm_probe.start` | `EvaluateModelsParams` [llm_setup] | `EvaluateModelsResult` [llm_setup] | admin |
 | `llm_models.evaluate_missing` | - | - | `EvaluateMissingResult` [llm_setup] | admin |
 | `llm_models.evaluation_cancel` | `llm_probe.cancel` | `EvaluationCancelParams` [llm_setup] | `ModelEvaluation` [llm] | admin |
+| `llm_activity.get` | - | - | `LlmActivity` [llm_activity] | user (scans of projects the caller cannot read appear without scan and project, § 37) |
 | `llm_settings.get` | `llm_setup.get` | - | `LlmSettings` [llm_setup] | admin |
 | `llm_settings.update` | `llm_setup.update` | `UpdateLlmSettingsParams` [llm_setup] | `LlmSettings` [llm_setup] | admin |
 | `llm_assignment.propose` | `llm_setup.propose` | `ProposeAssignmentParams` [llm_setup] | `AssignmentProposal` [llm_setup] | admin |

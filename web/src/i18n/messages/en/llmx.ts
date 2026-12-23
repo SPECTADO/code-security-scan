@@ -385,4 +385,11 @@ export const llmx = {
   "llmx.dec_removed_note": "The fixed rule decides until you choose another decision model.",
   "llmx.rm_removed_ens": "Removed from the ensemble: {model}",
   "llmx.rm_removed_extra": "Also removed: {model}",
+  "llmx.st_queued_scan": "Waits for a scan",
+  "llmx.st_queued_scan_detail": "Starts when the scan of {name} ends.",
+  "llmx.act_remove": "Remove",
+  "llmx.act_remove_for": "Remove {name}",
+  "llmx.eval_needs_enabled": "The model is disabled. Enable it to evaluate it.",
+  "llmx.eval_no_group_hint":
+    "Its context is {n} tokens. Raise the context or check the tools and the output limit in the model's form.",
 } as const;

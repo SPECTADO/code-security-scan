@@ -23,6 +23,8 @@ pub struct LlmConnectorRow {
     pub anthropic_version: Option<String>,
     pub timeout_secs: i32,
     pub max_concurrency: i32,
+    /// Different models that may work at the same time (§ 37); `None` = no limit.
+    pub max_models: Option<i32>,
     pub last_test_status: ConnectorTestStatus,
     pub last_test_details: Option<Value>,
     pub last_tested_at: Option<OffsetDateTime>,
@@ -50,6 +52,7 @@ pub struct NewLlmConnector {
     pub anthropic_version: Option<String>,
     pub timeout_secs: i32,
     pub max_concurrency: i32,
+    pub max_models: Option<i32>,
     pub enabled: bool,
     pub created_by: Uuid,
 }
@@ -67,12 +70,13 @@ pub struct LlmConnectorPatch {
     pub anthropic_version: Option<Option<String>>,
     pub timeout_secs: Option<i32>,
     pub max_concurrency: Option<i32>,
+    pub max_models: Option<Option<i32>>,
     pub enabled: Option<bool>,
 }
 
 const SELECT: &str = "SELECT c.id, c.name, c.kind, c.base_url, c.key_secret_id, c.key_hint,
         c.allow_private_network, c.systemone_path, c.anthropic_version, c.timeout_secs,
-        c.max_concurrency, c.last_test_status, c.last_test_details, c.last_tested_at, c.enabled,
+        c.max_concurrency, c.max_models, c.last_test_status, c.last_test_details, c.last_tested_at, c.enabled,
         (SELECT count(*) FROM llm_models m WHERE m.connector_id = c.id)::int4 AS model_count,
         c.failure_cleared_at, c.created_by, c.created_at, c.updated_at
      FROM llm_connectors c";
@@ -90,6 +94,7 @@ struct RawRow {
     anthropic_version: Option<String>,
     timeout_secs: i32,
     max_concurrency: i32,
+    max_models: Option<i32>,
     last_test_status: String,
     last_test_details: Option<Value>,
     last_tested_at: Option<OffsetDateTime>,
@@ -127,6 +132,7 @@ impl TryFrom<RawRow> for LlmConnectorRow {
             anthropic_version: r.anthropic_version,
             timeout_secs: r.timeout_secs,
             max_concurrency: r.max_concurrency,
+            max_models: r.max_models,
             last_test_status,
             last_test_details: r.last_test_details,
             last_tested_at: r.last_tested_at,
@@ -191,8 +197,8 @@ pub async fn insert(conn: &mut PgConnection, new: &NewLlmConnector) -> AppResult
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO llm_connectors (name, kind, base_url, key_secret_id, key_hint,
              allow_private_network, systemone_path, anthropic_version, timeout_secs,
-             max_concurrency, enabled, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             max_concurrency, max_models, enabled, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id",
     )
     .bind(&new.name)
@@ -205,6 +211,7 @@ pub async fn insert(conn: &mut PgConnection, new: &NewLlmConnector) -> AppResult
     .bind(&new.anthropic_version)
     .bind(new.timeout_secs)
     .bind(new.max_concurrency)
+    .bind(new.max_models)
     .bind(new.enabled)
     .bind(new.created_by)
     .fetch_one(&mut *tx)
@@ -273,6 +280,10 @@ pub async fn update(
         }
         if let Some(v) = patch.max_concurrency {
             set.push("max_concurrency = ").push_bind_unseparated(v);
+            any = true;
+        }
+        if let Some(v) = patch.max_models {
+            set.push("max_models = ").push_bind_unseparated(v);
             any = true;
         }
         if let Some(v) = patch.enabled {

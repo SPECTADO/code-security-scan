@@ -631,3 +631,16 @@ Built 2026-12-22 (record: § 34.29.14). Admin only, WebSocket only, no REST endp
 - **Running scans** keep the configuration they started with. A model out for good is skipped by
   failover as before (the next model of the chain answers). A replica that already built a scan's
   model client keeps calling a disabled or deleted provider's model until the scan ends.
+
+## LLM activity and shared limits (§ 37, ADR 0059)
+
+- `llm_connectors.create|update|get|list` have `max_models` (1 to 64, or `null` = no limit): how many
+  different models may work at the same time. When `create` leaves it out, `ollama` gets 1 and the
+  other kinds no limit. An explicit `null` lifts the limit.
+- `llm_activity.get` (every signed-in user) returns `models` (model, provider, kind of work, agent
+  group, active and waiting calls, `done` of `total`) and `queue` (scans and evaluations that wait).
+  `scan_id`, `scan_kind`, `project_id` and `project_name` are `null` for projects the caller cannot
+  read. There is no event: the UI polls it every 5 s.
+- `scans.get` has `llm_wait` (`waits_for`: `scan` or `evaluation`, `project_id`, `since`) while a queued
+  scan waits for its provider.
+- `ModelEvaluation.waiting_for_scan` names the project whose scan a queued evaluation waits for.

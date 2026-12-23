@@ -339,7 +339,11 @@ pub async fn describe(
         )),
         cancel.clone(),
     )
-    .with_run(LlmCallPurpose::Profile, run.id, Some(run.project_id));
+    .with_run(LlmCallPurpose::Profile, run.id, Some(run.project_id))
+    .with_limiter(Arc::new(crate::llm_limits::DbLimiter::new(
+        pool.clone(),
+        Default::default(),
+    )));
     let result = agents::profile::describe(&client, &settings_, &input, &cancel).await;
     // The threat call needs a layer that ran without running out of budget or provider; any
     // failure of it keeps the rule-made draft and is not a failure of the run.

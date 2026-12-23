@@ -6,9 +6,7 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
-  RefreshCwIcon,
   SparklesIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRpc, useRpcMutation } from "@/api/queries";
@@ -25,7 +23,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field } from "@/components/ui/field";
@@ -80,21 +77,8 @@ function SourceText({ m }: { m: LlmModel }) {
   }
 }
 
-function ModelMenu({
-  m,
-  onEdit,
-  onDelete,
-  onAction,
-  onMark,
-}: {
-  m: LlmModel;
-  onEdit: () => void;
-  onDelete: () => void;
-  onAction: (a: ModelAction) => void;
-  onMark: () => void;
-}) {
+function ModelMenu({ m, onEdit, onMark }: { m: LlmModel; onEdit: () => void; onMark: () => void }) {
   const { t } = useI18n();
-  const canEvaluate = m.price_input !== null && m.price_output !== null && m.enabled;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -108,11 +92,6 @@ function ModelMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {m.evaluation.status === "evaluated" && canEvaluate ? (
-          <DropdownMenuItem onSelect={() => onAction("reevaluate")}>
-            <RefreshCwIcon /> {t("llmx.act_reevaluate")}
-          </DropdownMenuItem>
-        ) : null}
         {m.decision_source === "manual" || m.decision_source === null ? (
           <DropdownMenuItem onSelect={onMark}>
             <GavelIcon />
@@ -121,10 +100,6 @@ function ModelMenu({
         ) : null}
         <DropdownMenuItem onSelect={onEdit}>
           <PencilIcon /> {t("llm.edit")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem destructive onSelect={onDelete}>
-          <Trash2Icon /> {t("common.delete")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -207,13 +182,7 @@ function ModelRow({
               ) : null}
               {!model.enabled ? <Badge tone="neutral">{t("llm.disabled")}</Badge> : null}
             </div>
-            <ModelMenu
-              m={model}
-              onEdit={onEdit}
-              onDelete={onDelete}
-              onAction={onAction}
-              onMark={onMark}
-            />
+            <ModelMenu m={model} onEdit={onEdit} onMark={onMark} />
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground xl:hidden">{connectorName}</p>
         </div>
@@ -253,6 +222,8 @@ function ModelRow({
           busy={busy}
           onAction={onAction}
           onProviderDetails={onProviderDetails}
+          onDelete={onDelete}
+          onEdit={onEdit}
         />
       </div>
     </li>

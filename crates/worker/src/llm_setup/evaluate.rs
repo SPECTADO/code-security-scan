@@ -36,6 +36,7 @@ use app_core::llm_setup::{DECISION_PROBE_VERSION, PROBE_VERSION, RANK_RULE_VERSI
 use app_core::repo::agent_configs;
 use app_core::repo::llm_connectors;
 use app_core::repo::llm_models;
+use app_core::repo::llm_schedule;
 use app_core::repo::llm_setup::{self as repo, NewProbeRun};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -43,6 +44,10 @@ use uuid::Uuid;
 
 use super::{Pool, Probe, Setup, publish};
 use crate::handlers::{JobContext, JobHandler};
+use crate::runner::Defer;
+
+/// How long the evaluation queue sleeps while a scan has the provider (§ 37).
+const SCAN_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `llm.evaluate` (§ 34.12).
 pub struct Evaluate(pub Setup);
@@ -79,6 +84,7 @@ impl JobHandler for Evaluate {
             .await;
         match res {
             Ok(v) => Ok(Some(v)),
+            Err(e) if e.downcast_ref::<Defer>().is_some() => Err(e),
             Err(e) if job.attempts >= job.max_attempts => {
                 tracing::warn!(error = %e, "evaluation failed");
                 if let Some((model_id, run_id)) = current {
@@ -175,11 +181,16 @@ impl Evaluate {
                 }
             }
         }
+        // § 37: models that wait only because a scan goes first are taken up after it.
+        let waits = llm_schedule::evaluation_waits_for_scan(pool).await?;
         let proposal = if tally.evaluated > 0 {
             auto_propose(pool).await?
         } else {
             None
         };
+        if waits {
+            return Err(Defer(SCAN_FIRST_RETRY).into());
+        }
         Ok(json!({
             "evaluated": tally.evaluated,
             "not_evaluated": tally.not_evaluated,

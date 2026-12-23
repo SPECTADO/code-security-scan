@@ -100,6 +100,7 @@ fn new_connector(name: &str, by: Uuid) -> NewLlmConnector {
         anthropic_version: None,
         timeout_secs: 600,
         max_concurrency: 4,
+        max_models: None,
         enabled: true,
         created_by: by,
     }

@@ -14,6 +14,7 @@ pub(super) fn ex_llm_connector() -> LlmConnector {
         anthropic_version: Some("x".into()),
         timeout_secs: 1,
         max_concurrency: 1,
+        max_models: Some(1),
         last_test_status: ConnectorTestStatus::Untested,
         last_test_details: Some(json!({"k": 1})),
         last_tested_at: Some(ts()),
@@ -70,6 +71,7 @@ pub(super) fn ex_model_evaluation() -> ModelEvaluation {
         reason: Some(EvaluationReason::ProviderRefused),
         error_class: Some(LlmErrorClass::InsufficientCredit),
         waiting_for_provider: true,
+        waiting_for_scan: Some("x".into()),
         score: Some(1),
         groups: vec![ex_group_evaluation()],
         run_id: Some(id(9)),
@@ -117,6 +119,7 @@ pub(super) fn ex_create_llm_connector_request() -> CreateLlmConnectorRequest {
         anthropic_version: Some("x".into()),
         timeout_secs: Some(1),
         max_concurrency: Some(1),
+        max_models: Some(Some(1)),
         enabled: true,
     }
 }
@@ -131,6 +134,7 @@ pub(super) fn ex_update_llm_connector_request() -> UpdateLlmConnectorRequest {
         anthropic_version: Some(Some("x".into())),
         timeout_secs: Some(1),
         max_concurrency: Some(1),
+        max_models: Some(Some(1)),
         enabled: Some(true),
     }
 }
@@ -584,6 +588,7 @@ pub(super) fn ex_scan() -> Scan {
         summary: Some(json!({"k": 1})),
         llm_refusals: vec![ex_llm_refusal()],
         model_switches: vec![ex_model_switch()],
+        llm_wait: Some(super::onboarding::ex_scan_llm_wait()),
         continues_scan_id: Some(id(9)),
         continued_by_scan_id: Some(id(9)),
         chain: Some(ex_scan_chain()),

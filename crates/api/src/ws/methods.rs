@@ -128,6 +128,8 @@ ws_methods! {
         "llm_models.evaluate" => ops::llm_setup::models_evaluate, "admin";
         "llm_models.evaluate_missing" => ops::llm_setup::models_evaluate_missing, "admin";
         "llm_models.evaluation_cancel" => ops::llm_setup::models_evaluation_cancel, "admin";
+        // What the models do now (§ 37)
+        "llm_activity.get" => ops::llm_activity::get, "user";
         "llm_settings.get" => ops::llm_setup::settings_get, "admin";
         "llm_settings.update" => ops::llm_setup::settings_update, "admin";
         "llm_assignment.propose" => ops::llm_setup::assignment_propose, "admin";

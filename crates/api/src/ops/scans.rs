@@ -238,6 +238,17 @@ pub(crate) async fn scan_view_as(state: &AppState, r: &ScanRow, caller: Caller) 
         llm_refusals: llm_refusals(&r.config_snapshot, &events),
         // § 34.17: from `scan_model_events` (at most 200, no provider text).
         model_switches: events.iter().map(model_switch).collect(),
+        llm_wait: app_core::repo::llm_schedule::scan_wait(pool, r.id)
+            .await?
+            .map(|w| api_types::llm_activity::ScanLlmWait {
+                waits_for: if w.scan_id.is_some() {
+                    api_types::llm_activity::LlmWaitsFor::Scan
+                } else {
+                    api_types::llm_activity::LlmWaitsFor::Evaluation
+                },
+                project_id: w.project_id,
+                since: w.since,
+            }),
         continues_scan_id: r.continues_scan_id,
         continued_by_scan_id: scan_repo::continued_by(pool, r.id).await?,
         chain: continuation::chain(pool, r).await?,

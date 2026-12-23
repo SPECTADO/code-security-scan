@@ -86,6 +86,7 @@ fn connector_dto(
         anthropic_version: r.anthropic_version.clone(),
         timeout_secs: r.timeout_secs,
         max_concurrency: r.max_concurrency,
+        max_models: r.max_models,
         last_test_status: r.last_test_status,
         last_test_details: r.last_test_details.clone(),
         last_tested_at: r.last_tested_at,
@@ -126,6 +127,7 @@ fn connector_fields(r: &LlmConnectorRow) -> Map<String, Value> {
         "anthropic_version": r.anthropic_version,
         "timeout_secs": r.timeout_secs,
         "max_concurrency": r.max_concurrency,
+        "max_models": r.max_models,
         "enabled": r.enabled,
     }) {
         Value::Object(m) => m,
@@ -259,6 +261,11 @@ pub async fn connectors_create(
             p.max_concurrency.is_none_or(|c| (1..=64).contains(&c)),
             "max_concurrency",
             "out_of_range",
+        )
+        .check(
+            p.max_models.flatten().is_none_or(|c| (1..=64).contains(&c)),
+            "max_models",
+            "out_of_range",
         );
     check_kind_fields(
         &mut v,
@@ -286,6 +293,10 @@ pub async fn connectors_create(
             anthropic_version: p.anthropic_version,
             timeout_secs: p.timeout_secs.unwrap_or(600),
             max_concurrency: p.max_concurrency.unwrap_or(4),
+            // § 37: one machine serves a local Ollama; the other providers scale by themselves.
+            max_models: p
+                .max_models
+                .unwrap_or((p.kind == LlmConnectorKind::Ollama).then_some(1)),
             enabled: p.enabled,
             created_by: who.user.id,
         },
@@ -398,6 +409,13 @@ pub async fn connectors_update(
         req.max_concurrency.is_none_or(|c| (1..=64).contains(&c)),
         "max_concurrency",
         "out_of_range",
+    )
+    .check(
+        req.max_models
+            .flatten()
+            .is_none_or(|c| (1..=64).contains(&c)),
+        "max_models",
+        "out_of_range",
     );
     check_kind_fields(
         &mut v,
@@ -436,6 +454,7 @@ pub async fn connectors_update(
         anthropic_version: (anthropic != current.anthropic_version).then_some(anthropic),
         timeout_secs: req.timeout_secs,
         max_concurrency: req.max_concurrency,
+        max_models: req.max_models,
         enabled: req.enabled,
     };
     let change = llm_connectors::update(&mut tx, p.id, &patch).await?;
@@ -640,6 +659,8 @@ pub(crate) struct ModelContext {
     /// Instance-wide model health (§ 34.3) and the users who put rows back.
     rows: app_core::repo::llm_health::Snapshot,
     users: HashMap<Uuid, api_types::UserRef>,
+    /// Limited providers a scan has or waits for, with its project's name (§ 37).
+    taken: HashMap<Uuid, String>,
 }
 
 impl ModelContext {
@@ -669,6 +690,10 @@ impl ModelContext {
             health,
             rows: rows_,
             users,
+            taken: app_core::repo::llm_schedule::providers_taken_by_scans(pool)
+                .await?
+                .into_iter()
+                .collect(),
         })
     }
 
@@ -696,6 +721,9 @@ impl ModelContext {
             d.decision_source.is_some(),
             self.health.connector_out_hard.contains(&m.connector_id),
         );
+        if d.evaluation.status == api_types::llm::EvaluationStatus::Queued {
+            d.evaluation.waiting_for_scan = self.taken.get(&m.connector_id).cloned();
+        }
         d
     }
 }

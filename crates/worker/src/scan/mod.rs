@@ -45,6 +45,7 @@ use app_core::config::ScanWorkerConfig;
 use app_core::crypto::Keyring;
 use app_core::domain::jobs::{PhaseJob, TaskJob, phase_of_job_kind};
 use app_core::jobs::Job;
+use app_core::repo::llm_schedule::SwitchRule;
 use sqlx::PgPool;
 
 use crate::handlers::{JobContext, JobHandler};
@@ -70,6 +71,10 @@ pub struct Timing {
     pub retry_policy: Option<llm::RetryPolicy>,
     /// How often the model health view is read at most (§ 34.5, 5 s; tests use 0).
     pub health_refresh: Duration,
+    /// When a model gives its place on a limited provider to another one (§ 37).
+    pub model_switch: SwitchRule,
+    /// How long a scan that waits for a limited provider sleeps between two tries (§ 37).
+    pub scan_wait: Duration,
 }
 
 impl Default for Timing {
@@ -84,6 +89,8 @@ impl Default for Timing {
             clone_timeout: Duration::from_secs(10 * 60),
             retry_policy: None,
             health_refresh: crate::llm_health::DEFAULT_REFRESH,
+            model_switch: SwitchRule::default(),
+            scan_wait: Duration::from_secs(10),
         }
     }
 }

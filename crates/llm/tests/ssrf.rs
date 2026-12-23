@@ -56,6 +56,7 @@ fn cx() -> CallContext {
         task_id: None,
         group: AgentGroup::Critic,
         cancel: CancellationToken::new(),
+        repair: false,
     }
 }
 

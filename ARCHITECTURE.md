@@ -67,6 +67,13 @@ in `app_core::continuation`, `scans.continue`, the worker takeover in `worker::s
 | Auth | `crates/auth` | passwords, TOTP, recovery codes, passkeys, sessions, throttling, OIDC trait, `AuthService` |
 | Web UI | `web/` | Vite + React + TypeScript (strict) + Tailwind CSS, shadcn/ui components copied into `src/components/ui` (ADR 0023, `docs/frontend.md`). Built into static files by `deploy/frontend.Dockerfile` and served by its own Caddy container. One WebSocket client per tab (`src/api/ws/client.ts`: ids, timeouts, heartbeat, backoff, close codes, re-auth retry), a small REST client for the session flows, React Router, TanStack Query, own typed i18n (en, cs). The scan screens only mirror the backend: scan types the server says cannot be started (`scans.availability`) are shown inactive with its reason, and the finding counters come from `findings.counts`. The LLM settings are one page, `/admin/llm` (`web/src/features/admin/llm/settings/`: providers, models, assignment, decision model; § 34), and a scan shows its model switches and per-model usage by role |
 
+**Shared LLM limits (ADR 0059, `docs/design/stage2.md` § 37).** `max_concurrency` and `max_models` of a
+provider hold across all scans, evaluations and worker replicas: `LlmClient` asks a `CallLimiter`
+(`crates/llm/src/limits.rs`) before each call, the worker's `DbLimiter` (`crates/worker/src/llm_limits.rs`)
+answers from `llm_call_leases` and `llm_model_slots` (`crates/core/src/repo/llm_schedule.rs`). Scans that need
+the same limited provider run one after another (`llm_connector_holds`, `scan_llm_waits`). The same
+rows feed `llm_activity.get` and the indicator in the header of the web UI.
+
 Dependency direction: `api-types` <- `app-core` <- `auth` <- `api`, `cli`; `worker` -> `app-core`.
 `api-types` depends on nothing internal. Stage 2: `llm` -> `app-core`; `agents` -> `llm`,
 `analysers`, `app-core`; `broker` -> `app-core`; `worker` -> `llm`, `agents`, `broker`,

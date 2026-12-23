@@ -201,6 +201,7 @@ async fn the_providers_chat_refusal_of_a_decision_model_is_recognised() {
         task_id: None,
         group: AgentGroup::Critic,
         cancel: CancellationToken::new(),
+        repair: false,
     };
     let err = chat.complete(&request(None), &cx).await.unwrap_err();
     assert_eq!(err, LlmError::DecisionModel { status: 400 });
@@ -261,6 +262,7 @@ async fn a_truncated_state_fails_closed() {
         task_id: None,
         group: AgentGroup::Decision,
         cancel: CancellationToken::new(),
+        repair: false,
     };
     assert_eq!(
         m.decide(&question(), &cx).await.unwrap_err(),

@@ -1231,6 +1231,11 @@ fn harness_with_attempts(
             }),
             // Every call reads the health tables (two replicas see each other's outs at once).
             health_refresh: Duration::ZERO,
+            model_switch: app_core::repo::llm_schedule::SwitchRule {
+                idle: Duration::from_millis(50),
+                max_hold: Duration::from_secs(600),
+            },
+            scan_wait: Duration::from_millis(100),
         },
         runtime: Default::default(),
     });

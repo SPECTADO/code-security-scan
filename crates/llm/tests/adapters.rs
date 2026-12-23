@@ -30,6 +30,7 @@ fn cx() -> CallContext {
         task_id: None,
         group: AgentGroup::Critic,
         cancel: CancellationToken::new(),
+        repair: false,
     }
 }
 
@@ -905,4 +906,52 @@ async fn a_model_without_schema_support_is_told_the_schema() {
             _ => assert_eq!(reqs[0].body["response_format"]["type"], "json_object"),
         }
     }
+}
+
+/// ADR 0059: the repair turn of an Ollama call sends no tools and enforces the schema, also for a
+/// model that is not marked as able to; the prompt still states it. The history keeps its tool
+/// calls. Other providers get the tools again.
+#[tokio::test]
+async fn the_repair_turn_of_ollama_enforces_the_schema_without_tools() {
+    for json_schema in [true, false] {
+        let server = FakeServer::start(vec![
+            Answer::json(200, ollama_ok("The query is safe.")),
+            Answer::json(200, ollama_ok(r#"{"verdict":"refuted"}"#)),
+        ])
+        .await;
+        let h = handle(LlmConnectorKind::Ollama, &server);
+        let client = client_for(
+            resolved(&h, "m", caps(json_schema)),
+            Arc::new(InMemoryBudget::new(1_000_000_000, None)),
+            Arc::new(Recorder::default()),
+        )
+        .await;
+        let mut req = request(Some(verdict_schema()));
+        req.tools = vec![read_file_tool()];
+        client.run(AgentGroup::Critic, req).await.unwrap();
+        let reqs = server.requests();
+        assert!(reqs[0].body.get("format").is_none());
+        assert!(reqs[0].body.get("tools").is_some());
+        assert_eq!(reqs[1].body["format"], verdict_schema(), "{json_schema}");
+        assert!(reqs[1].body.get("tools").is_none());
+        let schema = verdict_schema().to_string();
+        assert_eq!(system_text(&reqs[1].body).matches(&schema).count(), 1);
+    }
+
+    let server = FakeServer::start(vec![
+        Answer::json(200, openai_ok("The query is safe.")),
+        Answer::json(200, openai_ok(r#"{"verdict":"refuted"}"#)),
+    ])
+    .await;
+    let h = handle(LlmConnectorKind::OpenaiCompat, &server);
+    let client = client_for(
+        resolved(&h, "m", caps(true)),
+        Arc::new(InMemoryBudget::new(1_000_000_000, None)),
+        Arc::new(Recorder::default()),
+    )
+    .await;
+    let mut req = request(Some(verdict_schema()));
+    req.tools = vec![read_file_tool()];
+    client.run(AgentGroup::Critic, req).await.unwrap();
+    assert!(server.requests()[1].body.get("tools").is_some());
 }

@@ -456,6 +456,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     reason: nul(EvaluationReason),
     error_class: nul(LlmErrorClass),
     waiting_for_provider: req(bool),
+    waiting_for_scan: nul(str),
     score: nul(num),
     groups: req(arrayOf(GroupEvaluation)),
     run_id: nul(str),
@@ -498,6 +499,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     anthropic_version: nul(str),
     timeout_secs: req(num),
     max_concurrency: req(num),
+    max_models: nul(num),
     last_test_status: req(ConnectorTestStatus),
     last_test_details: nul(json),
     last_tested_at: nul(str),
@@ -520,6 +522,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     anthropic_version: optNul(str),
     timeout_secs: optNul(num),
     max_concurrency: optNul(num),
+    max_models: optNul(num),
     enabled: opt(bool),
   });
   const UpdateLlmConnectorRequest = obj("UpdateLlmConnectorRequest", {
@@ -532,6 +535,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     anthropic_version: optNul(str),
     timeout_secs: opt(num),
     max_concurrency: opt(num),
+    max_models: optNul(num),
     enabled: opt(bool),
   });
   const UpdateLlmConnectorParams = obj("UpdateLlmConnectorParams", {
@@ -899,6 +903,12 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     model_name: nul(str),
     error_class: req(LlmErrorClass),
   });
+  const LlmWaitsFor = enumOf("LlmWaitsFor", ["scan", "evaluation"]);
+  const ScanLlmWait = obj("ScanLlmWait", {
+    waits_for: req(LlmWaitsFor),
+    project_id: nul(str),
+    since: req(str),
+  });
   const Scan = obj("Scan", {
     id: req(str),
     project_id: req(str),
@@ -926,6 +936,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     summary: nul(json),
     llm_refusals: req(arrayOf(LlmRefusal)),
     model_switches: req(arrayOf(ModelSwitch)),
+    llm_wait: nul(ScanLlmWait),
     continues_scan_id: nul(str),
     continued_by_scan_id: nul(str),
     chain: nul(ScanChain),
@@ -1699,6 +1710,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     DecisionSource,
     ModelRole,
     ModelSwitchKind,
+    LlmWaitsFor,
     UsageRole,
     AgentGroup,
     DecisionEngine,
@@ -1769,6 +1781,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     GroupEvaluation,
     ModelEvaluation,
     ModelSwitch,
+    ScanLlmWait,
     LlmCallFailure,
     LlmRefusal,
     CallFailureRow,
@@ -1995,6 +2008,8 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     ModelEvaluation,
     ConnectorHealth,
     LlmConnector,
+    ScanKind,
+    LlmWaitsFor,
   };
   return { enums, types, methods, refs };
 }
@@ -2007,6 +2022,7 @@ export type Stage2Mirror = {
   GroupEvaluation: S.GroupEvaluation;
   ModelEvaluation: S.ModelEvaluation;
   ModelSwitch: S.ModelSwitch;
+  ScanLlmWait: S.ScanLlmWait;
   LlmCallFailure: S.LlmCallFailure;
   LlmRefusal: S.LlmRefusal;
   CallFailureRow: S.CallFailureRow;

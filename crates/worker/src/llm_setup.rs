@@ -154,7 +154,11 @@ impl Setup {
             Arc::new(SqlRecorder::new(pool.clone(), 0)),
             CancellationToken::new(),
         )
-        .with_run(purpose, run_id, None);
+        .with_run(purpose, run_id, None)
+        .with_limiter(Arc::new(crate::llm_limits::DbLimiter::new(
+            pool.clone(),
+            Default::default(),
+        )));
         match &self.retry {
             Some(p) => c.with_retry_policy(p.clone()),
             None => c,

@@ -209,6 +209,7 @@ export function createStage2AdminMock(ctx) {
       anthropic_version: null,
       timeout_secs: 600,
       max_concurrency: 4,
+      max_models: null,
       last_test_status: "ok",
       last_test_details: {
         latency_ms: 412,
@@ -232,6 +233,7 @@ export function createStage2AdminMock(ctx) {
       anthropic_version: null,
       timeout_secs: 300,
       max_concurrency: 2,
+      max_models: 1,
       last_test_status: "untested",
       last_test_details: null,
       last_tested_at: null,
@@ -538,6 +540,7 @@ export function createStage2AdminMock(ctx) {
     anthropic_version: c.anthropic_version,
     timeout_secs: c.timeout_secs,
     max_concurrency: c.max_concurrency,
+    max_models: c.max_models,
     last_test_status: c.last_test_status,
     last_test_details: c.last_test_details,
     last_tested_at: c.last_tested_at,
@@ -1004,6 +1007,14 @@ export function createStage2AdminMock(ctx) {
         anthropic_version: p.kind === "anthropic" ? (p.anthropic_version ?? null) : null,
         timeout_secs: intIn(p.timeout_secs ?? 600, 10, 3600, "timeout_secs"),
         max_concurrency: intIn(p.max_concurrency ?? 4, 1, 64, "max_concurrency"),
+        max_models:
+          p.max_models === undefined
+            ? p.kind === "ollama"
+              ? 1
+              : null
+            : p.max_models === null
+              ? null
+              : intIn(p.max_models, 1, 64, "max_models"),
         last_test_status: "untested",
         last_test_details: null,
         last_tested_at: null,
@@ -1065,6 +1076,9 @@ export function createStage2AdminMock(ctx) {
         c.timeout_secs = intIn(patch.timeout_secs, 10, 3600, "timeout_secs");
       if ("max_concurrency" in patch)
         c.max_concurrency = intIn(patch.max_concurrency, 1, 64, "max_concurrency");
+      if ("max_models" in patch)
+        c.max_models =
+          patch.max_models === null ? null : intIn(patch.max_models, 1, 64, "max_models");
       if ("enabled" in patch) {
         const was = c.enabled;
         c.enabled = patch.enabled === true;

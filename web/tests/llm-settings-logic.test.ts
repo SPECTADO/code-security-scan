@@ -33,6 +33,7 @@ const evaluation = (over: Record<string, unknown> = {}) => ({
   reason: null,
   error_class: null,
   waiting_for_provider: false,
+  waiting_for_scan: null,
   score: null,
   groups: [],
   run_id: null,
@@ -61,8 +62,12 @@ describe("evaluation state of a model", () => {
     expect(of("none")).toMatchObject({ kind: "none", action: "evaluate" });
     expect(of("queued")).toMatchObject({ kind: "queued", action: "cancel" });
     expect(of("queued", { waiting_for_provider: true }).kind).toBe("queued_provider");
+    expect(of("queued", { waiting_for_scan: "Shop" })).toMatchObject({
+      kind: "queued_scan",
+      action: "cancel",
+    });
     expect(of("running")).toMatchObject({ kind: "running", action: "cancel" });
-    expect(of("evaluated")).toMatchObject({ kind: "evaluated", action: null });
+    expect(of("evaluated")).toMatchObject({ kind: "evaluated", action: "reevaluate" });
     expect(of("outdated")).toMatchObject({ kind: "outdated", action: "reevaluate" });
     expect(of("not_evaluated", { reason: "provider_refused", error_class: "auth" })).toMatchObject({
       kind: "not_evaluated",

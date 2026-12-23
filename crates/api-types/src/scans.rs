@@ -355,6 +355,8 @@ pub struct Scan {
     /// What the scan switched and why (§ 34.17), oldest first, at most 200. Model names, roles,
     /// class and HTTP status only: never provider text (members read this).
     pub model_switches: Vec<ModelSwitch>,
+    /// Why a queued scan has not started: its limited provider is taken (§ 37).
+    pub llm_wait: Option<crate::llm_activity::ScanLlmWait>,
     /// The scan this one continues (§ 32, ADR 0046 D19), if it is a continuation.
     pub continues_scan_id: Option<uuid::Uuid>,
     /// The scan that continues this one, if any.

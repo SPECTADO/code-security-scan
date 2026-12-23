@@ -68,6 +68,8 @@ export type OnboardingBase = ReturnType<typeof onboardingBaseSchemas>;
 
 /** Stage-1 and stage-2 schemas the onboarding types refer to. */
 export interface OnboardingDeps {
+  ScanKind: Schema<S.ScanKind>;
+  LlmWaitsFor: Schema<S.LlmWaitsFor>;
   UserRef: Schema<T.UserRef>;
   OkResponse: Schema<T.OkResponse>;
   IdParams: Schema<T.IdParams>;
@@ -511,6 +513,38 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   const AssignmentRemovals = obj("AssignmentRemovals", {
     removals: req(arrayOf(AssignmentRemoval)),
   });
+  const LlmWork = enumOf("LlmWork", ["scan", "evaluation", "profile", "proposal"]);
+  const LlmActivityModel = obj("LlmActivityModel", {
+    model_id: req(str),
+    model_name: req(str),
+    provider_name: req(str),
+    provider_max_models: nul(num),
+    work: req(LlmWork),
+    agent_group: req(c.AgentGroup),
+    scan_id: nul(str),
+    scan_kind: nul(c.ScanKind),
+    project_id: nul(str),
+    project_name: nul(str),
+    since: req(str),
+    active_calls: req(num),
+    waiting_calls: req(num),
+    done: nul(num),
+    total: nul(num),
+  });
+  const LlmActivityQueued = obj("LlmActivityQueued", {
+    work: req(LlmWork),
+    model_name: nul(str),
+    scan_id: nul(str),
+    scan_kind: nul(c.ScanKind),
+    project_id: nul(str),
+    project_name: nul(str),
+    waits_for: req(c.LlmWaitsFor),
+    since: req(str),
+  });
+  const LlmActivity = obj("LlmActivity", {
+    models: req(arrayOf(LlmActivityModel)),
+    queue: req(arrayOf(LlmActivityQueued)),
+  });
   const EvaluationCounts = obj("EvaluationCounts", {
     none: req(num),
     waiting_for_price: req(num),
@@ -721,6 +755,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   });
 
   const enums: readonly AnySchema[] = [
+    LlmWork,
     b.ParamSource,
     b.ModelTier,
     b.TierSource,
@@ -786,6 +821,9 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     DiscardAssignmentParams,
     AssignmentRemoval,
     AssignmentRemovals,
+    LlmActivityModel,
+    LlmActivityQueued,
+    LlmActivity,
     EvaluationCounts,
     DecisionModelSummary,
     LlmSettings,
@@ -829,6 +867,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "llm_models.evaluate": m(EvaluateModelsParams, EvaluateModelsResult),
     "llm_models.evaluate_missing": m(c.NoParams, EvaluateMissingResult),
     "llm_models.evaluation_cancel": m(EvaluationCancelParams, c.ModelEvaluation),
+    "llm_activity.get": m(c.NoParams, LlmActivity),
     "llm_settings.get": m(c.NoParams, LlmSettings),
     "llm_settings.update": m(UpdateLlmSettingsParams, LlmSettings),
     "llm_assignment.propose": m(ProposeAssignmentParams, AssignmentProposal),
@@ -879,6 +918,9 @@ export type OnboardingMirror = {
   DiscardAssignmentParams: O.DiscardAssignmentParams;
   AssignmentRemoval: O.AssignmentRemoval;
   AssignmentRemovals: O.AssignmentRemovals;
+  LlmActivityModel: O.LlmActivityModel;
+  LlmActivityQueued: O.LlmActivityQueued;
+  LlmActivity: O.LlmActivity;
   EvaluationCounts: O.EvaluationCounts;
   DecisionModelSummary: O.DecisionModelSummary;
   LlmSettings: O.LlmSettings;

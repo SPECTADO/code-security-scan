@@ -189,21 +189,24 @@ pub async fn list(pool: &PgPool, scan_id: Uuid) -> AppResult<Vec<TaskRow>> {
     )
 }
 
-/// Queued tasks in dispatch order (Critic first, then priority), locked for the dispatcher.
+/// Queued tasks in dispatch order (Critic first, or last with `critic_last`, then priority),
+/// locked for the dispatcher.
 pub async fn next_queued(
     conn: &mut PgConnection,
     scan_id: Uuid,
     limit: i64,
+    critic_last: bool,
 ) -> AppResult<Vec<TaskRow>> {
     rows(
         sqlx::query_as::<_, TaskDb>(q(
             "SELECT",
             "FROM scan_tasks WHERE scan_id = $1 AND status = 'queued' \
-             ORDER BY (kind IN ('critic', 'reexamine', 'control_recheck')) DESC, priority DESC, \
+             ORDER BY (kind IN ('critic', 'reexamine', 'control_recheck')) = $3 ASC, priority DESC, \
                task_key LIMIT $2 FOR UPDATE SKIP LOCKED",
         ))
         .bind(scan_id)
         .bind(limit.max(0))
+        .bind(critic_last)
         .fetch_all(conn)
         .await?,
     )

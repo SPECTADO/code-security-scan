@@ -14,11 +14,13 @@ import type {
   DecisionSource,
   LlmErrorClass,
   LlmModel,
+  LlmWaitsFor,
   ModelEvaluation,
   ModelHealth,
   ModelRef,
   ModelRole,
   PriceSource,
+  ScanKind,
 } from "./types.stage2";
 
 // --- enums ------------------------------------------------------------------------------------
@@ -514,6 +516,46 @@ export interface AssignmentRemoval {
 /** `llm_assignment.removals`: the open removals, newest first, at most 200. */
 export interface AssignmentRemovals {
   removals: AssignmentRemoval[];
+}
+
+/** What a model works on (§ 37). */
+export type LlmWork = "scan" | "evaluation" | "profile" | "proposal";
+
+/** One model at one kind of work; scan and project are `null` when the caller may not read them. */
+export interface LlmActivityModel {
+  model_id: Uuid;
+  model_name: string;
+  provider_name: string;
+  provider_max_models: number | null;
+  work: LlmWork;
+  agent_group: AgentGroup;
+  scan_id: Uuid | null;
+  scan_kind: ScanKind | null;
+  project_id: Uuid | null;
+  project_name: string | null;
+  since: Timestamp;
+  active_calls: number;
+  waiting_calls: number;
+  done: number | null;
+  total: number | null;
+}
+
+/** A scan or an evaluation that waits for a limited provider. */
+export interface LlmActivityQueued {
+  work: LlmWork;
+  model_name: string | null;
+  scan_id: Uuid | null;
+  scan_kind: ScanKind | null;
+  project_id: Uuid | null;
+  project_name: string | null;
+  waits_for: LlmWaitsFor;
+  since: Timestamp;
+}
+
+/** `llm_activity.get`. */
+export interface LlmActivity {
+  models: LlmActivityModel[];
+  queue: LlmActivityQueued[];
 }
 
 /** Models per evaluation state (§ 34.12); `missing` = enabled, priced and never evaluated. */

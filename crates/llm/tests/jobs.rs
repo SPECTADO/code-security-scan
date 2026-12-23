@@ -22,6 +22,7 @@ fn row(kind: LlmConnectorKind, base: &str, private: bool) -> LlmConnectorRow {
         anthropic_version: (kind == LlmConnectorKind::Anthropic).then(|| "2023-06-01".into()),
         timeout_secs: 10,
         max_concurrency: 2,
+        max_models: None,
         last_test_status: ConnectorTestStatus::Untested,
         last_test_details: None,
         last_tested_at: None,

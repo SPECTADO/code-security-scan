@@ -17,6 +17,7 @@ pub mod cost;
 pub mod health;
 pub mod http;
 pub mod jobs;
+pub mod limits;
 pub mod listing;
 pub mod provider_error;
 pub mod secret;
@@ -158,6 +159,9 @@ pub struct CallContext {
     pub task_id: Option<Uuid>,
     pub group: AgentGroup,
     pub cancel: CancellationToken,
+    /// The repair turn after an answer that did not match its schema: the model must answer now.
+    /// An adapter whose provider cannot enforce a schema next to tools sends no tools then.
+    pub repair: bool,
 }
 
 /// A decision-layer request (§ 18): named questions about one fenced state.
