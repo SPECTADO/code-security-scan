@@ -150,6 +150,8 @@ listen beyond loopback (`OLLAMA_HOST=0.0.0.0`, then keep the port closed to othe
 firewall). Details: [`docs/deployment.md`](docs/deployment.md), "A local LLM provider on the Docker
 host".
 
+Which model for which agent, with our measurements: [`docs/models.md`](docs/models.md).
+
 More (configuration reference, TLS, backups, key rotation, upgrades): [`docs/deployment.md`](docs/deployment.md).
 
 Notes: PostgreSQL is not published to the host; the bundled proxy does not support running behind
