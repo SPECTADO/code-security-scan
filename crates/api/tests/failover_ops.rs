@@ -54,7 +54,7 @@ async fn connector_and_model(admin: &mut Client, model_name: &str) -> (Uuid, Uui
         .call(
             "llm_models.create",
             json!({"connector_id": c, "model_name": model_name, "context_tokens": 100000,
-                   "max_output_tokens": 8000, "supports_tools": true, "supports_json_schema": true,
+                   "supports_tools": true, "supports_json_schema": true,
                    "supports_sampling_params": true, "supports_seed": false,
                    "price_input": 1000000, "price_output": 2000000, "enabled": true}),
         )
@@ -242,7 +242,7 @@ async fn members_see_model_switches_and_usage_roles_without_provider_text() {
     let mut outsider = login_user_full(&app, "out", outsider_id).await;
 
     let snapshot = json!({
-        "models": {"groups": [{"group": "hunters", "max_iterations": 3, "max_output_tokens": null,
+        "models": {"groups": [{"group": "hunters", "max_iterations": 3,
             "ensemble": [],
             "fallback": [
                 {"id": m, "connector_id": c, "model_name": "model-a", "role": "primary"},

@@ -397,7 +397,8 @@ pub async fn admit_scan(pool: &PgPool, scan_id: Uuid, connector_ids: &[Uuid]) ->
     .await?;
     let evaluation: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM llm_probe_runs r JOIN llm_models m ON m.id = ANY (r.model_ids)
-                         WHERE r.status IN ('queued', 'running') AND m.connector_id = ANY ($1))",
+                         WHERE r.status IN ('queued', 'running') AND r.paused_at IS NULL
+                           AND m.connector_id = ANY ($1))",
     )
     .bind(&limited)
     .fetch_one(&mut *tx)
@@ -448,14 +449,60 @@ pub async fn end_wait(conn: &mut PgConnection, scan_id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
-/// Whether an evaluation waits in the queue only because a scan goes first.
+/// Whether an evaluation waits, queued or stopped half-way, only because a scan goes first.
 pub async fn evaluation_waits_for_scan(pool: &PgPool) -> AppResult<bool> {
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM llm_models m
-                         WHERE m.evaluation_status = 'queued' AND {EVALUATION_GIVES_WAY})"
+                         WHERE m.evaluation_status IN ('queued', 'running')
+                           AND {EVALUATION_GIVES_WAY})"
     )))
     .fetch_one(pool)
     .await?)
+}
+
+/// Whether the evaluation of `model_id` must stop before its next case and let a scan go first.
+pub async fn gives_way(pool: &PgPool, model_id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM llm_models m WHERE m.id = $1 AND {EVALUATION_GIVES_WAY})"
+    )))
+    .bind(model_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// The evaluation run stopped for a scan, which may start now ([`admit_scan`]).
+pub async fn pause_run(pool: &PgPool, run_id: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE llm_probe_runs SET paused_at = now() WHERE id = $1 AND paused_at IS NULL")
+        .bind(run_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether the unfinished run `run_id` of `model_id` may go on. Decided under the lock of
+/// [`admit_scan`], so that a scan and the run never start together. When a scan goes first the run
+/// is paused, also one a crashed worker left without the mark; else the two would wait for each
+/// other.
+pub async fn resume_run(pool: &PgPool, run_id: Uuid, model_id: Uuid) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    lock_schedule(&mut tx).await?;
+    let waits: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM llm_models m WHERE m.id = $1 AND {EVALUATION_GIVES_WAY})"
+    )))
+    .bind(model_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE llm_probe_runs
+            SET paused_at = CASE WHEN $2 THEN coalesce(paused_at, now()) END
+          WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(waits)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(!waits)
 }
 
 /// The limited providers a scan runs on or waits for, with the scan's project name: an

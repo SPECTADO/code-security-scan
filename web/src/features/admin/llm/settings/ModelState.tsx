@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { type MessageKey, useI18n } from "@/i18n";
 import { errorClassKey } from "@/lib/llmErrors";
 import {
+  canEvaluateDeep,
   type EvalKind,
   evalView,
   healthView,
@@ -25,6 +26,7 @@ const EVAL_TONE: Record<EvalKind, Tone> = {
   queued_provider: "info",
   queued_scan: "warn",
   running: "info",
+  paused_scan: "warn",
   evaluated: "ok",
   not_evaluated: "neutral",
   outdated: "warn",
@@ -34,6 +36,7 @@ const ACTION_KEY: Record<ModelAction, MessageKey> = {
   price: "llmx.act_enter_price",
   evaluate: "llmx.act_evaluate",
   reevaluate: "llmx.act_reevaluate",
+  evaluate_deep: "llmx.act_evaluate_deep",
   cancel: "llmx.act_cancel_eval",
   put_back: "llmx.act_put_back",
   put_back_connector: "llmx.act_put_back_connector",
@@ -102,13 +105,15 @@ export function StateCell({
   const hv = healthView(model);
   const ev = evalView(model);
   const health = useHealthText();
+  const deep = model.evaluation.depth === "deep";
   const evText: Record<EvalKind, string> = {
     needs_price: t("llmx.st_needs_price"),
     none: t("llmx.st_none"),
-    queued: t("llmx.st_queued"),
+    queued: t(deep ? "llmx.st_queued_deep" : "llmx.st_queued"),
     queued_provider: t("llmx.st_queued_provider"),
     queued_scan: t("llmx.st_queued_scan"),
-    running: t("llmx.st_running"),
+    running: t(deep ? "llmx.st_running_deep" : "llmx.st_running"),
+    paused_scan: t("llmx.st_paused_scan"),
     evaluated: t("llmx.st_evaluated"),
     not_evaluated: t("llmx.st_not_evaluated"),
     outdated: t("llmx.st_outdated"),
@@ -118,13 +123,15 @@ export function StateCell({
       ? t("llmx.st_needs_price_detail")
       : ev.kind === "queued_scan"
         ? t("llmx.st_queued_scan_detail", { name: model.evaluation.waiting_for_scan ?? "" })
-        : ev.kind === "outdated"
-          ? t("llmx.st_outdated_detail")
-          : ev.kind === "not_evaluated" && ev.reason
-            ? t(REASON_KEY[ev.reason], {
-                class: ev.errorClass ? lowerFirst(t(errorClassKey(ev.errorClass))) : "",
-              })
-            : null;
+        : ev.kind === "paused_scan"
+          ? t("llmx.st_paused_scan_detail", { name: model.evaluation.waiting_for_scan ?? "" })
+          : ev.kind === "outdated"
+            ? t("llmx.st_outdated_detail")
+            : ev.kind === "not_evaluated" && ev.reason
+              ? t(REASON_KEY[ev.reason], {
+                  class: ev.errorClass ? lowerFirst(t(errorClassKey(ev.errorClass))) : "",
+                })
+              : null;
   // An evaluation needs an enabled model; say so instead of a button that does nothing.
   const blocked = !model.enabled;
   // Mostly a context window set too small: the way out is the model's own form.
@@ -207,8 +214,8 @@ export function StateCell({
   return (
     <div className="flex min-w-0 flex-col items-start gap-1" data-testid={`state-${model.id}`}>
       <Badge tone={EVAL_TONE[ev.kind]}>{evText[ev.kind]}</Badge>
-      {ev.kind === "running" ? (
-        <RunProgress runId={model.evaluation.run_id} label={evText.running} />
+      {ev.kind === "running" || ev.kind === "paused_scan" ? (
+        <RunProgress runId={model.evaluation.run_id} label={evText[ev.kind]} />
       ) : null}
       {detail ? <span className="text-xs leading-4 text-muted-foreground">{detail}</span> : null}
       {noGroup ? (
@@ -228,6 +235,7 @@ export function StateCell({
           </Button>
         ) : null}
         {button(ev.action)}
+        {canEvaluateDeep(model) ? button("evaluate_deep") : null}
         {removeButton}
       </div>
     </div>

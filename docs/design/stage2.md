@@ -76,7 +76,7 @@ anything that must reach a provider (connector test, price import) is a worker j
 | concept | meaning |
 |---|---|
 | **LLM connector** | an endpoint the admin configured: kind (`openai_compat`, `anthropic`, `ollama`, `systemone`), base URL, optional key (in `secrets`), network policy |
-| **LLM model** | a model offered by a connector, with context size, output limit, capabilities and prices |
+| **LLM model** | a model offered by a connector, with context size, capabilities and prices |
 | **Agent group config** | for one group (`mapping`, `planner`, `first_pass`, `hunters`, `critic`, `reporter`, `test_writer`, `decision`): ordered fallback list of models, optional ensemble, limits; global, with per-project override |
 | **Scan settings** | global defaults and per-project overrides: cost and token ceiling, wall-clock limit, branch, isolated tests opt-in, decision layer mode, install/build overrides, deprioritised paths, egress hosts |
 | **Scan schedule** | cron expression + time zone + branch for a project |
@@ -149,7 +149,7 @@ CREATE TABLE llm_connectors (
 CREATE TABLE llm_models (
   id uuid PK, connector_id uuid NOT NULL REFERENCES llm_connectors ON DELETE CASCADE,
   model_name text NOT NULL (1..200), display_name text NOT NULL,
-  context_tokens integer NOT NULL CHECK (> 0), max_output_tokens integer NOT NULL CHECK (> 0),
+  context_tokens integer NOT NULL CHECK (> 0), max_output_tokens integer NULL CHECK (> 0),   -- the provider's maximum; § 39
   supports_tools boolean NOT NULL, supports_json_schema boolean NOT NULL,
   supports_sampling_params boolean NOT NULL, supports_seed boolean NOT NULL,
   -- prices in micro-USD per million tokens; NULL = unpriced
@@ -167,7 +167,7 @@ CREATE TABLE agent_group_configs (
   fallback_models uuid[] NOT NULL,           -- ordered; validated against llm_models by the API
   ensemble_models uuid[] NOT NULL DEFAULT '{}',   -- hunters and critic only (CHECK)
   max_iterations integer NOT NULL DEFAULT 20 CHECK (BETWEEN 1 AND 60),
-  max_output_tokens integer NULL, decision_engine text NULL CHECK (... 'systemone','structured_llm'),
+  decision_engine text NULL CHECK (... 'systemone','structured_llm'),
   updated_by uuid NULL, created_at, updated_at,
   UNIQUE NULLS NOT DISTINCT (project_id, agent_group)
 );
@@ -648,7 +648,7 @@ cache read, cache write, provider cost if given).
 | `systemone` | `POST {base}{systemone_path}` | Decision engine (§ 18). Tolerant response parser; refusal, a missing answer or an unexpected type fail closed. |
 
 No streaming in stage 2: every call is a single request with a bounded `max_output_tokens`
-(default 16k) and the connector timeout. Reason: batch agents gain nothing from streaming, usage
+(per agent type, § 39) and the connector timeout. Reason: batch agents gain nothing from streaming, usage
 arrives reliably in one response, and no SSE parser is needed (the maintained crates are stale).
 Streaming can be added per adapter later without changing the trait.
 
@@ -4006,7 +4006,7 @@ Each value is taken from the first source that knows it, and the source is recor
 |---|---|---|---|---|
 | prices | provider (OpenRouter) | catalogue entry with prices (`price_source = catalogue`, `price_as_of`) | `self_hosted_zero_price` on Ollama: all 0 (`self_hosted`) | none: the model stays unusable until the admin enters prices (unchanged rule, § 4.6) |
 | `context_tokens` | provider | catalogue | | 8192 (`default`) |
-| `max_output_tokens` | provider | catalogue | | min(4096, context / 4) (`default`) |
+| `max_output_tokens` | provider | catalogue | | unknown (`NULL`); has no entry in `param_sources` (§ 39) |
 | `supports_tools` | provider | catalogue | | `false` (`default`) |
 | `supports_json_schema` | provider | catalogue | | `false` (`default`) |
 | `supports_sampling_params` | provider | catalogue | | `true` (`default`) |
@@ -4103,6 +4103,8 @@ preferred tiers best first; `optional` groups may stay empty):
 | `decision` | Decision layer / Rozhodovací vrstva | Answers short yes/no questions with a probability to reorder work. A small decision engine or a cheap model with structured output; optional. | Odpovídá na krátké otázky ano/ne s pravděpodobností a podle toho přeřazuje práci. Malý rozhodovací model nebo levný model se strukturovaným výstupem; volitelná. | 8k / 256; decision, small; engine allowed; optional |
 
 ### 30.7 Aptitude probe (`llm.probe`)
+
+> The thorough evaluation with a score per agent is in § 38.
 
 `llm_probe.start {model_ids (1..20), groups?, cost_ceiling_micros?}` creates a run (`queued`,
 `probe_version = 1`, ceiling default USD 1, at most USD 5) and enqueues `llm.probe` (queue
@@ -5998,6 +6000,8 @@ evaluation is off".
 
 ### 34.12 Evaluation job, ceiling, automation, states, concurrency
 
+> § 38 adds a second depth (`deep`) to this queue.
+
 **Settings** (new singleton `llm_settings`, `id = 1`, replaces `llm_setup_state`):
 `auto_evaluate boolean NOT NULL DEFAULT true`, `evaluation_ceiling_micros bigint NOT NULL DEFAULT
 500000 CHECK (BETWEEN 50000 AND 5000000)` (USD 0.05 to 5.00; the upper bound is the probe's existing
@@ -6072,6 +6076,8 @@ was measured for (§ 30.7 aptitude, latest run per pair); `groups` lists each gr
 median latency. A model with no aptitude has `score = null`.
 
 ### 34.13 Assignment proposal (`rank.v2`)
+
+> Since § 38.4 the measured part of the score follows `rank.v3`.
 
 The rule of § 30.8 stays for the score (weights, tier fit, cost, context, latency, the Critic's
 family bonus, ties). `rank.v2` (`RANK_RULE_VERSION = 2`) changes the hard requirements and the
@@ -8902,7 +8908,8 @@ errors let the call go ahead.
   evaluation has one of them, the job returns `Defer` (10 s): back to the queue, no attempt lost,
   `started_at` still empty. Waiting scans are admitted in the order they were created.
 - `lock_next_queued` skips models whose limited provider has a running or waiting scan. The
-  evaluation job then sleeps with `Defer` (15 s).
+  evaluation job then sleeps with `Defer` (15 s). Since § 38.3 a running evaluation also stops
+  between two tasks.
 - When the Hunters' and the Critic's models share a provider that holds one of them, the dispatcher
   starts hunts first while the Hunters' model is loaded, at most for `max_hold`. Otherwise the Critic
   goes first (§ 6.2). This order never causes a skip for budget.
@@ -8913,3 +8920,93 @@ errors let the call go ahead.
 model and a few words about the work; a click opens the details and the queue. The Models tab has
 "Re-evaluate" and "Remove" in each row, with the reason when an action is not available. A waiting
 scan says on its page what it waits for.
+
+## 38. Thorough evaluation with a score per agent (ADR 0060, D36)
+
+### 38.1 Cases
+
+`crates/worker/fixtures/deep` is a small TypeScript service ("Parcel desk") with known flaws and code
+that only looks like them. It is embedded in the worker, written to a temporary directory for a run,
+indexed by the real indexer and removed at the end. `worker::llm_setup::deep` gives it to `LlmAgents`
+over a `MemoryStore`: real prompts, tools, schemas and repair turn, at most 20 turns per case.
+
+| Agent | Cases | What gives points |
+|---|---|---|
+| Mapping | 1 | the application map and threat model name the real parts |
+| Planner | 1 | flows that contain the units that belong together |
+| First pass | 1 | the flawed units, with their class marked, rank above the harmless ones |
+| Hunters | 5 flaws, 3 safe | the flaw's place and kind; nothing on safe code |
+| Critic | 5 flaws, 5 safe | the right verdict; `undecided` gives 40 |
+| Reporter | 2 | a report in the asked language with the needed parts |
+| Test writer | 2 | a test that uses the vulnerable function and passes the review |
+
+The list with ids is `DEEP_CASES` in `app_core::llm_setup::suitability`. Results keep points and named
+booleans, never model text. Changing a case or its grading means a new `DEEP_PROBE_VERSION`.
+
+### 38.2 Score
+
+- Hunters and Critic: `found^0.6 * clean^0.4`, from the means over flaws and over safe code. A model that
+  answers everything the same way gets 0. In the first pass only the order counts, as in a
+  scan; a random order gives 0.
+- The other agents: the mean of their cases.
+- An answer that does not match the schema gives 0. `not_run`, `skipped_*` and `cancelled` do not count. A
+  score needs three quarters of the cases of each kind; otherwise `gap` says why there is none
+  (`no_tools`, `budget_exhausted`, `cancelled`, `provider_failed`, `not_measured`).
+- `context_too_small` and `output_too_small` are warnings next to a score.
+- Per agent the newest ended run that has a score counts, so a failed repeat does not hide an older
+  score. `outdated` marks a score made with older cases.
+
+### 38.3 Queue
+
+- Migration `20261223000023`: `llm_models.evaluation_depth` and `llm_probe_runs.depth` (`quick`, `deep`),
+  `llm_probe_runs.paused_at`.
+- Both depths share the queue of § 34.12, one evaluation at a time, `quick` first. A model asked for `deep`
+  without a current quick result gets the quick run first. If no quick task fits the model, that run is
+  skipped.
+- A thorough run always leaves the model `evaluated`; its own problems are the gaps. Its results are never
+  mixed into the quick scores.
+- Before each task or case the worker asks `llm_schedule::gives_way`. If a scan runs on the model's limited
+  provider or waits for it, the job returns `Defer` (15 s) and the run stays `running` with `paused_at`.
+  `admit_scan` does not wait for a paused run. `resume_run` decides under the same lock whether the run
+  may go on, so the two never start together and never wait for each other. The next job continues
+  after the last stored result. Cancelling works while it is paused. Other evaluations wait.
+- The ceiling is USD 2 by default, within the bounds of § 34.12. Decision models are refused
+  (`decision_model`).
+
+### 38.4 Proposals (`rank.v3`)
+
+The measured part of the score is the thorough score of the agent (reason `thorough_score`). A candidate
+that has only a quick score counts with 60 % of it when another candidate has a thorough one (reason
+`quick_score_only`). Without any thorough score nothing changes. Minimums exclude models as before.
+
+### 38.5 Web
+
+The Models tab shows a panel with one score per agent under each measured model. "Details" adds the time
+per case, missed flaws, false alarms and the reasons. "Evaluate thoroughly" asks first and names the
+ceiling. The former score column is called "Quick test".
+
+### 38.6 Measuring by hand
+
+`measure_local_models` in `crates/worker/tests/evaluation_flow.rs` runs the same evaluation against an
+Ollama server with a throwaway database (`MEASURE_MODELS`, `--ignored --nocapture`). Do not run it while
+a scan uses that server. Results belong in `docs/models.md`.
+
+## 39. Output limit per agent (ADR 0061, D37)
+
+`output_tokens(group)` in `crates/agents/src/runner.rs` is the only place that says how much an agent may
+write in one answer, thinking included:
+
+| agent | tokens |
+|---|---|
+| mapping, hunters, critic, test writer | 16,384 |
+| planner, first pass, reporter | 8,192 |
+| decision | 1,024 |
+
+`AgentSettings::from_groups` takes the smallest of this number, a third of the smallest context of the group's
+models and the smallest known maximum of those models. `Capabilities::output_cap` bounds each request by
+the maximum of the model that is called.
+
+`llm_models.max_output_tokens` is that maximum, taken from the provider's list or the catalogue; `NULL` =
+not known, and then nothing is excluded or warned about for it. The API does not take or return it, except in
+the provider's model list and in the facts of a proposal. Migration `20261224000024_output_limit_per_agent`
+clears values that were typed or guessed and drops `agent_group_configs.max_output_tokens`.

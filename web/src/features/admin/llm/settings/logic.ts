@@ -36,6 +36,7 @@ export type ModelAction =
   | "price"
   | "evaluate"
   | "reevaluate"
+  | "evaluate_deep"
   | "cancel"
   | "put_back"
   | "put_back_connector";
@@ -47,6 +48,7 @@ export type EvalKind =
   | "queued_provider"
   | "queued_scan"
   | "running"
+  | "paused_scan"
   | "evaluated"
   | "not_evaluated"
   | "outdated";
@@ -84,7 +86,11 @@ export function evalView(m: LlmModel): EvalView {
         action: "cancel",
       };
     case "running":
-      return { ...base, kind: "running", action: "cancel" };
+      return {
+        ...base,
+        kind: e.waiting_for_scan !== null ? "paused_scan" : "running",
+        action: "cancel",
+      };
     case "evaluated":
       return { ...base, kind: "evaluated", action: "reevaluate" };
     case "not_evaluated":
@@ -98,6 +104,18 @@ export function evalView(m: LlmModel): EvalView {
       return { ...base, kind: "outdated", action: "reevaluate" };
   }
 }
+
+/** The thorough evaluation can be started: a chat model with a price, enabled and idle (§ 38). */
+export const canEvaluateDeep = (m: LlmModel): boolean =>
+  m.enabled &&
+  !isUnpriced(m) &&
+  m.decision_source === null &&
+  m.evaluation.status !== "queued" &&
+  m.evaluation.status !== "running";
+
+/** Colour of a thorough score (0-100). */
+export const scoreBand = (score: number): "good" | "fair" | "poor" =>
+  score >= 75 ? "good" : score >= 50 ? "fair" : "poor";
 
 export interface HealthView {
   kind: "healthy" | "out_soft" | "out_hard" | "trial";

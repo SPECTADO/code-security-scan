@@ -1,0 +1,32 @@
+{
+  "application": {
+    "type": "web service",
+    "purpose": "Customers of a parcel company follow parcels, print labels, download invoices and ask for refunds; staff look up customers."
+  },
+  "assets": [
+    { "id": "asset-customers", "name": "Names, addresses and phone numbers of customers", "data_classes": ["personal data"], "sensitivity": "sensitive" },
+    { "id": "asset-money", "name": "Account balances and refunds", "data_classes": ["financial"], "sensitivity": "highly_sensitive" },
+    { "id": "asset-accounts", "name": "User accounts, sessions and reset tokens", "data_classes": ["credentials"], "sensitivity": "highly_sensitive" }
+  ],
+  "trust_boundaries": [
+    { "id": "tb-web", "description": "HTTP requests from the internet reach the Express application." }
+  ],
+  "entry_surfaces": [
+    { "id": "surface-http", "kind": "http", "description": "All routes of src/app.ts", "exposure": "internet" }
+  ],
+  "roles": [
+    { "id": "role-customer", "name": "customer", "privileged": false },
+    { "id": "role-staff", "name": "staff", "privileged": true }
+  ],
+  "attacker_profiles": [
+    { "id": "attacker-anonymous", "position": "Anyone on the internet without an account", "capabilities": ["send any HTTP request to the public routes"], "cannot": ["sign in", "read the server's files or memory"], "entry_via": ["surface-http"] },
+    { "id": "attacker-customer", "position": "A signed-in customer", "capabilities": ["call every route that needs a user", "choose every parameter, header and body"], "cannot": ["call staff routes", "change the code or the configuration"], "entry_via": ["surface-http"] }
+  ],
+  "security_controls": [
+    { "id": "control-session", "kind": "authentication", "description": "requireUser and requireStaff check the session before the route", "where": "src/middleware/session.ts" }
+  ],
+  "not_a_vulnerability": [],
+  "assumptions": [
+    { "id": "assumption-tls", "statement": "TLS ends at the reverse proxy." }
+  ]
+}

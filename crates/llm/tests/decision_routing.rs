@@ -67,7 +67,7 @@ fn row(h: &ConnectorHandle, name: &str, marked: bool) -> LlmModelRow {
         model_name: name.into(),
         display_name: name.into(),
         context_tokens: 32_768,
-        max_output_tokens: 16,
+        max_output_tokens: Some(16),
         supports_tools: false,
         supports_json_schema: false,
         supports_sampling_params: false,

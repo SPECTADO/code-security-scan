@@ -32,7 +32,6 @@ export function onboardingBaseSchemas() {
   const TierSource = enumOf("TierSource", ["catalogue", "estimate", "manual"]);
   const ParamSources = obj("ParamSources", {
     context_tokens: req(ParamSource),
-    max_output_tokens: req(ParamSource),
     supports_tools: req(ParamSource),
     supports_json_schema: req(ParamSource),
     supports_sampling_params: req(ParamSource),
@@ -87,6 +86,7 @@ export interface OnboardingDeps {
   DecisionSource: Schema<S.DecisionSource>;
   ModelHealth: Schema<S.ModelHealth>;
   ModelEvaluation: Schema<S.ModelEvaluation>;
+  EvaluationDepth: Schema<S.EvaluationDepth>;
   ConnectorHealth: Schema<S.ConnectorHealth>;
   LlmConnector: Schema<S.LlmConnector>;
 }
@@ -156,6 +156,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "disabled",
     "already_queued",
     "running",
+    "decision_model",
   ]);
   const ExclusionReason = enumOf("ExclusionReason", [
     "disabled",
@@ -188,6 +189,8 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     "referee_unanswered",
     "probe_not_run",
     "out_soft_now",
+    "thorough_score",
+    "quick_score_only",
   ]);
   const ProposalWarning = enumOf("ProposalWarning", [
     "no_candidate",
@@ -383,6 +386,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     id: req(str),
     status: req(ProbeRunStatus),
     origin: req(ProbeOrigin),
+    depth: req(c.EvaluationDepth),
     model_ids: req(arrayOf(str)),
     groups: req(arrayOf(c.AgentGroup)),
     probe_version: req(num),
@@ -411,10 +415,11 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
     price_input: nul(num),
     price_output: nul(num),
     context_tokens: req(num),
-    max_output_tokens: req(num),
+    max_output_tokens: nul(num),
     supports_tools: req(bool),
     supports_json_schema: req(bool),
     aptitude: nul(num),
+    suitability: nul(num),
     median_latency_ms: nul(num),
   });
   const ProposalCandidate = obj("ProposalCandidate", {
@@ -565,6 +570,8 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   const LlmSettings = obj("LlmSettings", {
     auto_evaluate: req(bool),
     evaluation_ceiling_micros: req(num),
+    deep_evaluation_ceiling_micros: req(num),
+    deep_evaluation_cases: req(num),
     ceiling_min_micros: req(num),
     ceiling_max_micros: req(num),
     roles: req(arrayOf(AgentRole)),
@@ -587,6 +594,7 @@ export function onboardingSchemas(c: OnboardingDeps, b: OnboardingBase) {
   const EvaluateModelsParams = obj("EvaluateModelsParams", {
     model_ids: req(arrayOf(str)),
     ceiling_micros: optNul(num),
+    depth: optNul(c.EvaluationDepth),
   });
   const EvaluateRefusal = obj("EvaluateRefusal", {
     model_id: req(str),

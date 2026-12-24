@@ -921,9 +921,7 @@ impl Inner {
             return Err(LlmError::DecisionModel { status: 0 });
         };
         let mut req = req.clone();
-        req.max_output_tokens = req
-            .max_output_tokens
-            .clamp(1, m.capabilities.max_output_tokens.max(1));
+        req.max_output_tokens = m.capabilities.output_cap(req.max_output_tokens);
         let mut attempt = 0u32;
         let mut transient = 0u32;
         let mut repaired = false;
@@ -1238,8 +1236,7 @@ impl Inner {
                 }
             }
             ModelHandle::Chat(_) => {
-                let chat_req =
-                    structured_decision_request(req, prompt, m.capabilities.max_output_tokens);
+                let chat_req = structured_decision_request(req, prompt);
                 let resp = self
                     .run_model(AgentGroup::Decision, m, &chat_req, meta)
                     .await?;
@@ -1270,11 +1267,7 @@ impl Inner {
 
 /// The `structured_llm` engine (§ 18 (b)): the same questions answered through a JSON Schema,
 /// `noul` as a probability in `[0, 1]`, `score` in `[0, 4]`.
-pub fn structured_decision_request(
-    req: &DecisionRequest,
-    prompt: &PromptRef,
-    max_output_tokens: u32,
-) -> ChatRequest {
+pub fn structured_decision_request(req: &DecisionRequest, prompt: &PromptRef) -> ChatRequest {
     let mut properties = Map::new();
     let mut lines = Vec::new();
     for q in &req.questions {
@@ -1305,7 +1298,7 @@ pub fn structured_decision_request(
         }],
         tools: vec![],
         output_schema: Some(schema),
-        max_output_tokens: max_output_tokens.min(64 + 32 * req.questions.len() as u32),
+        max_output_tokens: 64 + 32 * req.questions.len() as u32,
         prompt: prompt.clone(),
     }
 }
@@ -1492,10 +1485,6 @@ impl LlmClient {
     pub async fn run(&self, group: AgentGroup, req: ChatRequest) -> Result<GroupResult, LlmError> {
         let inner = &self.inner;
         let g = inner.group(group)?;
-        let mut req = req;
-        if let Some(cap) = g.max_output_tokens {
-            req.max_output_tokens = req.max_output_tokens.min(cap.max(1));
-        }
         if !g.ensemble.is_empty() {
             let mut set = JoinSet::new();
             for (i, m) in g.ensemble.iter().cloned().enumerate() {
@@ -1549,10 +1538,6 @@ impl LlmClient {
     ) -> Result<GroupResult, LlmError> {
         let inner = &self.inner;
         let g = inner.group(group)?;
-        let mut req = req;
-        if let Some(cap) = g.max_output_tokens {
-            req.max_output_tokens = req.max_output_tokens.min(cap.max(1));
-        }
         let (resp, id) = inner.run_chain(group, &g.models, &req, tried).await?;
         Ok(GroupResult {
             outputs: vec![resp],
@@ -1589,10 +1574,6 @@ impl LlmClient {
             .chain(g.ensemble.iter())
             .find(|m| m.id == model_id)
             .ok_or(LlmError::NoModel(group))?;
-        let mut req = req;
-        if let Some(cap) = g.max_output_tokens {
-            req.max_output_tokens = req.max_output_tokens.min(cap.max(1));
-        }
         let meta = CallMeta {
             position: inner.position(group, m.id),
             trial: TrialClaim::default(),

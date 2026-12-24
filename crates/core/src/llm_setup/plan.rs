@@ -132,6 +132,7 @@ pub fn candidate(m: &LlmModelRow, kind: LlmConnectorKind, connector_enabled: boo
             supports_tools: m.supports_tools,
             supports_json_schema: m.supports_json_schema,
             aptitude: None,
+            suitability: None,
             median_latency_ms: None,
         },
     }
@@ -308,10 +309,11 @@ mod tests {
                 price_input: Some(0),
                 price_output: Some(0),
                 context_tokens: 1_000_000,
-                max_output_tokens: 128_000,
+                max_output_tokens: Some(128_000),
                 supports_tools: true,
                 supports_json_schema: true,
                 aptitude: None,
+                suitability: None,
                 median_latency_ms: None,
             },
         };

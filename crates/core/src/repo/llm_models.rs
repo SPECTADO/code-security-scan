@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::AppResult;
 use crate::domain::{
-    EvaluationReason, EvaluationStatus, LlmErrorClass, Micros, ModelTier, ParamSource,
-    ParamSources, PriceSource, TierSource,
+    EvaluationDepth, EvaluationReason, EvaluationStatus, LlmErrorClass, Micros, ModelTier,
+    ParamSource, ParamSources, PriceSource, TierSource,
 };
 use crate::error::{self, AppError};
 
@@ -31,7 +31,7 @@ pub struct LlmModelRow {
     pub model_name: String,
     pub display_name: String,
     pub context_tokens: i32,
-    pub max_output_tokens: i32,
+    pub max_output_tokens: Option<i32>,
     pub supports_tools: bool,
     pub supports_json_schema: bool,
     pub supports_sampling_params: bool,
@@ -70,6 +70,8 @@ pub struct EvaluationRow {
     pub run_id: Option<Uuid>,
     pub version: Option<i16>,
     pub decision_version: Option<i16>,
+    /// What the queued or running evaluation is for (§ 38); `quick` otherwise.
+    pub depth: EvaluationDepth,
     pub evaluated_at: Option<OffsetDateTime>,
 }
 
@@ -84,6 +86,7 @@ impl Default for EvaluationRow {
             run_id: None,
             version: None,
             decision_version: None,
+            depth: EvaluationDepth::Quick,
             evaluated_at: None,
         }
     }
@@ -121,7 +124,7 @@ pub struct NewLlmModel {
     pub model_name: String,
     pub display_name: String,
     pub context_tokens: i32,
-    pub max_output_tokens: i32,
+    pub max_output_tokens: Option<i32>,
     pub supports_tools: bool,
     pub supports_json_schema: bool,
     pub supports_sampling_params: bool,
@@ -135,7 +138,6 @@ pub struct NewLlmModel {
 pub struct LlmModelPatch {
     pub display_name: Option<String>,
     pub context_tokens: Option<i32>,
-    pub max_output_tokens: Option<i32>,
     pub supports_tools: Option<bool>,
     pub supports_json_schema: Option<bool>,
     pub supports_sampling_params: Option<bool>,
@@ -155,7 +157,7 @@ const COLUMNS: &str = "id, connector_id, model_name, display_name, context_token
     price_updated_at, price_as_of, param_sources, catalogue_entry, catalogue_version, family, tier,
     tier_source, enabled, weights_digest, marked_decision, evaluation_status, evaluation_reason,
     evaluation_error_class, evaluation_requested_at, evaluation_ceiling_micros, evaluation_run_id,
-    evaluation_version, evaluation_decision_version, evaluated_at, created_at, updated_at,
+    evaluation_version, evaluation_decision_version, evaluation_depth, evaluated_at, created_at, updated_at,
     EXISTS (SELECT 1 FROM llm_provider_models p
              WHERE p.connector_id = llm_models.connector_id
                AND p.model_name = llm_models.model_name
@@ -168,7 +170,7 @@ struct RawRow {
     model_name: String,
     display_name: String,
     context_tokens: i32,
-    max_output_tokens: i32,
+    max_output_tokens: Option<i32>,
     supports_tools: bool,
     supports_json_schema: bool,
     supports_sampling_params: bool,
@@ -197,6 +199,7 @@ struct RawRow {
     evaluation_run_id: Option<Uuid>,
     evaluation_version: Option<i16>,
     evaluation_decision_version: Option<i16>,
+    evaluation_depth: String,
     evaluated_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -253,6 +256,8 @@ impl TryFrom<RawRow> for LlmModelRow {
             run_id: r.evaluation_run_id,
             version: r.evaluation_version,
             decision_version: r.evaluation_decision_version,
+            depth: EvaluationDepth::parse(&r.evaluation_depth)
+                .ok_or_else(|| unknown("evaluation depth", &r.evaluation_depth))?,
             evaluated_at: r.evaluated_at,
         };
         Ok(Self {
@@ -416,7 +421,6 @@ pub async fn update(
         }
         col!(patch.display_name, "display_name");
         col!(patch.context_tokens, "context_tokens");
-        col!(patch.max_output_tokens, "max_output_tokens");
         col!(patch.supports_tools, "supports_tools");
         col!(patch.supports_json_schema, "supports_json_schema");
         col!(patch.supports_sampling_params, "supports_sampling_params");
@@ -445,7 +449,6 @@ pub async fn update(
         let mut manual = serde_json::Map::new();
         for (sent, key) in [
             (patch.context_tokens.is_some(), "context_tokens"),
-            (patch.max_output_tokens.is_some(), "max_output_tokens"),
             (patch.supports_tools.is_some(), "supports_tools"),
             (patch.supports_json_schema.is_some(), "supports_json_schema"),
             (
@@ -689,6 +692,7 @@ pub async fn queue_evaluation(
     conn: &mut PgConnection,
     ids: &[Uuid],
     ceiling: i64,
+    depth: EvaluationDepth,
 ) -> AppResult<Vec<Uuid>> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -697,13 +701,14 @@ pub async fn queue_evaluation(
         "UPDATE llm_models
             SET evaluation_status = 'queued', evaluation_reason = NULL,
                 evaluation_error_class = NULL, evaluation_requested_at = clock_timestamp(),
-                evaluation_ceiling_micros = $2
+                evaluation_ceiling_micros = $2, evaluation_depth = $3
           WHERE id = ANY($1)
             AND evaluation_status IN ('none', 'waiting_for_price', 'evaluated', 'not_evaluated')
          RETURNING id",
     )
     .bind(ids)
     .bind(ceiling)
+    .bind(depth.as_str())
     .fetch_all(conn)
     .await?)
 }
@@ -734,7 +739,7 @@ pub async fn reset_evaluation(
                 evaluation_ceiling_micros = CASE WHEN x.status = 'queued' THEN $3
                                                  ELSE llm_models.evaluation_ceiling_micros END,
                 evaluation_version = NULL, evaluation_decision_version = NULL,
-                evaluated_at = NULL
+                evaluation_depth = 'quick', evaluated_at = NULL
            FROM (SELECT id,
                         CASE WHEN NOT $2 THEN 'none'
                              WHEN price_input IS NULL OR price_output IS NULL
@@ -872,7 +877,7 @@ pub async fn cancel_queued(conn: &mut PgConnection, id: Uuid) -> AppResult<bool>
                                          AND (evaluation_version IS NOT NULL
                                               OR evaluation_decision_version IS NOT NULL)
                                          THEN 'evaluated' ELSE 'none' END,
-                evaluation_requested_at = NULL
+                evaluation_requested_at = NULL, evaluation_depth = 'quick'
           WHERE id = $1 AND evaluation_status = 'queued'",
     )
     .bind(id)
@@ -882,7 +887,8 @@ pub async fn cancel_queued(conn: &mut PgConnection, id: Uuid) -> AppResult<bool>
     Ok(n == 1)
 }
 
-/// Worker: locks the oldest `queued` model whose connector is in rotation (§ 34.12 step 1;
+/// Worker: locks the oldest `queued` model whose connector is in rotation, quick evaluations
+/// before thorough ones (§ 34.12 step 1, § 38;
 /// `FOR UPDATE SKIP LOCKED`, so two workers never take the same model). Call inside a
 /// transaction that then inserts the run and marks the model `running`.
 pub async fn lock_next_queued(conn: &mut PgConnection) -> AppResult<Option<LlmModelRow>> {
@@ -894,7 +900,7 @@ pub async fn lock_next_queued(conn: &mut PgConnection) -> AppResult<Option<LlmMo
             AND NOT EXISTS (SELECT 1 FROM llm_connector_health h
                              WHERE h.connector_id = m.connector_id AND h.state <> 'healthy')
             AND NOT {}
-          ORDER BY m.evaluation_requested_at, m.id
+          ORDER BY (m.evaluation_depth = 'deep'), m.evaluation_requested_at, m.id
           LIMIT 1
           FOR UPDATE OF m SKIP LOCKED",
         super::llm_schedule::EVALUATION_GIVES_WAY
@@ -946,6 +952,45 @@ pub async fn finish_evaluated(
     Ok(n == 1)
 }
 
+/// Worker: the quick evaluation is done and a thorough one was asked for: the model goes back to
+/// the queue for it (§ 38). Call after [`finish_evaluated`].
+pub async fn requeue_for_deep(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE llm_models SET evaluation_status = 'queued'
+          WHERE id = $1 AND evaluation_status = 'evaluated' AND evaluation_depth = 'deep'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Worker: a thorough run ended, with a score or without (§ 38). The model is `evaluated` again
+/// with its quick result untouched; a model no quick task fits gets the version, so that the
+/// status holds.
+pub async fn finish_deep(
+    conn: &mut PgConnection,
+    id: Uuid,
+    run_id: Uuid,
+    quick_version: i16,
+) -> AppResult<bool> {
+    let n = sqlx::query(
+        "UPDATE llm_models
+            SET evaluation_status = 'evaluated', evaluation_depth = 'quick',
+                evaluation_version = COALESCE(evaluation_version, $3),
+                evaluated_at = COALESCE(evaluated_at, now())
+          WHERE id = $1 AND evaluation_status = 'running' AND evaluation_run_id = $2",
+    )
+    .bind(id)
+    .bind(run_id)
+    .bind(quick_version)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
 /// Worker: `not_evaluated` with its reason (and class for provider refusals and failures).
 /// `run_id = None` for a model that was never run (`no_applicable_group`, from `queued`).
 pub async fn finish_not_evaluated(
@@ -963,7 +1008,7 @@ pub async fn finish_not_evaluated(
     let n = sqlx::query(
         "UPDATE llm_models
             SET evaluation_status = 'not_evaluated', evaluation_reason = $3,
-                evaluation_error_class = $4
+                evaluation_error_class = $4, evaluation_depth = 'quick'
           WHERE id = $1
             AND ((evaluation_status = 'running' AND evaluation_run_id = $2)
                  OR ($2::uuid IS NULL AND evaluation_status IN ('queued', 'running')))",

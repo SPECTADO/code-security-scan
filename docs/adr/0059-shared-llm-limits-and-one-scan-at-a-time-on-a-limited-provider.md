@@ -1,6 +1,7 @@
 # 0059 — Shared LLM limits, and one scan at a time on a limited provider
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [0060](0060-a-thorough-evaluation-with-a-score-per-agent.md) (a running
+  evaluation pauses for a scan)
 - **Date:** 2026-12-23
 - **Deciders:** Ladislav Soukup (order of scans and evaluations, scans one after another, the look
   of the indicator), Claude (mechanism)

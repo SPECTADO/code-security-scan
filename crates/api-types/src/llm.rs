@@ -259,6 +259,65 @@ pub struct GroupEvaluation {
     pub median_latency_ms: Option<i32>,
 }
 
+crate::wire_enum! {
+    /// How thorough an evaluation is (§ 38): `quick` runs by itself after a model is added,
+    /// `deep` is started by the admin and gives the score per agent.
+    pub enum EvaluationDepth {
+        Quick => "quick",
+        Deep => "deep",
+    }
+}
+
+crate::wire_enum! {
+    /// Why a thorough evaluation has no score for an agent (§ 38).
+    pub enum SuitabilityGap {
+        NoTools => "no_tools",
+        BudgetExhausted => "budget_exhausted",
+        Cancelled => "cancelled",
+        ProviderFailed => "provider_failed",
+        NotMeasured => "not_measured",
+    }
+}
+
+crate::wire_enum! {
+    /// The model is below what the agent asks for; it was measured anyway (§ 38).
+    pub enum SuitabilityWarning {
+        ContextTooSmall => "context_too_small",
+        OutputTooSmall => "output_too_small",
+    }
+}
+
+/// How well a model does the job of one agent (§ 38).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSuitability {
+    pub agent_group: AgentGroup,
+    /// Tenths of a point, 0..=100: 87 is shown as 8.7 out of 10. `null` = no score, see `gap`.
+    pub score: Option<i16>,
+    pub gap: Option<SuitabilityGap>,
+    pub warnings: Vec<SuitabilityWarning>,
+    /// Cases of this agent, and how many the model answered (right or wrong).
+    pub cases: i32,
+    pub answered: i32,
+    /// Cases with a real flaw that the model did not find or called safe.
+    pub missed: i32,
+    /// Safe cases that the model called a flaw.
+    pub false_alarms: i32,
+    /// Median time of one case; shown apart, it is not a part of the score.
+    pub median_latency_ms: Option<i32>,
+}
+
+/// The result of a model's thorough evaluation (§ 38).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSuitability {
+    pub run_id: uuid::Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    pub measured_at: Timestamp,
+    /// The cases changed since; the score is still shown.
+    pub outdated: bool,
+    /// One entry per agent, in the order of the agents.
+    pub groups: Vec<GroupSuitability>,
+}
+
 /// A model's evaluation (§ 34.12): state, reason, score and per-group aptitudes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelEvaluation {
@@ -270,13 +329,18 @@ pub struct ModelEvaluation {
     /// `queued` while the model's connector is `out_hard`: the queue skips it until the
     /// connector is back ("waiting for the provider").
     pub waiting_for_provider: bool,
-    /// `queued` while a scan runs on, or waits for, the model's limited provider: the name of
-    /// that scan's project (§ 37).
+    /// `queued` or `running` while a scan runs on, or waits for, the model's limited provider:
+    /// the name of that scan's project (§ 37). A running evaluation then stops before its next
+    /// case and continues after the scan.
     pub waiting_for_scan: Option<String>,
     /// Rounded mean of `groups[].aptitude`; `null` when no group was measured (never 0 for a
     /// model that was not measured).
     pub score: Option<i16>,
     pub groups: Vec<GroupEvaluation>,
+    /// The thorough evaluation (§ 38); `null` when the model never had one.
+    pub suitability: Option<ModelSuitability>,
+    /// What is queued or running now; `null` in every other state.
+    pub depth: Option<EvaluationDepth>,
     /// The latest evaluation run (`llm_probe.get` gives its detail).
     pub run_id: Option<uuid::Uuid>,
     /// Task-set versions of the latest `evaluated` run.
@@ -302,6 +366,8 @@ impl ModelEvaluation {
             waiting_for_scan: None,
             score: None,
             groups: Vec::new(),
+            suitability: None,
+            depth: None,
             run_id: None,
             version: None,
             decision_version: None,
@@ -391,8 +457,6 @@ pub struct ParamSources {
     #[serde(default = "manual")]
     pub context_tokens: ParamSource,
     #[serde(default = "manual")]
-    pub max_output_tokens: ParamSource,
-    #[serde(default = "manual")]
     pub supports_tools: ParamSource,
     #[serde(default = "manual")]
     pub supports_json_schema: ParamSource,
@@ -414,7 +478,6 @@ impl Default for ParamSources {
         let m = ParamSource::Manual;
         Self {
             context_tokens: m,
-            max_output_tokens: m,
             supports_tools: m,
             supports_json_schema: m,
             supports_sampling_params: m,
@@ -587,7 +650,6 @@ pub struct LlmModel {
     pub model_name: String,
     pub display_name: String,
     pub context_tokens: i32,
-    pub max_output_tokens: i32,
     pub supports_tools: bool,
     pub supports_json_schema: bool,
     pub supports_sampling_params: bool,
@@ -647,7 +709,6 @@ pub struct CreateLlmModelRequest {
     #[serde(default)]
     pub display_name: Option<String>,
     pub context_tokens: i32,
-    pub max_output_tokens: i32,
     pub supports_tools: bool,
     pub supports_json_schema: bool,
     pub supports_sampling_params: bool,
@@ -673,8 +734,6 @@ pub struct UpdateLlmModelRequest {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -754,7 +813,6 @@ pub struct AgentGroupConfig {
     /// Only `hunters` and `critic`.
     pub ensemble_models: Vec<ModelRef>,
     pub max_iterations: i32,
-    pub max_output_tokens: Option<i32>,
     pub decision_engine: Option<DecisionEngine>,
     pub updated_by: Option<UserRef>,
     #[serde(with = "time::serde::rfc3339")]
@@ -803,8 +861,6 @@ pub struct PutAgentConfigParams {
     pub ensemble_models: Vec<uuid::Uuid>,
     #[serde(default)]
     pub max_iterations: Option<i32>,
-    #[serde(default)]
-    pub max_output_tokens: Option<i32>,
     #[serde(default)]
     pub decision_engine: Option<DecisionEngine>,
 }

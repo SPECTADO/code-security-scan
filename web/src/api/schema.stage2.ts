@@ -57,6 +57,18 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
   const HealthState = enumOf("HealthState", ["healthy", "out_soft", "out_hard", "trial"]);
   const HealthCause = enumOf("HealthCause", ["model", "connector"]);
   const HealthBackVia = enumOf("HealthBackVia", ["trial", "admin"]);
+  const EvaluationDepth = enumOf("EvaluationDepth", ["quick", "deep"]);
+  const SuitabilityGap = enumOf("SuitabilityGap", [
+    "no_tools",
+    "budget_exhausted",
+    "cancelled",
+    "provider_failed",
+    "not_measured",
+  ]);
+  const SuitabilityWarning = enumOf("SuitabilityWarning", [
+    "context_too_small",
+    "output_too_small",
+  ]);
   const EvaluationStatus = enumOf("EvaluationStatus", [
     "none",
     "waiting_for_price",
@@ -451,6 +463,23 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     aptitude: req(num),
     median_latency_ms: nul(num),
   });
+  const GroupSuitability = obj("GroupSuitability", {
+    agent_group: req(AgentGroup),
+    score: nul(num),
+    gap: nul(SuitabilityGap),
+    warnings: req(arrayOf(SuitabilityWarning)),
+    cases: req(num),
+    answered: req(num),
+    missed: req(num),
+    false_alarms: req(num),
+    median_latency_ms: nul(num),
+  });
+  const ModelSuitability = obj("ModelSuitability", {
+    run_id: req(str),
+    measured_at: req(str),
+    outdated: req(bool),
+    groups: req(arrayOf(GroupSuitability)),
+  });
   const ModelEvaluation = obj("ModelEvaluation", {
     status: req(EvaluationStatus),
     reason: nul(EvaluationReason),
@@ -459,6 +488,8 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     waiting_for_scan: nul(str),
     score: nul(num),
     groups: req(arrayOf(GroupEvaluation)),
+    suitability: nul(ModelSuitability),
+    depth: nul(EvaluationDepth),
     run_id: nul(str),
     version: nul(num),
     decision_version: nul(num),
@@ -551,7 +582,6 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     model_name: req(str),
     display_name: req(str),
     context_tokens: req(num),
-    max_output_tokens: req(num),
     supports_tools: req(bool),
     supports_json_schema: req(bool),
     supports_sampling_params: req(bool),
@@ -589,7 +619,6 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     model_name: req(str),
     display_name: optNul(str),
     context_tokens: req(num),
-    max_output_tokens: req(num),
     supports_tools: req(bool),
     supports_json_schema: req(bool),
     supports_sampling_params: req(bool),
@@ -604,7 +633,6 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
   const UpdateLlmModelRequest = obj("UpdateLlmModelRequest", {
     display_name: opt(str),
     context_tokens: opt(num),
-    max_output_tokens: opt(num),
     supports_tools: opt(bool),
     supports_json_schema: opt(bool),
     supports_sampling_params: opt(bool),
@@ -637,7 +665,6 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     backups: req(arrayOf(ModelRef)),
     ensemble_models: req(arrayOf(ModelRef)),
     max_iterations: req(num),
-    max_output_tokens: nul(num),
     decision_engine: nul(DecisionEngine),
     updated_by: nul(c.UserRef),
     updated_at: req(str),
@@ -663,7 +690,6 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     backup_model_ids: opt(arrayOf(str)),
     ensemble_models: opt(arrayOf(str)),
     max_iterations: optNul(num),
-    max_output_tokens: optNul(num),
     decision_engine: optNul(DecisionEngine),
   });
   const DeleteAgentOverrideParams = obj("DeleteAgentOverrideParams", {
@@ -1705,6 +1731,9 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     HealthState,
     HealthCause,
     HealthBackVia,
+    EvaluationDepth,
+    SuitabilityGap,
+    SuitabilityWarning,
     EvaluationStatus,
     EvaluationReason,
     DecisionSource,
@@ -1779,6 +1808,8 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     ConnectorHealth,
     ModelHealth,
     GroupEvaluation,
+    GroupSuitability,
+    ModelSuitability,
     ModelEvaluation,
     ModelSwitch,
     ScanLlmWait,
@@ -2006,6 +2037,7 @@ export function stage2Schemas(c: CommonSchemas, o: OnboardingBase) {
     DecisionSource,
     ModelHealth,
     ModelEvaluation,
+    EvaluationDepth,
     ConnectorHealth,
     LlmConnector,
     ScanKind,
@@ -2020,6 +2052,8 @@ export type Stage2Mirror = {
   ConnectorHealth: S.ConnectorHealth;
   ModelHealth: S.ModelHealth;
   GroupEvaluation: S.GroupEvaluation;
+  GroupSuitability: S.GroupSuitability;
+  ModelSuitability: S.ModelSuitability;
   ModelEvaluation: S.ModelEvaluation;
   ModelSwitch: S.ModelSwitch;
   ScanLlmWait: S.ScanLlmWait;

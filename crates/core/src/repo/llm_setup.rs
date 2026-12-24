@@ -14,6 +14,8 @@
 //!   and model ids only (§ 34.13); content of the retired v1 is read as legacy.
 //! - Spend goes through [`super::llm_spend`].
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 use sqlx::{Connection, FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -21,10 +23,11 @@ use uuid::Uuid;
 
 use crate::AppResult;
 use crate::domain::{
-    AgentGroup, LlmErrorClass, ModelListError, ModelListStatus, ProbeOrigin, ProbeOutcome,
-    ProbeRunStatus, ProposalOrigin, ProposalStatus, RankMethod,
+    AgentGroup, EvaluationDepth, LlmErrorClass, ModelListError, ModelListStatus, ProbeOrigin,
+    ProbeOutcome, ProbeRunStatus, ProposalOrigin, ProposalStatus, RankMethod,
 };
 use crate::error::{self, AppError};
+use crate::llm_setup::suitability::DeepRun;
 use crate::repo::llm_models::Prices;
 
 /// Most provider models stored per connector (§ 30.3).
@@ -253,6 +256,8 @@ pub async fn provider_models(
 pub struct NewProbeRun {
     pub model_ids: Vec<Uuid>,
     pub groups: Vec<AgentGroup>,
+    pub depth: EvaluationDepth,
+    /// Version of the task set of `depth`.
     pub probe_version: i16,
     /// The decision task-set version when `groups` holds `decision` (§ 34.14).
     pub decision_version: Option<i16>,
@@ -269,6 +274,7 @@ pub struct ProbeRunRow {
     pub decision_version: Option<i16>,
     pub model_ids: Vec<Uuid>,
     pub groups: Vec<AgentGroup>,
+    pub depth: EvaluationDepth,
     pub probe_version: i16,
     pub cost_ceiling_micros: i64,
     pub cost_spent_micros: i64,
@@ -285,7 +291,8 @@ pub struct ProbeRunRow {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const RUN_COLUMNS: &str = "id, status, origin, decision_version, model_ids, groups, probe_version,
+const RUN_COLUMNS: &str =
+    "id, status, origin, decision_version, model_ids, groups, depth, probe_version,
     cost_ceiling_micros,
     cost_spent_micros, cost_reserved_micros, tokens_in, tokens_out, cost_incomplete,
     partial_reasons, error, cancel_requested_at, requested_by, created_at, started_at,
@@ -299,6 +306,7 @@ struct RawRun {
     decision_version: Option<i16>,
     model_ids: Vec<Uuid>,
     groups: Vec<String>,
+    depth: String,
     probe_version: i16,
     cost_ceiling_micros: i64,
     cost_spent_micros: i64,
@@ -332,6 +340,7 @@ impl TryFrom<RawRun> for ProbeRunRow {
             decision_version: r.decision_version,
             model_ids: r.model_ids,
             groups: groups_of(&r.groups)?,
+            depth: EvaluationDepth::parse(&r.depth).ok_or_else(|| bad("depth", &r.depth))?,
             probe_version: r.probe_version,
             cost_ceiling_micros: r.cost_ceiling_micros,
             cost_spent_micros: r.cost_spent_micros,
@@ -362,8 +371,8 @@ pub async fn insert_probe_run(
 ) -> AppResult<ProbeRunRow> {
     let sql = format!(
         "INSERT INTO llm_probe_runs (model_ids, groups, probe_version, cost_ceiling_micros,
-                                     requested_by, origin, decision_version)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {RUN_COLUMNS}"
+                                     requested_by, origin, decision_version, depth)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {RUN_COLUMNS}"
     );
     let row: RawRun = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&new.model_ids)
@@ -373,6 +382,7 @@ pub async fn insert_probe_run(
         .bind(new.requested_by)
         .bind(new.origin.as_str())
         .bind(new.decision_version)
+        .bind(new.depth.as_str())
         .fetch_one(&mut *conn)
         .await
         .map_err(|e| {
@@ -652,6 +662,7 @@ pub async fn latest_results(
             SELECT DISTINCT ON (r.model_id, r.agent_group) r.model_id, r.agent_group, r.run_id
               FROM llm_probe_results r JOIN llm_probe_runs p ON p.id = r.run_id
              WHERE (cardinality($1::uuid[]) = 0 OR r.model_id = ANY ($1))
+               AND p.depth = 'quick'
              ORDER BY r.model_id, r.agent_group, p.created_at DESC, p.id
          )
          SELECT {RESULT_COLUMNS} FROM llm_probe_results r
@@ -664,6 +675,59 @@ pub async fn latest_results(
         .fetch_all(pool)
         .await?;
     rows.into_iter().map(TryInto::try_into).collect()
+}
+
+/// Thorough runs kept in view per model: enough to find an older score behind failed repeats.
+const DEEP_RUNS_PER_MODEL: i64 = 5;
+
+/// The finished thorough runs of `model_ids` with their results, newest first (§ 38).
+pub async fn deep_runs(
+    pool: &PgPool,
+    model_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, Vec<(DeepRun, Vec<ProbeResultRow>)>>> {
+    let runs: Vec<(Uuid, Uuid, i16, OffsetDateTime, bool)> = sqlx::query_as(
+        "SELECT model_id, id, probe_version, finished_at, cancelled FROM (
+             SELECT m.model_id, p.id, p.probe_version, p.finished_at,
+                    p.status = 'cancelled' AS cancelled,
+                    row_number() OVER (PARTITION BY m.model_id
+                                       ORDER BY p.finished_at DESC, p.id) AS n
+               FROM llm_probe_runs p CROSS JOIN LATERAL unnest(p.model_ids) AS m (model_id)
+              WHERE p.depth = 'deep' AND p.finished_at IS NOT NULL
+                AND m.model_id = ANY ($1)) t
+          WHERE n <= $2
+          ORDER BY model_id, n",
+    )
+    .bind(model_ids)
+    .bind(DEEP_RUNS_PER_MODEL)
+    .fetch_all(pool)
+    .await?;
+    if runs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.1).collect();
+    let sql = format!("SELECT {RESULT_COLUMNS} FROM llm_probe_results r WHERE r.run_id = ANY ($1)");
+    let raw: Vec<RawResult> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+    let mut rows: HashMap<(Uuid, Uuid), Vec<ProbeResultRow>> = HashMap::new();
+    for r in raw {
+        let r: ProbeResultRow = r.try_into()?;
+        rows.entry((r.model_id, r.run_id)).or_default().push(r);
+    }
+    let mut out: HashMap<Uuid, Vec<(DeepRun, Vec<ProbeResultRow>)>> = HashMap::new();
+    for (model, run_id, version, finished_at, cancelled) in runs {
+        out.entry(model).or_default().push((
+            DeepRun {
+                run_id,
+                version,
+                finished_at,
+                cancelled,
+            },
+            rows.remove(&(model, run_id)).unwrap_or_default(),
+        ));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------

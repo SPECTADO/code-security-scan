@@ -53,6 +53,7 @@ import { AddModelDialog, PriceDialog } from "./ModelDialogs";
 import { StateCell } from "./ModelState";
 import { useSeatName } from "./ProviderBox";
 import { ErrorNote, ScoreBar } from "./parts";
+import { DeepEvaluationDialog, SuitabilityPanel } from "./Suitability";
 
 const COLS =
   "xl:grid-cols-[minmax(0,1.3fr)_minmax(0,0.9fr)_10.5rem_3.5rem_7rem_minmax(0,1.5fr)] xl:gap-x-4";
@@ -226,6 +227,9 @@ function ModelRow({
           onEdit={onEdit}
         />
       </div>
+      <div className={cn(compact && !open && "max-sm:hidden")}>
+        <SuitabilityPanel model={model} />
+      </div>
     </li>
   );
 }
@@ -382,6 +386,17 @@ export function ModelsSection({
       void qc.invalidateQueries({ queryKey: [k] });
   };
   const evaluate = useRpcMutation("llm_models.evaluate");
+  const [deepFor, setDeepFor] = useState<LlmModel | null>(null);
+  const evaluateDeep = useRpcMutation("llm_models.evaluate", {
+    onSuccess: (r) => {
+      refresh();
+      const refused = r.refused[0];
+      const name = deepFor?.model_name ?? "";
+      if (refused) setNotice(t(`llmx.refused_${refused.reason}`, { name }));
+      else toast(t("llmx.eval_queued", { name }));
+      setDeepFor(null);
+    },
+  });
   const evaluateMissing = useRpcMutation("llm_models.evaluate_missing", {
     onSuccess: (r) => {
       refresh();
@@ -417,6 +432,10 @@ export function ModelsSection({
 
   function run(m: LlmModel, action: ModelAction) {
     if (action === "price") return setPricing(m);
+    if (action === "evaluate_deep") {
+      evaluateDeep.reset();
+      return setDeepFor(m);
+    }
     setNotice(null);
     setBusy({ id: m.id, action });
     const done = (msg?: string) => () => {
@@ -627,6 +646,14 @@ export function ModelsSection({
           onAddFor(null);
           setCreatingFor(c);
         }}
+      />
+      <DeepEvaluationDialog
+        model={deepFor}
+        settings={settings}
+        busy={evaluateDeep.isPending}
+        error={evaluateDeep.error}
+        onClose={() => setDeepFor(null)}
+        onConfirm={() => deepFor && evaluateDeep.mutate({ model_ids: [deepFor.id], depth: "deep" })}
       />
       <PriceDialog
         model={pricing}

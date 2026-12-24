@@ -112,7 +112,7 @@ fn new_model(connector_id: Uuid, name: &str) -> NewLlmModel {
         model_name: name.into(),
         display_name: format!("Model {name}"),
         context_tokens: 200_000,
-        max_output_tokens: 16_000,
+        max_output_tokens: Some(16_000),
         supports_tools: true,
         supports_json_schema: true,
         supports_sampling_params: false,
@@ -136,7 +136,6 @@ fn input(
         backup_model_ids: models[1..].to_vec(),
         ensemble_models: vec![],
         max_iterations: 20,
-        max_output_tokens: None,
         decision_engine: None,
         updated_by: by,
     }

@@ -127,7 +127,6 @@ fn dto(
         backups: refs(&r.backup_model_ids),
         ensemble_models: refs(&r.ensemble_models),
         max_iterations: r.max_iterations,
-        max_output_tokens: r.max_output_tokens,
         decision_engine: r.decision_engine,
         updated_by: user_ref(users, r.updated_by),
         updated_at: r.updated_at,
@@ -277,11 +276,6 @@ pub(crate) fn validate_rules(
             "out_of_range",
         )
         .check(
-            p.max_output_tokens.is_none_or(|n| n > 0),
-            "max_output_tokens",
-            "out_of_range",
-        )
-        .check(
             (g == AgentGroup::Decision) == p.decision_engine.is_some(),
             "decision_engine",
             if g == AgentGroup::Decision {
@@ -370,7 +364,6 @@ pub(crate) fn audit_fields(r: &AgentGroupConfigRow) -> Value {
         "backup_model_ids": r.backup_model_ids,
         "ensemble_models": r.ensemble_models,
         "max_iterations": r.max_iterations,
-        "max_output_tokens": r.max_output_tokens,
         "decision_engine": r.decision_engine,
     })
 }
@@ -416,7 +409,6 @@ pub(crate) async fn write(
         backup_model_ids: p.backup_model_ids.clone(),
         ensemble_models: p.ensemble_models.clone(),
         max_iterations: p.max_iterations.unwrap_or(20),
-        max_output_tokens: p.max_output_tokens,
         decision_engine: p.decision_engine,
         updated_by: who.user.id,
     };

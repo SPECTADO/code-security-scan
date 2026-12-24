@@ -851,6 +851,40 @@ export interface GroupEvaluation {
   median_latency_ms: number | null;
 }
 
+/** `deep` = the thorough evaluation with a score per agent (§ 38). */
+export type EvaluationDepth = "quick" | "deep";
+/** Why an agent has no thorough score (§ 38). */
+export type SuitabilityGap =
+  | "no_tools"
+  | "budget_exhausted"
+  | "cancelled"
+  | "provider_failed"
+  | "not_measured";
+/** The model is below the agent's minimum: scored, but proposals leave it out (§ 38). */
+export type SuitabilityWarning = "context_too_small" | "output_too_small";
+
+/** How well a model does the work of one agent (§ 38). */
+export interface GroupSuitability {
+  agent_group: AgentGroup;
+  /** 0..=100, shown as 0-10 with one decimal. */
+  score: number | null;
+  gap: SuitabilityGap | null;
+  warnings: SuitabilityWarning[];
+  cases: number;
+  answered: number;
+  missed: number;
+  false_alarms: number;
+  /** Median time of one case. */
+  median_latency_ms: number | null;
+}
+export interface ModelSuitability {
+  run_id: Uuid;
+  measured_at: Timestamp;
+  /** Measured with older cases. */
+  outdated: boolean;
+  groups: GroupSuitability[];
+}
+
 /** Evaluation of a model (§ 34.12). */
 export interface ModelEvaluation {
   status: EvaluationStatus;
@@ -858,10 +892,14 @@ export interface ModelEvaluation {
   error_class: LlmErrorClass | null;
   /** Queued behind a connector that is out of rotation. */
   waiting_for_provider: boolean;
-  /** Queued behind a scan on the same limited provider: that scan's project (§ 37). */
+  /** Queued or paused behind a scan on the same limited provider: that scan's project (§ 37). */
   waiting_for_scan: string | null;
   score: number | null;
   groups: GroupEvaluation[];
+  /** The thorough evaluation; `null` when the model never had one. */
+  suitability: ModelSuitability | null;
+  /** What is queued or running now; `null` in every other state. */
+  depth: EvaluationDepth | null;
   run_id: Uuid | null;
   version: number | null;
   decision_version: number | null;
@@ -931,7 +969,6 @@ export interface LlmModel {
   model_name: string;
   display_name: string;
   context_tokens: number;
-  max_output_tokens: number;
   supports_tools: boolean;
   supports_json_schema: boolean;
   supports_sampling_params: boolean;
@@ -980,7 +1017,6 @@ export interface CreateLlmModelRequest {
   model_name: string;
   display_name?: string | null;
   context_tokens: number;
-  max_output_tokens: number;
   supports_tools: boolean;
   supports_json_schema: boolean;
   supports_sampling_params: boolean;
@@ -997,7 +1033,6 @@ export interface CreateLlmModelRequest {
 export interface UpdateLlmModelRequest {
   display_name?: string;
   context_tokens?: number;
-  max_output_tokens?: number;
   supports_tools?: boolean;
   supports_json_schema?: boolean;
   supports_sampling_params?: boolean;
@@ -1040,7 +1075,6 @@ export interface AgentGroupConfig {
   /** Only `hunters` and `critic`. */
   ensemble_models: ModelRef[];
   max_iterations: number;
-  max_output_tokens: number | null;
   decision_engine: DecisionEngine | null;
   updated_by: UserRef | null;
   updated_at: Timestamp;
@@ -1077,7 +1111,6 @@ export interface PutAgentConfigParams {
   backup_model_ids?: Uuid[];
   ensemble_models?: Uuid[];
   max_iterations?: number | null;
-  max_output_tokens?: number | null;
   decision_engine?: DecisionEngine | null;
 }
 

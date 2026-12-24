@@ -167,20 +167,6 @@ export function ModelDialog({
                   onChange={(e) => set("context_tokens", e.target.value)}
                 />
               </Field>
-              <Field
-                id="lm-out"
-                label={t("llm.max_output_tokens")}
-                error={err("max_output_tokens")}
-              >
-                <Input
-                  id="lm-out"
-                  name="max_output_tokens"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={form.max_output_tokens}
-                  onChange={(e) => set("max_output_tokens", e.target.value)}
-                />
-              </Field>
             </div>
             <fieldset className="flex flex-col gap-3 rounded-lg border border-border p-3">
               <legend className="px-1 text-xs font-medium text-muted-foreground">

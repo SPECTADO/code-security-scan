@@ -325,7 +325,7 @@ async fn create_model(a: &mut Client, connector: Uuid, name: &str, price: Option
         .call(
             "llm_models.create",
             json!({"connector_id": connector, "model_name": name, "context_tokens": 200000,
-                   "max_output_tokens": 16000, "supports_tools": true,
+                   "supports_tools": true,
                    "supports_json_schema": true, "supports_sampling_params": true,
                    "supports_seed": false, "price_input": price, "price_output": price,
                    "enabled": true}),
@@ -352,9 +352,11 @@ async fn settings_automatic_evaluation_requests_and_cancel() {
     let s = r.json();
     assert_eq!(s["auto_evaluate"], true);
     assert_eq!(s["evaluation_ceiling_micros"], 500_000);
+    assert_eq!(s["deep_evaluation_ceiling_micros"], 2_000_000);
+    assert_eq!(s["deep_evaluation_cases"], 25);
     assert_eq!(s["ceiling_min_micros"], 50_000);
     assert_eq!(s["ceiling_max_micros"], 5_000_000);
-    assert_eq!(s["rank_rule_version"], 2);
+    assert_eq!(s["rank_rule_version"], 3);
     assert_eq!(s["decision_probe_version"], 1);
     assert!(s["decision_model"]["model"].is_null());
     assert!(s["better_proposal_id"].is_null());
@@ -543,6 +545,95 @@ async fn settings_automatic_evaluation_requests_and_cancel() {
 }
 
 #[tokio::test]
+async fn a_thorough_evaluation_is_asked_for_by_its_depth() {
+    let Some(app) = app().await else { return };
+    let mut admin = setup_admin(&app).await;
+    let a = &mut admin.client;
+    a.call("llm_settings.update", json!({"auto_evaluate": false}))
+        .await
+        .expect(200);
+    let c = connector(a, "router", "openai_compat").await;
+    let chat = id_of(&create_model(a, c, "model-chat", Some(1_000_000)).await);
+    let judge = id_of(&create_model(a, c, "model-judge", Some(1_000_000)).await);
+    a.call(
+        "llm_models.update",
+        json!({"id": judge, "patch": {"marked_decision": true}}),
+    )
+    .await
+    .expect(200);
+
+    let r = a
+        .call(
+            "llm_models.evaluate",
+            json!({"model_ids": [chat, judge], "depth": "deep"}),
+        )
+        .await;
+    r.expect(200);
+    let v = r.json();
+    assert_eq!(v["queued"], json!([chat]));
+    assert_eq!(
+        v["refused"],
+        json!([{"model_id": judge, "reason": "decision_model"}])
+    );
+    let evaluation = |list: Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == json!(chat))
+            .unwrap()["evaluation"]
+            .clone()
+    };
+    let r = a.call("llm_models.list", json!({"connector_id": c})).await;
+    r.expect(200);
+    let e = evaluation(r.json());
+    assert_eq!(e["status"], "queued");
+    assert_eq!(e["depth"], "deep");
+    assert_eq!(e["ceiling_micros"], 2_000_000, "its own default ceiling");
+    assert!(e["suitability"].is_null());
+
+    // A finished thorough run shows a score per agent; the missing ones say why.
+    a.call("llm_models.evaluation_cancel", json!({"model_id": chat}))
+        .await
+        .expect(200);
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO llm_probe_runs (status, origin, depth, model_ids, groups, probe_version, \
+           cost_ceiling_micros, finished_at) \
+         VALUES ('completed', 'auto', 'deep', ARRAY[$1]::uuid[], '{reporter,critic}', 1, 1000, now()) \
+         RETURNING id",
+    )
+    .bind(chat)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    for (group, task, points) in [
+        ("reporter", "deep.reporter.en", 100),
+        ("reporter", "deep.reporter.cs", 50),
+    ] {
+        sqlx::query(
+            "INSERT INTO llm_probe_results (run_id, model_id, agent_group, task_id, outcome, score) \
+             VALUES ($1, $2, $3, $4, 'passed', $5)",
+        )
+        .bind(run)
+        .bind(chat)
+        .bind(group)
+        .bind(task)
+        .bind(points)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    }
+    let r = a.call("llm_models.list", json!({"connector_id": c})).await;
+    let e = evaluation(r.json());
+    assert!(e["depth"].is_null());
+    let groups = e["suitability"]["groups"].as_array().unwrap().clone();
+    let of = |g: &str| groups.iter().find(|x| x["agent_group"] == g).unwrap();
+    assert_eq!(of("reporter")["score"], 75);
+    assert!(of("critic")["score"].is_null());
+    assert_eq!(of("critic")["gap"], "not_measured");
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn assignment_and_the_decision_model() {
     let Some(app) = app().await else { return };
     let mut admin = setup_admin(&app).await;
@@ -651,7 +742,7 @@ async fn assignment_and_the_decision_model() {
     assert_eq!(p["method"], "referee");
     assert_eq!(p["referee_model"]["id"], m1.to_string());
     assert_eq!(p["cost_ceiling_micros"], 200_000);
-    assert_eq!(p["rank_rule_version"], 2);
+    assert_eq!(p["rank_rule_version"], 3);
     let pid: Uuid = p["id"].as_str().unwrap().parse().unwrap();
     assert_eq!(
         app.count("SELECT count(*) FROM jobs WHERE kind = 'llm.propose'")

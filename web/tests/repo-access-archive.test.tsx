@@ -410,7 +410,6 @@ describe("assignment drag and drop", () => {
     backups: chain.slice(1).map((c) => ref(c, c)),
     ensemble_models: [],
     max_iterations: 10,
-    max_output_tokens: null,
     decision_engine: null,
   });
   const dt = () => ({ setData: vi.fn(), effectAllowed: "", dropEffect: "" });

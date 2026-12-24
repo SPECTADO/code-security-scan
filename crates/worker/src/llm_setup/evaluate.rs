@@ -12,15 +12,22 @@
 //! queued model is left behind); with no such job the active run is a crashed attempt's and is
 //! resumed here. This replaces the design's "re-enqueue in 30 s".
 //!
+//! **Thorough evaluation (§ 38).** A model queued with depth `deep` is evaluated quickly first
+//! when its quick result is missing or old, then goes back to the queue for the thorough run. A
+//! thorough run never takes the quick result away: the model ends `evaluated` again, and the
+//! scores (or why there are none) are read from the run.
+//!
+//! **A scan goes first (§ 37).** An evaluation that stopped for a scan keeps its active run; the
+//! deferred job continues it before it takes another model.
+//!
 //! When the queue drains after at least one model reached `evaluated`, a rule-only proposal is
 //! stored `ready` with the groups that are a clear gain (`better_groups`); nothing is written to
 //! `agent_group_configs` (the admin applies).
 
 use std::collections::HashMap;
 
-use anyhow::Context;
 use api_types::audit::actions;
-use api_types::llm::EvaluationReason;
+use api_types::llm::{EvaluationDepth, EvaluationReason};
 use api_types::llm_setup::ProbeRunStatus;
 use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
@@ -32,7 +39,10 @@ use app_core::error::AppError;
 use app_core::jobs::Job;
 use app_core::llm_setup::evaluation::{self, RunOutcome};
 use app_core::llm_setup::proposal::{CurrentChain, StoredProposal, is_better};
-use app_core::llm_setup::{DECISION_PROBE_VERSION, PROBE_VERSION, RANK_RULE_VERSION, plan};
+use app_core::llm_setup::rank::Candidate;
+use app_core::llm_setup::{
+    DECISION_PROBE_VERSION, DEEP_PROBE_VERSION, PROBE_VERSION, RANK_RULE_VERSION, plan, suitability,
+};
 use app_core::repo::agent_configs;
 use app_core::repo::llm_connectors;
 use app_core::repo::llm_models;
@@ -47,7 +57,7 @@ use crate::handlers::{JobContext, JobHandler};
 use crate::runner::Defer;
 
 /// How long the evaluation queue sleeps while a scan has the provider (§ 37).
-const SCAN_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
+pub(super) const SCAN_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `llm.evaluate` (§ 34.12).
 pub struct Evaluate(pub Setup);
@@ -166,10 +176,15 @@ impl Evaluate {
                 Next::Settled => tally.not_evaluated += 1,
                 Next::Run { model_id, run_id } => {
                     *current = Some((model_id, run_id));
-                    Probe(self.0.clone())
-                        .probe(pool, run_id)
-                        .await
-                        .context("evaluation run")?;
+                    match Probe(self.0.clone()).probe(pool, run_id).await {
+                        Ok(_) => {}
+                        // Stopped for a scan: `evaluation_waits_for_scan` is true below.
+                        Err(e) if e.downcast_ref::<Defer>().is_some() => {
+                            *current = None;
+                            break;
+                        }
+                        Err(e) => return Err(e.context("evaluation run")),
+                    }
                     if let Some(id) = model_id {
                         if settle(pool, id, run_id).await? {
                             tally.evaluated += 1;
@@ -199,8 +214,66 @@ impl Evaluate {
     }
 }
 
+/// What to run next for a queued model: its depth and groups.
+fn planned(m: &llm_models::LlmModelRow, cand: &Candidate) -> (EvaluationDepth, Vec<AgentGroup>) {
+    let quick = plan::servable_groups(cand, &[]);
+    if m.evaluation.depth == EvaluationDepth::Quick {
+        return (EvaluationDepth::Quick, quick);
+    }
+    let deep = suitability::deep_groups(cand);
+    let current = m.evaluation.version.is_some_and(|v| v >= PROBE_VERSION);
+    if deep.is_empty() || (!current && !quick.is_empty()) {
+        (EvaluationDepth::Quick, quick)
+    } else {
+        (EvaluationDepth::Deep, deep)
+    }
+}
+
+/// Whether another live `llm.evaluate` job runs.
+async fn other_job_runs(pool: &PgPool, job_id: Uuid) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM jobs
+          WHERE kind = $1 AND status = 'running' AND id <> $2
+            AND (lease_expires_at IS NULL OR lease_expires_at > now()))",
+    )
+    .bind(LLM_EVALUATE)
+    .bind(job_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// The unfinished evaluation run of a crashed or deferred attempt, with its model.
+async fn unfinished(pool: &PgPool) -> anyhow::Result<Option<(Option<Uuid>, Uuid)>> {
+    let mut conn = pool.acquire().await?;
+    let Some(run) = repo::active_probe_run(&mut conn).await? else {
+        return Ok(None);
+    };
+    let model = llm_models::running_for_run(&mut conn, run.id)
+        .await?
+        .first()
+        .copied();
+    Ok(Some((model, run.id)))
+}
+
 /// One step of the queue (§ 34.12 step 1).
 async fn next(pool: &PgPool, job_id: Uuid) -> anyhow::Result<Next> {
+    if let Some((Some(model_id), run_id)) = unfinished(pool).await? {
+        if other_job_runs(pool, job_id).await? {
+            return Ok(Next::Busy);
+        }
+        // Still a scan first: nothing else can start either, one evaluation runs at a time. A
+        // cancelled run ends now; that needs no call.
+        let mut conn = pool.acquire().await?;
+        let cancelled = repo::probe_cancel_requested(&mut conn, run_id).await?;
+        drop(conn);
+        if !cancelled && !llm_schedule::resume_run(pool, run_id, model_id).await? {
+            return Ok(Next::Empty);
+        }
+        return Ok(Next::Run {
+            model_id: Some(model_id),
+            run_id,
+        });
+    }
     let mut tx = pool.begin().await?;
     let Some(m) = llm_models::lock_next_queued(&mut tx).await? else {
         tx.commit().await?;
@@ -211,7 +284,7 @@ async fn next(pool: &PgPool, job_id: Uuid) -> anyhow::Result<Next> {
         return Ok(Next::Empty);
     };
     let cand = plan::candidate(&m, c.kind, c.enabled);
-    let groups = plan::servable_groups(&cand, &[]);
+    let (depth, groups) = planned(&m, &cand);
     if groups.is_empty() {
         llm_models::finish_not_evaluated(
             &mut tx,
@@ -231,7 +304,11 @@ async fn next(pool: &PgPool, job_id: Uuid) -> anyhow::Result<Next> {
             .contains(&AgentGroup::Decision)
             .then_some(DECISION_PROBE_VERSION),
         groups,
-        probe_version: PROBE_VERSION,
+        depth,
+        probe_version: match depth {
+            EvaluationDepth::Quick => PROBE_VERSION,
+            EvaluationDepth::Deep => DEEP_PROBE_VERSION,
+        },
         origin: ProbeOrigin::Auto,
         cost_ceiling_micros: m
             .evaluation
@@ -251,30 +328,13 @@ async fn next(pool: &PgPool, job_id: Uuid) -> anyhow::Result<Next> {
         }
         Err(AppError::Client { .. }) => {
             tx.rollback().await?;
-            let other: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM jobs
-                  WHERE kind = $1 AND status = 'running' AND id <> $2
-                    AND (lease_expires_at IS NULL OR lease_expires_at > now()))",
-            )
-            .bind(LLM_EVALUATE)
-            .bind(job_id)
-            .fetch_one(pool)
-            .await?;
-            if other {
+            if other_job_runs(pool, job_id).await? {
                 return Ok(Next::Busy);
             }
-            let mut conn = pool.acquire().await?;
-            let Some(run) = repo::active_probe_run(&mut conn).await? else {
+            Ok(match unfinished(pool).await? {
+                Some((model_id, run_id)) => Next::Run { model_id, run_id },
                 // It finished meanwhile: try again.
-                return Ok(Next::Settled);
-            };
-            let model_id = llm_models::running_for_run(&mut conn, run.id)
-                .await?
-                .first()
-                .copied();
-            Ok(Next::Run {
-                model_id,
-                run_id: run.id,
+                None => Next::Settled,
             })
         }
         Err(e) => Err(e.into()),
@@ -288,9 +348,18 @@ async fn settle(pool: &PgPool, model_id: Uuid, run_id: Uuid) -> anyhow::Result<b
         results.iter().filter(|r| r.model_id == model_id).collect();
     let run = repo::get_probe_run(pool, run_id).await?;
     let mut conn = pool.acquire().await?;
-    let cancelled = run.is_some_and(|r| r.status == ProbeRunStatus::Cancelled)
+    let cancelled = run
+        .as_ref()
+        .is_some_and(|r| r.status == ProbeRunStatus::Cancelled)
         || repo::probe_cancel_requested(&mut conn, run_id).await?;
+    let deep = run
+        .as_ref()
+        .is_some_and(|r| r.depth == EvaluationDepth::Deep);
     let evaluated = match evaluation::run_outcome(&mine, cancelled) {
+        outcome if deep => {
+            llm_models::finish_deep(&mut conn, model_id, run_id, PROBE_VERSION).await?;
+            matches!(outcome, RunOutcome::Evaluated { .. })
+        }
         RunOutcome::Evaluated { chat, decision } => {
             llm_models::finish_evaluated(
                 &mut conn,
@@ -300,6 +369,8 @@ async fn settle(pool: &PgPool, model_id: Uuid, run_id: Uuid) -> anyhow::Result<b
                 decision.then_some(DECISION_PROBE_VERSION),
             )
             .await?;
+            // A thorough evaluation was asked for and the quick one was missing (§ 38).
+            llm_models::requeue_for_deep(&mut conn, model_id).await?;
             true
         }
         RunOutcome::NotEvaluated { reason, class } => {

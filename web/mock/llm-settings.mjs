@@ -154,6 +154,8 @@ export function createLlmSettingsMock(ctx) {
       error_class: e.error_class,
       waiting_for_provider: e.status === "queued" && conn?.state === "out_hard",
       waiting_for_scan: null,
+      suitability: e.suitability ?? null,
+      depth: e.status === "queued" || e.status === "running" ? (e.depth ?? "quick") : null,
       score: e.score,
       groups: e.groups,
       run_id: e.run_id,
@@ -179,6 +181,42 @@ export function createLlmSettingsMock(ctx) {
       if (tools && !m.supports_tools) return false;
       return m.context_tokens >= ctxMin;
     }).map(([g]) => g);
+  }
+  // The thorough evaluation (§ 38): scores spread wider than the quick ones.
+  function suitabilityFor(m) {
+    const q = quality(m.model_name);
+    const cases = { hunters: 8, critic: 10, reporter: 2, test_writer: 2 };
+    const outMin = { mapping: 8192, planner: 8192, hunters: 8192, critic: 8192 };
+    return {
+      run_id: randomUUID(),
+      measured_at: now(),
+      outdated: false,
+      groups: CHAT_GROUPS.map(([g, tools, ctxMin], i) => {
+        const n = cases[g] ?? 1;
+        const blocked = tools && !m.supports_tools;
+        const score = Math.max(
+          0,
+          Math.min(100, Math.round(q * 200 - 115 + ((i * 17 + m.model_name.length * 5) % 23))),
+        );
+        const wrong = g === "hunters" || g === "critic" ? Math.round(((100 - score) / 100) * 5) : 0;
+        return {
+          agent_group: g,
+          score: blocked ? null : score,
+          gap: blocked ? "no_tools" : null,
+          warnings: [
+            ...(m.context_tokens < ctxMin ? ["context_too_small"] : []),
+            ...(m.max_output_tokens !== null && m.max_output_tokens < (outMin[g] ?? 0)
+              ? ["output_too_small"]
+              : []),
+          ],
+          cases: n,
+          answered: blocked ? 0 : n,
+          missed: blocked ? 0 : wrong,
+          false_alarms: blocked ? 0 : Math.floor(wrong / 2),
+          median_latency_ms: blocked ? null : 4200 + i * 2600,
+        };
+      }),
+    };
   }
   function scoreFor(m) {
     const groups = eligibleGroups(m);
@@ -270,6 +308,9 @@ export function createLlmSettingsMock(ctx) {
       evaluated_at: null,
     });
     done(llama, 80);
+    // Two models have a thorough evaluation (§ 38).
+    evalOf(sonnet).suitability = { ...suitabilityFor(sonnet), measured_at: ago(0.4) };
+    evalOf(llama).suitability = { ...suitabilityFor(llama), measured_at: ago(0.45) };
     seedSampleProviders({ or, ol, spare, revoked, sonnet, mini, qwen, llama, gpt5, done });
     // Models that arrived with this change: two decision models and one that is being evaluated.
     const judge = mkModel(ol, "verdict-judge-7b", "Verdict judge 7B", {
@@ -334,7 +375,6 @@ export function createLlmSettingsMock(ctx) {
         fallback: [llama.id],
         ensemble: [],
         max_iterations: 20,
-        max_output_tokens: null,
         decision_engine: null,
         updated_by: null,
         updated_at: ago(1),
@@ -556,7 +596,20 @@ export function createLlmSettingsMock(ctx) {
   function finishRun(m) {
     const e = evalOf(m);
     const refusal = refusalOf(m);
-    if (refusal) {
+    if (!refusal && e.depth === "deep") {
+      Object.assign(e, { status: "evaluated", reason: null, error_class: null, depth: "quick" });
+      e.suitability = suitabilityFor(m);
+      // As on the server, the quick evaluation comes first when it is missing.
+      if (e.score === null) {
+        const groups = scoreFor(m);
+        Object.assign(e, {
+          groups,
+          score: mean(groups.map((x) => x.aptitude)),
+          version: PROBE_VERSION,
+          evaluated_at: now(),
+        });
+      }
+    } else if (refusal) {
       Object.assign(e, {
         status: "not_evaluated",
         reason: "provider_refused",
@@ -612,8 +665,9 @@ export function createLlmSettingsMock(ctx) {
     Object.assign(evalOf(next), { status: "running", run_id: run });
     publishAdmin("llm_model.updated", { connector_id: next.connector_id, model_id: next.id });
   }
-  function queue(m, ceiling) {
+  function queue(m, ceiling, depth = "quick") {
     Object.assign(evalOf(m), {
+      depth,
       status: "queued",
       reason: null,
       error_class: null,
@@ -729,7 +783,7 @@ export function createLlmSettingsMock(ctx) {
       method: referee ? "referee" : "rule",
       method_applied: null,
       referee_model: referee && decisionModelId ? core().modelRef(decisionModelId) : null,
-      rank_rule_version: 2,
+      rank_rule_version: 3,
       catalogue_version: CATALOGUE_VERSION,
       cost_ceiling_micros: referee ? 200_000 : 0,
       cost_spent_micros: 0,
@@ -783,13 +837,15 @@ export function createLlmSettingsMock(ctx) {
   const settingsView = () => ({
     auto_evaluate: settings.auto_evaluate,
     evaluation_ceiling_micros: settings.ceiling,
+    deep_evaluation_ceiling_micros: 2_000_000,
+    deep_evaluation_cases: 25,
     ceiling_min_micros: CEILING_MIN,
     ceiling_max_micros: CEILING_MAX,
     roles: [],
     catalogue_version: CATALOGUE_VERSION,
     probe_version: PROBE_VERSION,
     decision_probe_version: DECISION_PROBE_VERSION,
-    rank_rule_version: 2,
+    rank_rule_version: 3,
     counts: counts(),
     evaluation_spent_30d_micros: settings.spent,
     better_proposal_id: betterProposal()?.id ?? null,
@@ -1036,7 +1092,8 @@ export function createLlmSettingsMock(ctx) {
       ensureSeed();
       const ids = Array.isArray(p.model_ids) ? p.model_ids : [];
       if (ids.length < 1 || ids.length > 50) throw fieldError("model_ids", "too_many");
-      const ceiling = p.ceiling_micros ?? settings.ceiling;
+      const deep = p.depth === "deep";
+      const ceiling = p.ceiling_micros ?? (deep ? 2_000_000 : settings.ceiling);
       if (ceiling < CEILING_MIN || ceiling > CEILING_MAX)
         throw fieldError("ceiling_micros", "out_of_range");
       const queued = [];
@@ -1046,10 +1103,12 @@ export function createLlmSettingsMock(ctx) {
         const e = evalOf(m);
         if (!m.enabled) refused.push({ model_id: id, reason: "disabled" });
         else if (unpriced(m)) refused.push({ model_id: id, reason: "unpriced" });
+        else if (deep && decisionSourceOf(m) !== null)
+          refused.push({ model_id: id, reason: "decision_model" });
         else if (e.status === "running") refused.push({ model_id: id, reason: "running" });
         else if (e.status === "queued") refused.push({ model_id: id, reason: "already_queued" });
         else {
-          queue(m, ceiling);
+          queue(m, ceiling, deep ? "deep" : "quick");
           queued.push(id);
           publishAdmin("llm_model.updated", { connector_id: m.connector_id, model_id: m.id });
         }
@@ -1098,6 +1157,7 @@ export function createLlmSettingsMock(ctx) {
         id: p.id,
         status: run.step >= STEPS ? "completed" : "running",
         origin: "auto",
+        depth: (m && evalOf(m).depth) ?? "quick",
         model_ids: [run.model_id],
         groups: m ? eligibleGroups(m) : [],
         probe_version: PROBE_VERSION,
@@ -1209,7 +1269,6 @@ export function createLlmSettingsMock(ctx) {
             agent_group: g.agent_group,
             ensemble: [],
             max_iterations: 20,
-            max_output_tokens: null,
             decision_engine: null,
           };
           groupConfigs.push(cfg);

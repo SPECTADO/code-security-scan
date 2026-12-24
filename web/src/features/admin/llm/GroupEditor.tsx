@@ -294,24 +294,6 @@ export function GroupEditor({
             aria-describedby={describedBy(`${idPrefix}-iter`, undefined, true)}
           />
         </Field>
-        <Field
-          id={`${idPrefix}-out`}
-          label={t("llm.group_max_output")}
-          optionalLabel={t("common.optional")}
-          help={t("llm.group_max_output_help")}
-          error={
-            rangeErr.max_output_tokens ? t("reasons.invalid_format") : server.max_output_tokens
-          }
-        >
-          <Input
-            id={`${idPrefix}-out`}
-            name="max_output_tokens"
-            inputMode="numeric"
-            autoComplete="off"
-            value={draft.max_output_tokens}
-            onChange={(e) => set("max_output_tokens", e.target.value)}
-          />
-        </Field>
       </div>
       {group === "decision" ? (
         <Field

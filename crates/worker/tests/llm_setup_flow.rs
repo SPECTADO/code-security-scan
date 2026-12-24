@@ -585,6 +585,7 @@ async fn probe_scores_records_calls_and_charges_the_ledger() {
                 AgentGroup::Reporter,
                 AgentGroup::Planner,
             ],
+            depth: api_types::llm::EvaluationDepth::Quick,
             probe_version: 1,
             decision_version: None,
             origin: ProbeOrigin::Manual,
@@ -748,6 +749,7 @@ async fn probe_budget_denial_resume_and_cancel() {
     let new = |ceiling| NewProbeRun {
         model_ids: vec![m],
         groups: vec![AgentGroup::Reporter],
+        depth: api_types::llm::EvaluationDepth::Quick,
         probe_version: 1,
         decision_version: None,
         origin: ProbeOrigin::Manual,
@@ -1006,6 +1008,7 @@ async fn probe_against_a_provider_that_refuses_everything() {
         &NewProbeRun {
             model_ids: vec![m1, m2],
             groups: groups.clone(),
+            depth: api_types::llm::EvaluationDepth::Quick,
             probe_version: 1,
             decision_version: None,
             origin: ProbeOrigin::Manual,

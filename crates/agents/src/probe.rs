@@ -559,7 +559,7 @@ pub fn outcome_of_error(e: &LlmError) -> (ProbeOutcome, Option<LlmErrorClass>) {
 
 /// [`outcome_of_error`] for a call made through `client`: `Exhausted` carries its reasons only
 /// as text, so its class is the client's latest classified failure.
-fn outcome_via(client: &LlmClient, e: &LlmError) -> (ProbeOutcome, Option<LlmErrorClass>) {
+pub fn outcome_via(client: &LlmClient, e: &LlmError) -> (ProbeOutcome, Option<LlmErrorClass>) {
     match (outcome_of_error(e), e) {
         ((ProbeOutcome::NotRun, class), LlmError::Exhausted(_)) => {
             (ProbeOutcome::NotRun, client.last_failure_class().or(class))
@@ -866,7 +866,7 @@ mod strict_fallback_tests {
                 sampling: false,
                 seed: false,
                 context_tokens: 200_000,
-                max_output_tokens: 8_000,
+                max_output_tokens: Some(8_000),
             };
             &CAPS
         }
@@ -942,7 +942,6 @@ mod strict_fallback_tests {
                 models: vec![m.clone()],
                 ensemble: vec![],
                 max_iterations: 3,
-                max_output_tokens: None,
             })
             .collect();
         let gate = Arc::new(MemoryGate::new());

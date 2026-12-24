@@ -315,7 +315,6 @@ export function createStage2AdminMock(ctx) {
         fallback,
         ensemble,
         max_iterations: 20,
-        max_output_tokens: null,
         decision_engine: null,
         updated_by: null,
         updated_at: ago(3),
@@ -331,7 +330,6 @@ export function createStage2AdminMock(ctx) {
         param_sources: {
           ...manualSources,
           context_tokens: "provider",
-          max_output_tokens: "provider",
           supports_tools: "provider",
           supports_json_schema: "provider",
           prices: "provider",
@@ -555,14 +553,14 @@ export function createStage2AdminMock(ctx) {
   });
   const manualSources = {
     context_tokens: "manual",
-    max_output_tokens: "manual",
     supports_tools: "manual",
     supports_json_schema: "manual",
     supports_sampling_params: "manual",
     supports_seed: "manual",
     prices: "manual",
   };
-  const modelView = (m) => ({
+  // What the provider says a model can write is known inside only (ADR 0061).
+  const modelView = ({ max_output_tokens: _, ...m }) => ({
     price_as_of: null,
     param_sources: manualSources,
     catalogue_entry: null,
@@ -594,7 +592,6 @@ export function createStage2AdminMock(ctx) {
     backups: g.fallback.slice(1, 3).map(modelRef).filter(Boolean),
     ensemble_models: g.ensemble.map(modelRef).filter(Boolean),
     max_iterations: g.max_iterations,
-    max_output_tokens: g.max_output_tokens,
     decision_engine: g.decision_engine,
     updated_by: g.updated_by,
     updated_at: g.updated_at,
@@ -1164,7 +1161,7 @@ export function createStage2AdminMock(ctx) {
         model_name: name,
         display_name: String(p.display_name ?? "").trim() || name,
         context_tokens: intIn(p.context_tokens, 1, 100_000_000, "context_tokens"),
-        max_output_tokens: intIn(p.max_output_tokens, 1, 100_000_000, "max_output_tokens"),
+        max_output_tokens: null,
         supports_tools: p.supports_tools === true,
         supports_json_schema: p.supports_json_schema === true,
         supports_sampling_params: p.supports_sampling_params === true,
@@ -1210,8 +1207,6 @@ export function createStage2AdminMock(ctx) {
         if (k in patch) m[k] = patch[k];
       if ("context_tokens" in patch)
         m.context_tokens = intIn(patch.context_tokens, 1, 100_000_000, "context_tokens");
-      if ("max_output_tokens" in patch)
-        m.max_output_tokens = intIn(patch.max_output_tokens, 1, 100_000_000, "max_output_tokens");
       if (
         ["price_input", "price_output", "price_cache_read", "price_cache_write"].some(
           (k) => k in patch,
@@ -1318,7 +1313,6 @@ export function createStage2AdminMock(ctx) {
         fallback,
         ensemble,
         max_iterations,
-        max_output_tokens: p.max_output_tokens ?? null,
         decision_engine: p.agent_group === "decision" ? (p.decision_engine ?? null) : null,
         updated_by: userRef(u),
         updated_at: now(),

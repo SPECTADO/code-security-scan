@@ -3,19 +3,87 @@
 Results of our own measurements, so that nobody has to choose a model by its name. Add a new section
 or row when you measure something, with the date and the conditions. Do not edit old numbers.
 
-Last update: 2026-12-23.
+Last update: 2026-12-24.
 
 ## Short answer for local models (Ollama)
 
 | Agent group | Use | Basis |
 |---|---|---|
-| Critic | `mimo-v2.6`, backup `gemma4:e4b` | measured below |
-| Hunters | `gemma4:e4b` | **not measured** for this role; chosen because it is fast and missed no real flaw as Critic |
-| Other groups | no recommendation yet | not measured |
+| Mapping | `muse-glimmer-1.5`, backup `mimo-v2.6` | 8.8, 10.0 and 8.8 in three runs; MiMo 7.5 with the new limits |
+| Hunters | `muse-glimmer-1.5`, backup `gemma4:e4b` | Muse missed no flaw and raised no false alarm; Gemma missed two of five in two of three runs, but is about six times faster |
+| Critic | `gemma4:e4b`, backup `muse-glimmer-1.5` | both 10.0; Gemma is about seven times faster, but raised two false alarms in the measurement of 2026-12-23 |
+| First pass | `mimo-v2.6`, backup `muse-glimmer-1.5` | 9.7 and 10.0; MiMo is about four times faster |
+| Planner, reporter, test writer | `gemma4:e4b`, backup `muse-glimmer-1.5` | similar scores, Gemma is much faster |
 
+- For the best result regardless of time, `muse-glimmer-1.5` alone does every job well (8.0 or more) and
+  the models never have to be switched.
+- Do not use `qwen3.8` for mapping without a backup: one good run (8.8), one without an answer.
 - Do not use `qwen3.8` as Critic: it called three of four real vulnerabilities protected.
 - Do not use `glm-4.7-flash` as Critic: half of its answers were unusable.
-- `muse-glimmer-1.5` was as accurate as MiMo, but took about 3.6 times as long.
+
+## Thorough evaluation with the limits of ADR 0061 (2026-12-24)
+
+The same 25 cases, after three changes: the output limit is set per agent (16,384 tokens for mapping,
+hunters, critic and test writer; 8,192 for the others), the mapping prompt asks for a complete first
+threat model, and a mapping change with several items is split instead of cut.
+
+| Agent (cases) | `muse-glimmer-1.5` | Typical time per case |
+|---|---|---|
+| Mapping (1) | 8.8 | 639 s |
+| Planner (1) | 8.0 | 117 s |
+| First pass (1) | 10.0 | 133 s |
+| Hunters (8) | 9.9 | 104 s |
+| Critic (10) | 10.0 | 224 s |
+| Reporter (2) | 10.0 | 75 s |
+| Test writer (2) | 8.0 | 285 s |
+| Whole run | | 93 min |
+
+It is the only local model so far that found the unbounded refund and did not call safe use of a shell
+command a flaw. One Critic case took 18 minutes.
+
+Mapping alone, after the change of the prompt:
+
+| Model | Output 8,192, context 32,768 | Output 16,384, context 65,536 |
+|---|---|---|
+| `muse-glimmer-1.5` | 8.8 | 10.0, then 8.8 |
+| `qwen3.8` | 8.8 | 0: read the same files again until its 20 turns were used up |
+| `mimo-v2.6` | 0: answer cut off twice | 7.5 |
+| `gemma4:e4b` | 2.5: opened no file and cited lines that do not exist | not measured |
+| `glm-4.7-flash` | no answer: cut off twice, once in an endless repetition (run stopped by hand) | not measured |
+
+**Conditions.** Ollama on one Apple silicon Mac with 36 GB of memory, temperature 0, one run per cell unless
+two are given. With 65,536 tokens of context `muse-glimmer-1.5` still ran on the GPU completely. The first of its
+two mapping runs shared the Mac with builds and tests. The remarks on trust in the next section hold here too.
+
+## Thorough evaluation of local models (2026-12-24)
+
+Scores from 0 to 10 per agent type, from the scanner's own thorough evaluation (ADR 0060): 25 cases of
+real agent work on the sample project in `crates/worker/fixtures/deep`.
+
+| Agent (cases) | `gemma4:e4b` run 1 | run 2 | run 3 | `mimo-v2.6` |
+|---|---|---|---|---|
+| Critic (10) | 10.0 | 10.0 | 10.0 | 7.4 |
+| Hunters (8) | 9.1 | 6.7 | 6.7 | 6.7 |
+| First pass (1) | - | - | 6.7 | 9.7 |
+| Planner (1) | 10.0 | 10.0 | 10.0 | 8.0 |
+| Mapping (1) | 6.3 | 5.0 | 3.8 | 5.0 |
+| Reporter (2) | 10.0 | 10.0 | 8.8 | 10.0 |
+| Test writer (2) | 10.0 | 7.0 | 10.0 | 0.0 |
+| Whole run | 10 min | 10 min | 14 min | 44 min |
+
+- Both called safe use of a shell command a flaw as Hunters in every run. Neither found the unbounded
+  refund reliably.
+- As Critic, MiMo called one command injection safe and gave one answer that did not match the schema.
+- As test writer, MiMo used up its 20 turns in both cases without a test.
+- Gemma's first pass in runs 1 and 2 is left out: the scanner dropped its answers, because Gemma names a
+  unit by the id of its block. Fixed on 2026-12-24.
+
+**Conditions.** Ollama on one Apple silicon Mac, context 32,768, output 8,192 tokens, temperature 0. The
+context is below the minimum of most agents, so proposals leave these models out until the context is
+raised. Other work ran on the Mac during run 3, so its time is too long.
+
+**How far to trust it.** The same model differed by up to 3 points between runs, even at temperature 0.
+Agents with one or two cases are the least certain. Treat a difference under 3 points as none.
 
 ## Local models as Critic (2026-12-23)
 
@@ -48,7 +116,7 @@ Apple silicon Mac.
 - GLM was measured in two parts: Ollama stopped responding during the fourth finding, and findings 4 to
   8 were measured again later.
 
-## Built-in evaluation (task set of 2026-12-21)
+## Built-in evaluation, quick (task set of 2026-12-21)
 
 The scanner's own evaluation gives 0 to 100 points per agent group. Latest run of each model, from
 2026-12-21 to 2026-12-23:

@@ -8,6 +8,10 @@
 //! backup preferring another provider (connector) than the primary's within
 //! [`OTHER_PROVIDER_MARGIN`] points ([`choose`]); and the `decision` group is not ranked (the
 //! decision model has its own section, § 34.14).
+//!
+//! `rank.v3` (§ 38, ADR 0060) changes the measured part of the score: the thorough evaluation's
+//! score of the agent when the model has one, else the quick score, of which only [`QUICK_SHARE`]
+//! counts when another candidate has a thorough one.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -26,6 +30,8 @@ pub const MAX_BACKUPS: usize = 2;
 /// A backup on another provider than the primary's is preferred when its score is at most this
 /// many points below the best remaining candidate (§ 34.13; `rank.v1` used 10).
 pub const OTHER_PROVIDER_MARGIN: f64 = 20.0;
+/// Share of a quick score that counts when another candidate has a thorough one (§ 38).
+pub const QUICK_SHARE: f64 = 0.6;
 /// Weight of the referee's probability in the combined score (§ 30.9).
 pub const REFEREE_WEIGHT: f64 = 0.6;
 
@@ -157,7 +163,7 @@ pub fn exclusion(role: &AgentRole, c: &Candidate) -> Option<ExclusionReason> {
         if f.context_tokens < n.min_context_tokens {
             return Some(ExclusionReason::ContextTooSmall);
         }
-        if f.max_output_tokens < n.min_output_tokens {
+        if f.max_output_tokens.is_some_and(|t| t < n.min_output_tokens) {
             return Some(ExclusionReason::OutputTooSmall);
         }
     }
@@ -307,6 +313,7 @@ pub fn rank_group(
         })
         .collect();
     let latency_rank = rank_scores(&latencies);
+    let any_thorough = eligible.iter().any(|c| c.facts.suitability.is_some());
 
     struct Scored<'a> {
         c: &'a Candidate,
@@ -320,7 +327,20 @@ pub fn rank_group(
         .map(|c| {
             let f = &c.facts;
             let mut reasons = Vec::new();
-            let a = match f.aptitude {
+            // `rank.v3` (§ 38): the thorough score when there is one. The quick score is high for
+            // almost every model, so next to a thorough one it counts only in part.
+            let measured = match (f.suitability, f.aptitude) {
+                (Some(s), _) => {
+                    reasons.push(ProposalReason::ThoroughScore);
+                    Some(f64::from(s))
+                }
+                (None, Some(a)) if any_thorough => {
+                    reasons.push(ProposalReason::QuickScoreOnly);
+                    Some(f64::from(a) * QUICK_SHARE)
+                }
+                (None, a) => a.map(f64::from),
+            };
+            let a = match measured {
                 None => {
                     reasons.push(if c.probe_not_run {
                         ProposalReason::ProbeNotRun
@@ -330,7 +350,7 @@ pub fn rank_group(
                     0.5
                 }
                 Some(s) => {
-                    let a = f64::from(s.clamp(0, 100)) / 100.0;
+                    let a = s.clamp(0.0, 100.0) / 100.0;
                     if a >= 0.8 {
                         reasons.push(ProposalReason::ProbeScoreHigh);
                     } else if a < 0.5 {
@@ -485,7 +505,11 @@ pub fn rank_group(
     {
         warnings.push(ProposalWarning::UnpricedIgnored);
     }
-    if !scored.is_empty() && scored.iter().all(|s| s.c.facts.aptitude.is_none()) {
+    if !scored.is_empty()
+        && scored
+            .iter()
+            .all(|s| s.c.facts.aptitude.is_none() && s.c.facts.suitability.is_none())
+    {
         warnings.push(ProposalWarning::NothingProbed);
     }
     if group == AgentGroup::Decision {
@@ -595,10 +619,11 @@ mod tests {
             price_input: Some(price.0),
             price_output: Some(price.1),
             context_tokens: ctx,
-            max_output_tokens: out,
+            max_output_tokens: Some(out),
             supports_tools: true,
             supports_json_schema: true,
             aptitude: None,
+            suitability: None,
             median_latency_ms: None,
         }
     }
@@ -645,7 +670,7 @@ mod tests {
                 ExclusionReason::ContextTooSmall,
             ),
             (
-                Box::new(|c| c.facts.max_output_tokens = 4096),
+                Box::new(|c| c.facts.max_output_tokens = Some(4096)),
                 ExclusionReason::OutputTooSmall,
             ),
             (
@@ -773,6 +798,65 @@ mod tests {
         let seats = choose(&[o(1, 1, 90.0), o(2, 1, 89.0), o(3, 1, 88.0), o(4, 2, 70.0)]);
         assert_eq!(seats[1].model_id.as_u128(), 4);
         assert_eq!(seats[2].model_id.as_u128(), 2);
+    }
+
+    /// § 38: a thorough score beats a higher quick one, and says so.
+    #[test]
+    fn a_thorough_score_outweighs_a_quick_one() {
+        let r = role(AgentGroup::Critic);
+        let f = facts(ModelTier::Strong, (1, 1), 200_000, 32_000);
+        let with = |n: u128, quick: Option<i16>, thorough: Option<i16>| {
+            let mut c = cand(n, n, f.clone());
+            c.facts.aptitude = quick;
+            c.facts.suitability = thorough;
+            c
+        };
+        let find = |g: &GroupRanking, n: u128| {
+            g.candidates
+                .iter()
+                .find(|c| c.model_id == Uuid::from_u128(n))
+                .unwrap()
+                .clone()
+        };
+        let both = rank_group(
+            r,
+            &[with(1, Some(100), None), with(2, Some(70), Some(75))],
+            None,
+            None,
+        );
+        assert_eq!(both.seats[0].model_id, Uuid::from_u128(2));
+        assert!(
+            find(&both, 1)
+                .reasons
+                .contains(&ProposalReason::QuickScoreOnly)
+        );
+        assert!(
+            find(&both, 2)
+                .reasons
+                .contains(&ProposalReason::ThoroughScore)
+        );
+        assert!(!both.warnings.contains(&ProposalWarning::NothingProbed));
+        // A bad thorough score loses to a good quick one.
+        let bad = rank_group(
+            r,
+            &[with(1, Some(100), None), with(2, Some(100), Some(20))],
+            None,
+            None,
+        );
+        assert_eq!(bad.seats[0].model_id, Uuid::from_u128(1));
+        // Without any thorough score the quick ones count in full, as before.
+        let quick = rank_group(
+            r,
+            &[with(1, Some(100), None), with(2, Some(70), None)],
+            None,
+            None,
+        );
+        assert_eq!(quick.seats[0].model_id, Uuid::from_u128(1));
+        assert!(
+            !find(&quick, 1)
+                .reasons
+                .contains(&ProposalReason::QuickScoreOnly)
+        );
     }
 
     #[test]

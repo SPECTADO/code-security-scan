@@ -1,6 +1,6 @@
 ---
 id: mapping/draft
-version: 1.1
+version: 1.2
 schema: mapping_draft.v1
 group: mapping
 inputs: data_rules, digest, approved, entry_points, profile_hints
@@ -22,8 +22,14 @@ How to work:
   and line ranges. Do not reword items that are still accurate: an item you do not change keeps its
   text exactly. Use `add` for something new, `update` with the existing `item_id` for an item that
   the code shows to be wrong or incomplete, and `remove` with the `item_id` for an item the code no
-  longer supports. Each change fills exactly the one item field that matches its section and sets
-  every other item field to null (`remove` sets all item fields to null).
+  longer supports.
+- One change is one item. It fills exactly the one item field that matches its section and sets
+  every other item field to null (`remove` sets all item fields to null). Two roles are two changes;
+  an asset and an attacker profile are two changes.
+- When the approved threat model is empty, propose a complete first one, as far as the code gives
+  evidence: the roles (privileged and not), the assets, the entry surfaces with their exposure, the
+  trust boundaries, the attacker profiles, and the security controls with the place in the code that
+  enforces them.
 - `application` is null unless the application's type or purpose differs from the approved model.
 - Documentation such as README or SECURITY files is a claim about the code, not proof. Never add
   `not_a_vulnerability`, `assumptions` or `security_controls` items only because a document or a

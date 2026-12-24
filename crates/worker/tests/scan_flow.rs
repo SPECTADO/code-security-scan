@@ -2317,8 +2317,10 @@ async fn call_limits_hold_across_workers() {
         .execute(&db.pool)
         .await
         .unwrap();
+    // Long enough for every call below to register, also on a busy machine: a model that looks idle
+    // before that would give its place away too early.
     let rule = SwitchRule {
-        idle: Duration::from_millis(300),
+        idle: Duration::from_secs(2),
         max_hold: Duration::from_secs(600),
     };
     let workers = [

@@ -224,7 +224,7 @@ pub fn build_digest(
 
 // --- the model's answer (`mapping_draft.v1`) ---
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Evidence {
     file: String,
     start_line: i64,
@@ -445,6 +445,51 @@ fn new_id(s: TmSection, item: &Value, taken: &BTreeSet<String>) -> String {
         .unwrap_or(base)
 }
 
+/// Splits an `add` that holds several items into one change per item. Smaller models put a role, an
+/// attacker profile and an asset into one change; only the item of its section counted then. The
+/// cited evidence holds for all of them. Items that can suppress findings (security controls,
+/// assumptions, `not_a_vulnerability`) need a change and evidence of their own and are not taken
+/// over, nor is anything from a change whose own item is missing.
+fn split(mut c: ChangeIn) -> Vec<ChangeIn> {
+    if c.op != Op::Add || item_of(&c, "").is_err() {
+        return vec![c];
+    }
+    let empty = |section: TmSection, c: &ChangeIn| ChangeIn {
+        section,
+        op: Op::Add,
+        item_id: None,
+        reason: c.reason.clone(),
+        evidence: c.evidence.clone(),
+        asset: None,
+        trust_boundary: None,
+        entry_surface: None,
+        role: None,
+        attacker_profile: None,
+        security_control: None,
+        not_a_vulnerability: None,
+        assumption: None,
+    };
+    let mut more = Vec::new();
+    macro_rules! take {
+        ($section:ident, $field:ident) => {
+            if c.section != TmSection::$section
+                && let Some(item) = c.$field.take()
+            {
+                let mut n = empty(TmSection::$section, &c);
+                n.$field = Some(item);
+                more.push(n);
+            }
+        };
+    }
+    take!(Assets, asset);
+    take!(TrustBoundaries, trust_boundary);
+    take!(EntrySurfaces, entry_surface);
+    take!(Roles, role);
+    take!(AttackerProfiles, attacker_profile);
+    more.insert(0, c);
+    more
+}
+
 /// The typed item of a change for its section (id filled by the caller), or why not.
 fn item_of(c: &ChangeIn, id: &str) -> Result<Value, &'static str> {
     let wrong = "the item field does not match the section";
@@ -603,7 +648,8 @@ async fn apply(
         }
     }
     let mut touched: BTreeSet<(TmSection, String)> = BTreeSet::new();
-    for c in &answer.changes {
+    let changes: Vec<ChangeIn> = answer.changes.into_iter().flat_map(split).collect();
+    for c in &changes {
         let mut skip = |reason: &str| {
             dropped.push(
                 json!({"section": c.section, "op": format!("{:?}", c.op).to_lowercase(),

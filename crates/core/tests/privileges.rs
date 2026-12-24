@@ -22,8 +22,7 @@ use uuid::Uuid;
 
 const EXPECTED: &str = include_str!("../../../deploy/tests/expected_privileges.json");
 /// The latest migration that carries the complete grant list (each later one repeats it).
-const MIGRATION: &str =
-    include_str!("../../../migrations/20261223000022_llm_activity_and_shared_limits.sql");
+const MIGRATION: &str = include_str!("../../../migrations/20261223000023_thorough_evaluation.sql");
 const DB_ROLES: &str = include_str!("../../../deploy/postgres/db-roles.sh");
 /// Last stage-1 migration.
 const STAGE1_LAST: i64 = 20261219120000;
@@ -228,7 +227,7 @@ fn migration_and_db_roles_grant_the_same() {
     );
     let d = grant_rows(
         DB_ROLES,
-        "-- BEGIN GRANTS (identical in migrations/20261223000022_llm_activity_and_shared_limits.sql)",
+        "-- BEGIN GRANTS (identical in migrations/20261223000023_thorough_evaluation.sql)",
     );
     assert!(m.len() > 40, "grant rows parsed: {}", m.len());
     assert_eq!(m, d);

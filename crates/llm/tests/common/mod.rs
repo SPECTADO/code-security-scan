@@ -231,7 +231,7 @@ pub fn caps(json_schema: bool) -> Capabilities {
         sampling: true,
         seed: true,
         context_tokens: 32_000,
-        max_output_tokens: 8_000,
+        max_output_tokens: Some(8_000),
     }
 }
 
@@ -269,7 +269,6 @@ pub fn group(
         models,
         ensemble,
         max_iterations: 20,
-        max_output_tokens: None,
     }
 }
 

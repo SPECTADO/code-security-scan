@@ -417,7 +417,9 @@ page follows a removal or a reset live.
   mark or unmark as decision model, edit, delete). "Evaluate the not yet evaluated" and the per-model limit
   are in the bar; refusals such as `connector_out`, `out_of_rotation`, `in_use_as_decision_model` arrive as field
   errors and are worded through `scan-settings/reasons.ts`. On a phone an evaluated, healthy model is one
-  compact line (name, score, context) that expands.
+  compact line (name, score, context) that expands. A model with a thorough evaluation has a panel with a score
+  from 0 to 10 per agent (`Suitability.tsx`, § 38); its details are closed at first. "Evaluate thoroughly"
+  opens a confirmation with the number of cases and the ceiling.
 - **Add model.** Searches the provider list on the server (`provider_models`, debounced), shows the price
   (or "no price" and the Ollama zero-price switch) and imports with `llm_models.import`.
 - **Assignment tab.** Three places per group (primary, backup 1, backup 2). A place that lost its model for good

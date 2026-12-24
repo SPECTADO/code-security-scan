@@ -188,6 +188,7 @@ fn ex_probe_run() -> ProbeRun {
         id: id(9),
         status: ProbeRunStatus::Partial,
         origin: ProbeOrigin::Auto,
+        depth: EvaluationDepth::Quick,
         model_ids: vec![id(9)],
         groups: vec![AgentGroup::Critic],
         probe_version: 1,
@@ -231,10 +232,11 @@ fn ex_candidate_facts() -> CandidateFacts {
         price_input: Some(1),
         price_output: Some(1),
         context_tokens: 1,
-        max_output_tokens: 1,
+        max_output_tokens: Some(1),
         supports_tools: true,
         supports_json_schema: true,
         aptitude: Some(1),
+        suitability: Some(1),
         median_latency_ms: Some(1),
     }
 }
@@ -367,6 +369,8 @@ fn ex_llm_settings() -> LlmSettings {
     LlmSettings {
         auto_evaluate: true,
         evaluation_ceiling_micros: 500_000,
+        deep_evaluation_ceiling_micros: 2_000_000,
+        deep_evaluation_cases: 25,
         ceiling_min_micros: 50_000,
         ceiling_max_micros: 5_000_000,
         roles: vec![ex_agent_role()],
@@ -393,6 +397,7 @@ fn ex_evaluate_models_params() -> EvaluateModelsParams {
     EvaluateModelsParams {
         model_ids: vec![id(9)],
         ceiling_micros: Some(500_000),
+        depth: Some(EvaluationDepth::Deep),
     }
 }
 fn ex_evaluate_refusal() -> EvaluateRefusal {
@@ -720,7 +725,8 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         Unpriced,
         Disabled,
         AlreadyQueued,
-        Running
+        Running,
+        DecisionModel
     }));
     all.extend(enum_values!(ExclusionReason {
         Disabled,
@@ -752,7 +758,9 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         RefereeNoFit,
         RefereeUnanswered,
         ProbeNotRun,
-        OutSoftNow
+        OutSoftNow,
+        ThoroughScore,
+        QuickScoreOnly
     }));
     all.extend(enum_values!(ProposalWarning {
         NoCandidate,

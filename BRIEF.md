@@ -511,3 +511,32 @@ Out of scope: moving a running scan to another provider, pausing a scan, loading
 
 Done when: tests cover the shared limits with two workers, both waiting rules and the order of work
 by model; a quick scan on Ollama runs with one loaded model per phase; docs and ADR are updated.
+
+## Decision added on 2026-12-23: thorough evaluation with a score per agent (approved by Ladislav Soukup on 2026-12-23)
+
+This is decision **D36** (ADR 0060).
+
+Goal: a score from 0 to 10 says how well a model does the job of one agent type, for local models too.
+
+Decided by the owner:
+- Two levels. The quick evaluation runs by itself after a model is added, as today. The thorough one
+  gives the 0 to 10 score per agent and starts only with a button at the model.
+
+Confirmed with the proposal:
+- Each agent type has its own cases, with the real prompt and answer format of a scan. The Critic
+  tells real findings from false ones; a Hunter searches through several files.
+- A missed vulnerability costs more than a false alarm.
+- A model below the minimum of a role (context, output limit) is measured too, with a warning.
+- Speed is shown apart from the score. A missing score says why it is missing.
+- The assignment proposal uses the new score.
+
+Out of scope: choosing cases in the UI, cases from users' repositories, several runs per case.
+
+Done when: tests cover the scoring of every agent type, resuming, and giving way to a scan; the score
+is in the UI, the API and the proposal; docs, ADR and `docs/models.md` are updated with measured
+scores of the local models.
+
+## Decision added on 2026-12-24: no output limit in the settings (Ladislav Soukup)
+
+This is decision **D37** (ADR 0061). The limit on output tokens is removed from the model and agent group
+settings. It stays in the code only, set for each agent by the kind of its task.

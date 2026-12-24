@@ -38,7 +38,8 @@ pub struct GroupLimits {
     /// Smallest context window among the group's models (fallback and ensemble).
     pub context_tokens: u32,
     pub max_iterations: u32,
-    /// Output cap per call (the group's cap, else the smallest model cap, at most 16k).
+    /// Output cap per call ([`output_tokens`], within a third of the context and what the models can
+    /// write).
     pub max_output_tokens: u32,
 }
 
@@ -58,8 +59,18 @@ pub struct AgentSettings {
     pub groups: BTreeMap<AgentGroup, GroupLimits>,
 }
 
-/// Default output cap of a call (§ 4.2: "bounded `max_output_tokens` (default 16k)").
-pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16_384;
+/// The most one answer of an agent may have, thinking included (ADR 0061). It stops a model that
+/// does not end and bounds the cost reserved before a call; nobody sets it. Agents with long
+/// answers, or with much to think about, get more.
+pub const fn output_tokens(group: AgentGroup) -> u32 {
+    match group {
+        AgentGroup::Mapping | AgentGroup::Hunters | AgentGroup::Critic | AgentGroup::TestWriter => {
+            16_384
+        }
+        AgentGroup::Planner | AgentGroup::FirstPass | AgentGroup::Reporter => 8_192,
+        AgentGroup::Decision => 1_024,
+    }
+}
 
 impl AgentSettings {
     /// The limits of every group of the scan's resolved configuration.
@@ -73,17 +84,17 @@ impl AgentSettings {
                 .filter(|c| *c > 0)
                 .min();
             let model_out = models
-                .map(|m| m.capabilities.max_output_tokens)
+                .filter_map(|m| m.capabilities.max_output_tokens)
                 .filter(|c| *c > 0)
                 .min();
             let Some(context_tokens) = context else {
                 continue;
             };
-            let max_output_tokens = g
-                .max_output_tokens
-                .or(model_out)
-                .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
-                .clamp(256, DEFAULT_MAX_OUTPUT_TOKENS);
+            // The window holds the material and the answer: two thirds stay for the material.
+            let max_output_tokens = output_tokens(g.group)
+                .min(context_tokens / 3)
+                .min(model_out.unwrap_or(u32::MAX))
+                .max(256);
             out.insert(
                 g.group,
                 GroupLimits {
@@ -421,7 +432,7 @@ mod tests {
             sampling: false,
             seed: false,
             context_tokens: 32_000,
-            max_output_tokens: 1_000,
+            max_output_tokens: Some(1_000),
         }
     }
 
@@ -516,7 +527,6 @@ mod tests {
                 models: vec![p, b],
                 ensemble: vec![],
                 max_iterations: 10,
-                max_output_tokens: None,
             }],
             Arc::new(llm::budget::InMemoryBudget::new(i64::MAX, None)),
             Arc::new(NoRecorder),
@@ -636,5 +646,34 @@ mod tests {
             90_000 * 3 * 40 / 100
         );
         assert_eq!(s.limits(AgentGroup::Critic), GroupLimits::default());
+    }
+
+    #[test]
+    fn the_output_limit_follows_the_agent_the_context_and_the_model() {
+        for g in AgentGroup::ALL {
+            let needs = app_core::llm_setup::roles::role(*g).needs.min_output_tokens;
+            assert!(output_tokens(*g) as i32 >= needs, "{g:?}");
+        }
+        let limit = |group, context_tokens, can_write| {
+            let (mut m, _) = model("m", vec![]);
+            m.capabilities.context_tokens = context_tokens;
+            m.capabilities.max_output_tokens = can_write;
+            let g = ResolvedGroup {
+                group,
+                models: vec![m],
+                ensemble: vec![],
+                max_iterations: 5,
+            };
+            AgentSettings::from_groups(&[g])
+                .limits(group)
+                .max_output_tokens
+        };
+        // A local model whose provider names no limit (it was cut to 4,096 before).
+        assert_eq!(limit(AgentGroup::Mapping, 131_072, None), 16_384);
+        assert_eq!(limit(AgentGroup::Reporter, 131_072, None), 8_192);
+        // Never above what the model can write.
+        assert_eq!(limit(AgentGroup::Mapping, 131_072, Some(8_000)), 8_000);
+        // A small window keeps two thirds for the material.
+        assert_eq!(limit(AgentGroup::Mapping, 15_000, None), 5_000);
     }
 }

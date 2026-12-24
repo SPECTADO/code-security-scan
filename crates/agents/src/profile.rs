@@ -690,7 +690,7 @@ pub(crate) mod tests {
             sampling: false,
             seed: false,
             context_tokens: 64_000,
-            max_output_tokens: 4_096,
+            max_output_tokens: Some(4_096),
         };
         let model = Arc::new(Scripted {
             caps: caps.clone(),
@@ -714,7 +714,6 @@ pub(crate) mod tests {
             }],
             ensemble: Vec::new(),
             max_iterations: 1,
-            max_output_tokens: Some(2_048),
         }];
         let settings = AgentSettings::from_groups(&groups);
         let client = LlmClient::new(

@@ -104,7 +104,7 @@ pub fn facts_json(c: &JudgeCandidate) -> Value {
         "output": f.max_output_tokens,
         "tools": f.supports_tools,
         "json_schema": f.supports_json_schema,
-        "aptitude": f.aptitude,
+        "aptitude": f.suitability.or(f.aptitude),
         "latency_ms": f.median_latency_ms,
     })
 }
@@ -242,10 +242,11 @@ mod tests {
                 price_input: Some(3_000_000),
                 price_output: None,
                 context_tokens: 200_000,
-                max_output_tokens: 8192,
+                max_output_tokens: Some(8192),
                 supports_tools: true,
                 supports_json_schema: false,
                 aptitude: Some(81),
+                suitability: None,
                 median_latency_ms: None,
             },
         }

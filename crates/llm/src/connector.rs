@@ -281,7 +281,10 @@ pub fn capabilities_of(row: &LlmModelRow) -> Capabilities {
         sampling: row.supports_sampling_params,
         seed: row.supports_seed,
         context_tokens: u32::try_from(row.context_tokens.max(1)).unwrap_or(1),
-        max_output_tokens: u32::try_from(row.max_output_tokens.max(1)).unwrap_or(1),
+        max_output_tokens: row
+            .max_output_tokens
+            .and_then(|t| u32::try_from(t).ok())
+            .filter(|t| *t > 0),
     }
 }
 
@@ -295,7 +298,7 @@ pub(crate) struct ModelSpec {
 impl ModelSpec {
     /// The output cap actually sent: the request's, bounded by the model's.
     pub(crate) fn max_output(&self, requested: u32) -> u32 {
-        requested.clamp(1, self.capabilities.max_output_tokens.max(1))
+        self.capabilities.output_cap(requested)
     }
 }
 

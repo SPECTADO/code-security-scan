@@ -11,10 +11,10 @@ use api_types::audit::actions;
 use std::collections::HashMap;
 
 use api_types::llm::{
-    ConnectorIdParams, CreateLlmConnectorRequest, CreateLlmModelRequest, EvaluationStatus,
-    GroupEvaluation, JobAccepted, LlmConnector, LlmConnectorKind, LlmModel, LlmModelListQuery,
-    ModelHealth, UpdateLlmConnectorParams, UpdateLlmConnectorRequest, UpdateLlmModelParams,
-    UpdateLlmModelRequest,
+    ConnectorIdParams, CreateLlmConnectorRequest, CreateLlmModelRequest, EvaluationDepth,
+    EvaluationStatus, GroupEvaluation, JobAccepted, LlmConnector, LlmConnectorKind, LlmModel,
+    LlmModelListQuery, ModelHealth, UpdateLlmConnectorParams, UpdateLlmConnectorRequest,
+    UpdateLlmModelParams, UpdateLlmModelRequest,
 };
 use api_types::llm_setup::RemovalReason;
 use api_types::ws::stage2_events as ev;
@@ -24,6 +24,7 @@ use app_core::domain::AgentGroup;
 use app_core::domain::jobs::{
     LLM_CONNECTOR_TEST, LLM_IMPORT_PRICES, connector_job, list_models_job,
 };
+use app_core::llm_setup::suitability::{self, DeepRun};
 use app_core::llm_setup::{catalogue::catalogue, evaluation, import, plan};
 use app_core::net_policy;
 use app_core::repo::agent_configs;
@@ -619,7 +620,6 @@ pub(crate) fn model_dto(m: &LlmModelRow) -> LlmModel {
         model_name: m.model_name.clone(),
         display_name: m.display_name.clone(),
         context_tokens: m.context_tokens,
-        max_output_tokens: m.max_output_tokens,
         supports_tools: m.supports_tools,
         supports_json_schema: m.supports_json_schema,
         supports_sampling_params: m.supports_sampling_params,
@@ -655,6 +655,8 @@ pub(crate) fn model_dto(m: &LlmModelRow) -> LlmModel {
 pub(crate) struct ModelContext {
     kinds: HashMap<Uuid, LlmConnectorKind>,
     aptitudes: HashMap<Uuid, Vec<GroupEvaluation>>,
+    /// Finished thorough runs, newest first (§ 38).
+    deep: HashMap<Uuid, Vec<(DeepRun, Vec<setup_repo::ProbeResultRow>)>>,
     health: HealthFlags,
     /// Instance-wide model health (§ 34.3) and the users who put rows back.
     rows: app_core::repo::llm_health::Snapshot,
@@ -676,6 +678,7 @@ impl ModelContext {
         } else {
             llm_models::aptitudes_by_model(&setup_repo::latest_results(pool, &ids, None).await?)
         };
+        let deep = setup_repo::deep_runs(pool, &ids).await?;
         let mut conn = pool.acquire().await?;
         let health = llm_models::health_flags(&mut conn).await?;
         drop(conn);
@@ -687,6 +690,7 @@ impl ModelContext {
         Ok(Self {
             kinds,
             aptitudes,
+            deep,
             health,
             rows: rows_,
             users,
@@ -721,7 +725,15 @@ impl ModelContext {
             d.decision_source.is_some(),
             self.health.connector_out_hard.contains(&m.connector_id),
         );
-        if d.evaluation.status == api_types::llm::EvaluationStatus::Queued {
+        if let (Some(kind), Some(runs)) = (self.kinds.get(&m.connector_id), self.deep.get(&m.id)) {
+            let cand = plan::candidate(m, *kind, true);
+            d.evaluation.suitability = suitability::from_runs(runs, &cand);
+        }
+        // A running evaluation stops for the scan before its next case (§ 38).
+        if matches!(
+            d.evaluation.status,
+            api_types::llm::EvaluationStatus::Queued | api_types::llm::EvaluationStatus::Running
+        ) {
             d.evaluation.waiting_for_scan = self.taken.get(&m.connector_id).cloned();
         }
         d
@@ -746,8 +758,13 @@ pub(crate) async fn auto_evaluate_new(
         return Ok(false);
     }
     if m.priced() {
-        let q =
-            llm_models::queue_evaluation(conn, &[m.id], settings.evaluation_ceiling_micros).await?;
+        let q = llm_models::queue_evaluation(
+            conn,
+            &[m.id],
+            settings.evaluation_ceiling_micros,
+            EvaluationDepth::Quick,
+        )
+        .await?;
         Ok(!q.is_empty())
     } else {
         llm_models::set_waiting_for_price(conn, m.id).await?;
@@ -769,7 +786,6 @@ fn model_fields(m: &LlmModelRow) -> Map<String, Value> {
         "model_name": m.model_name,
         "display_name": m.display_name,
         "context_tokens": m.context_tokens,
-        "max_output_tokens": m.max_output_tokens,
         "supports_tools": m.supports_tools,
         "supports_json_schema": m.supports_json_schema,
         "supports_sampling_params": m.supports_sampling_params,
@@ -834,7 +850,6 @@ pub async fn models_create(
             "invalid_format",
         )
         .check(p.context_tokens > 0, "context_tokens", "out_of_range")
-        .check(p.max_output_tokens > 0, "max_output_tokens", "out_of_range")
         .check(price_ok(p.price_input), "price_input", "out_of_range")
         .check(price_ok(p.price_output), "price_output", "out_of_range")
         .check(
@@ -857,13 +872,14 @@ pub async fn models_create(
         .await?
         .ok_or_else(|| AppError::invalid_field("connector_id", "not_found"))?;
     let name = p.model_name.trim().to_owned();
+    let listed = setup_repo::provider_models(&state.pool, connector.id)
+        .await?
+        .into_iter()
+        .find(|r| r.model.model_name == name)
+        .map(|r| r.model);
+    let max_output_tokens = import::output_ceiling(&name, listed.as_ref(), catalogue());
     // § 34.11: without prices, the provider's list, the catalogue or (Ollama) zero.
     let resolved = if p.price_input.is_none() && p.price_output.is_none() {
-        let listed = setup_repo::provider_models(&state.pool, connector.id)
-            .await?
-            .into_iter()
-            .find(|r| r.model.model_name == name)
-            .map(|r| r.model);
         import::create_prices(connector.kind, &name, listed.as_ref(), catalogue())
     } else {
         None
@@ -879,7 +895,7 @@ pub async fn models_create(
                 .unwrap_or_else(|| name.clone()),
             model_name: name,
             context_tokens: p.context_tokens,
-            max_output_tokens: p.max_output_tokens,
+            max_output_tokens,
             supports_tools: p.supports_tools,
             supports_json_schema: p.supports_json_schema,
             supports_sampling_params: p.supports_sampling_params,
@@ -945,11 +961,6 @@ fn validate_model_patch(p: &UpdateLlmModelRequest) -> AppResult<()> {
         "out_of_range",
     )
     .check(
-        p.max_output_tokens.is_none_or(|t| t > 0),
-        "max_output_tokens",
-        "out_of_range",
-    )
-    .check(
         price_ok(p.price_input.flatten()),
         "price_input",
         "out_of_range",
@@ -1008,7 +1019,6 @@ pub async fn models_update(
     let patch = LlmModelPatch {
         display_name: req.display_name.map(|d| d.trim().to_owned()),
         context_tokens: req.context_tokens,
-        max_output_tokens: req.max_output_tokens,
         supports_tools: req.supports_tools,
         supports_json_schema: req.supports_json_schema,
         supports_sampling_params: req.supports_sampling_params,
@@ -1063,10 +1073,14 @@ pub async fn models_update(
     {
         let settings = setup_repo::settings(&mut tx).await?;
         if settings.auto_evaluate && change.after.enabled {
-            queued =
-                !llm_models::queue_evaluation(&mut tx, &[p.id], settings.evaluation_ceiling_micros)
-                    .await?
-                    .is_empty();
+            queued = !llm_models::queue_evaluation(
+                &mut tx,
+                &[p.id],
+                settings.evaluation_ceiling_micros,
+                EvaluationDepth::Quick,
+            )
+            .await?
+            .is_empty();
         } else {
             llm_models::clear_waiting_for_price(&mut tx, p.id).await?;
         }

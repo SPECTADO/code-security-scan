@@ -710,7 +710,6 @@ mod tests {
             "fallback": [{"id": Uuid::nil(), "connector_id": Uuid::nil(), "model_name": "a"}],
             "ensemble": [],
             "max_iterations": 5,
-            "max_output_tokens": null
         }]}});
         assert_eq!(critic_model_name(&snap), "a");
         assert_eq!(critic_model_name(&json!({})), "unknown");

@@ -375,7 +375,7 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
   `backup_model_ids` (0-2, distinct) instead of `fallback_models`; `agent_configs.put` refuses
   `decision` (`agent_group`, `decision_model_section`).
   - `llm_assignment.propose {use_referee, groups?}` stores a `queued` proposal and ranks it in the
-    worker by `rank.v2`: per group a primary and up to two backups; for each backup another
+    worker by `rank.v3` (§ 38.4): per group a primary and up to two backups; for each backup another
     provider's model wins when it scores at most 20 below the best remaining one
     (`other_provider`); `out_hard` models (or of an `out_hard` connector) are excluded
     (`out_of_rotation`), `out_soft` ones stay eligible (`out_soft_now`). Warnings
@@ -393,7 +393,7 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
     `warnings` and `better`.
   - `llm_assignment.apply {proposal_id, groups: [{agent_group, primary_model_id,
     backup_model_ids}]}` writes the global rows of exactly the listed groups in one transaction
-    after the `agent_configs.put` checks (ensembles, iteration and output limits of an existing
+    after the `agent_configs.put` checks (ensembles and the iteration limit of an existing
     row are kept); the proposal must be `ready` and of the current format (`conflict`); project
     overrides are never touched; a place that differs from the proposal is recorded
     `hand_picked` in the audit row. Returns `agent_configs.get` (global).
@@ -444,9 +444,9 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
     and output price (back to `none` when the automation is off by then). `llm_models.create`
     without prices takes them from the provider's stored list, then the catalogue, then zero for
     an Ollama connector (`self_hosted`).
-  - `llm_models.evaluate {model_ids (1-50, distinct), ceiling_micros?}` queues models in `none`,
+  - `llm_models.evaluate {model_ids (1-50, distinct), ceiling_micros?, depth?}` queues models in `none`,
     `not_evaluated`, `evaluated` or `outdated`; refusals per model: `disabled` (model or
-    connector), `unpriced`, `already_queued`, `running`; `model_ids`, `unknown_model`.
+    connector), `unpriced`, `already_queued`, `running`, `decision_model` (`deep` only); `model_ids`, `unknown_model`.
     `llm_models.evaluate_missing {}` returns `{queued, ceiling_total_micros}`. More than 200
     queued at once: `validation_failed` (`model_ids`, `too_many`).
   - `llm_models.evaluation_cancel {model_id}`: a `queued` model goes back to `evaluated` (when it
@@ -461,6 +461,15 @@ are admin-only except the scan methods; no new method needs step-up; no REST end
     its connector is out), `score` (rounded mean of the measured groups' aptitudes, never for
     `not_evaluated`) and `groups`, `run_id`, versions, `evaluated_at`, `requested_at`,
     `ceiling_micros`.
+  - **Thorough evaluation** (§ 38, ADR 0060). `depth` is `quick` (default) or `deep`. The default ceiling
+    of `deep` is `deep_evaluation_ceiling_micros` (2000000) of `llm_settings.get`, which also has
+    `deep_evaluation_cases`. `evaluation.depth` says what is queued or running.
+    `evaluation.suitability` (`null` = never measured) has `run_id`, `measured_at`, `outdated` and per
+    agent group `score` (0-100, shown as 0-10), `gap` (why there is no score: `no_tools`,
+    `budget_exhausted`, `cancelled`, `provider_failed`, `not_measured`), `warnings`
+    (`context_too_small`, `output_too_small`), `cases`, `answered`, `missed`, `false_alarms` and
+    `median_latency_ms` (one case). `llm_probe.get` has `depth`. Proposal candidates have
+    `facts.suitability` and the reasons `thorough_score` and `quick_score_only`.
   - The worker's `llm.evaluate` job evaluates one model at a time instance-wide (oldest request
     first, models of a connector that is out wait); a model no group can use ends
     `no_applicable_group` without a run.
@@ -643,4 +652,5 @@ Built 2026-12-22 (record: § 34.29.14). Admin only, WebSocket only, no REST endp
   read. There is no event: the UI polls it every 5 s.
 - `scans.get` has `llm_wait` (`waits_for`: `scan` or `evaluation`, `project_id`, `since`) while a queued
   scan waits for its provider.
-- `ModelEvaluation.waiting_for_scan` names the project whose scan a queued evaluation waits for.
+- `ModelEvaluation.waiting_for_scan` names the project whose scan a queued or paused evaluation waits
+  for (a `running` one with a name is paused, § 38.3).

@@ -15,6 +15,9 @@
 //! - `llm.propose` ranks every requested group by `rank.v2` (primary and two backups, § 34.13),
 //!   optionally asks the decision model as referee (opaque labels and facts only), and stores the
 //!   proposal (ids and codes only).
+//! - A run of depth `deep` (§ 38) runs the cases of [`deep`] with the agents of a scan instead of
+//!   the probe tasks. Between two cases or tasks an evaluation stops when a scan needs its
+//!   limited provider (§ 37): the job is deferred and the run continues where it stopped.
 //! - `llm.evaluate` works through the evaluation queue of `llm_models` one model at a time
 //!   ([`evaluate`]).
 //!
@@ -26,13 +29,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod deep;
 pub mod evaluate;
 
 use agents::probe::decision::{self as dprobe, DecisionTask};
 use agents::probe::{self, TaskId, judge};
 use anyhow::Context;
 use api_types::audit::actions;
-use api_types::llm::{LlmConnectorKind, LlmErrorClass};
+use api_types::llm::{EvaluationDepth, LlmConnectorKind, LlmErrorClass, ModelSuitability};
 use api_types::llm_setup::{ProbeOutcome, ProbeRunStatus, ProposalWarning, RankMethod};
 use api_types::ws::stage2_events as ev;
 use app_core::RequestContext;
@@ -43,9 +47,10 @@ use app_core::domain::{AgentGroup, LlmCallPurpose};
 use app_core::jobs::Job;
 use app_core::llm_setup::proposal::{StoredGroup, StoredProposal};
 use app_core::llm_setup::rank::{self, Candidate};
-use app_core::llm_setup::{plan, roles};
+use app_core::llm_setup::{plan, roles, suitability};
 use app_core::repo::llm_connectors::{self, LlmConnectorRow};
 use app_core::repo::llm_models::{self, HealthFlags, LlmModelRow};
+use app_core::repo::llm_schedule;
 use app_core::repo::llm_setup::{self as repo, ProbeResultRow};
 use app_core::repo::llm_spend::{self, Reserve, Settle, SpendRun};
 use app_core::secrets::{self, SecretPurpose};
@@ -61,6 +66,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::handlers::{JobContext, JobHandler};
+use crate::runner::Defer;
 use crate::scan::budget::SqlRecorder;
 
 /// Shortest interval between two `llm_probe.updated` events while results arrive (§ 30.7).
@@ -188,6 +194,8 @@ pub struct RunBudget {
     pool: PgPool,
     run: SpendRun,
     settled: AtomicI64,
+    /// Input and output tokens settled since the last [`RunBudget::take_tokens`].
+    tokens: (AtomicI64, AtomicI64),
 }
 
 impl RunBudget {
@@ -196,12 +204,21 @@ impl RunBudget {
             pool,
             run,
             settled: AtomicI64::new(0),
+            tokens: (AtomicI64::new(0), AtomicI64::new(0)),
         }
     }
 
     /// Cost settled since the last call.
     pub fn take_settled(&self) -> i64 {
         self.settled.swap(0, Ordering::SeqCst)
+    }
+
+    /// Input and output tokens reported since the last call.
+    fn take_tokens(&self) -> (i64, i64) {
+        (
+            self.tokens.0.swap(0, Ordering::SeqCst),
+            self.tokens.1.swap(0, Ordering::SeqCst),
+        )
     }
 
     fn run_id(&self) -> Uuid {
@@ -240,6 +257,9 @@ impl Budget for RunBudget {
         usage: Option<&Usage>,
         cost: Cost,
     ) -> Result<(), LlmError> {
+        let tokens =
+            |f: fn(&Usage) -> u64| usage.map_or(0, |u| i64::try_from(f(u)).unwrap_or(i64::MAX));
+        let (tokens_in, tokens_out) = (tokens(|u| u.input_tokens), tokens(|u| u.output_tokens));
         let mut conn = self
             .pool
             .acquire()
@@ -251,14 +271,16 @@ impl Budget for RunBudget {
             Settle {
                 reserved: r.micros,
                 actual: cost.micros,
-                tokens_in: usage.map_or(0, |u| i64::try_from(u.input_tokens).unwrap_or(i64::MAX)),
-                tokens_out: usage.map_or(0, |u| i64::try_from(u.output_tokens).unwrap_or(i64::MAX)),
+                tokens_in,
+                tokens_out,
                 incomplete: usage.is_none(),
             },
         )
         .await
         .map_err(|e| LlmError::Transient(format!("settle: {e}")))?;
         self.settled.fetch_add(cost.micros.max(0), Ordering::SeqCst);
+        self.tokens.0.fetch_add(tokens_in, Ordering::SeqCst);
+        self.tokens.1.fetch_add(tokens_out, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -359,16 +381,20 @@ struct Flags {
     /// A hard refusal stopped a model (§ 33.5).
     refused: bool,
     cancelled: bool,
+    /// A scan needs the provider: the run stops here and continues later (§ 37).
+    paused: bool,
     results: usize,
     /// Connectors refused for credit or key: their models are not called any more.
     refused_connectors: HashMap<Uuid, LlmErrorClass>,
 }
 
-/// One task of a run: a chat task (§ 30.7) or a decision task (§ 34.14).
+/// One task of a run: a chat task (§ 30.7), a decision task (§ 34.14) or a case of the thorough
+/// evaluation (§ 38, its place in `DEEP_CASES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Work {
     Chat(TaskId),
     Decision(DecisionTask),
+    Deep(usize),
 }
 
 impl Work {
@@ -376,12 +402,19 @@ impl Work {
         match self {
             Work::Chat(t) => t.as_str(),
             Work::Decision(t) => t.as_str(),
+            Work::Deep(i) => suitability::DEEP_CASES[i].0,
         }
     }
 
-    /// The tasks of one group: the decision set for `decision`, the chat tasks otherwise.
-    fn for_group(g: AgentGroup) -> Vec<Work> {
-        if g == AgentGroup::Decision {
+    /// The tasks of one group: the cases of a thorough run, else the decision set for `decision`
+    /// and the chat tasks for the others.
+    fn for_group(g: AgentGroup, depth: EvaluationDepth) -> Vec<Work> {
+        if depth == EvaluationDepth::Deep {
+            (0..suitability::DEEP_CASES.len())
+                .filter(|i| suitability::DEEP_CASES[*i].1 == g)
+                .map(Work::Deep)
+                .collect()
+        } else if g == AgentGroup::Decision {
             DecisionTask::ALL
                 .iter()
                 .map(|t| Work::Decision(*t))
@@ -512,8 +545,15 @@ impl Probe {
             };
             let cand = plan::candidate(&m, c.kind, c.enabled);
             let mut pairs = Vec::new();
-            for g in plan::servable_groups(&cand, &run.groups) {
-                for t in Work::for_group(g) {
+            let groups = match run.depth {
+                EvaluationDepth::Quick => plan::servable_groups(&cand, &run.groups),
+                EvaluationDepth::Deep => suitability::deep_groups(&cand)
+                    .into_iter()
+                    .filter(|g| run.groups.contains(g))
+                    .collect(),
+            };
+            for g in groups {
+                for t in Work::for_group(g, run.depth) {
                     if !done.contains(&(m.id, g, t.as_str().to_owned())) {
                         pairs.push((g, t));
                     }
@@ -535,6 +575,11 @@ impl Probe {
             });
         }
 
+        let sample = match run.depth {
+            EvaluationDepth::Quick => None,
+            EvaluationDepth::Deep => Some(Arc::new(deep::Sample::create().await?)),
+        };
+
         // Models in parallel, at most two per connector; one model's tasks in sequence.
         let sems: HashMap<Uuid, Arc<Semaphore>> = connectors
             .values()
@@ -555,9 +600,19 @@ impl Probe {
             let pool = pool.clone();
             let updates = updates.clone();
             let flags = flags.clone();
+            let sample = sample.clone();
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await;
-                probe_model(&setup, &pool, run_id, w, &updates, &flags).await
+                probe_model(
+                    &setup,
+                    &pool,
+                    run_id,
+                    w,
+                    sample.as_deref(),
+                    &updates,
+                    &flags,
+                )
+                .await
             });
         }
         while let Some(r) = set.join_next().await {
@@ -567,6 +622,11 @@ impl Probe {
         let f = std::mem::take(&mut *flags.lock().unwrap_or_else(|e| e.into_inner()));
         let mut conn = pool.acquire().await?;
         let cancelled = f.cancelled || repo::probe_cancel_requested(&mut conn, run_id).await?;
+        if f.paused && !cancelled {
+            // The run stays `running`; the next attempt continues after its stored results.
+            llm_schedule::pause_run(pool, run_id).await?;
+            return Err(Defer(evaluate::SCAN_FIRST_RETRY).into());
+        }
         let mut reasons: Vec<&str> = Vec::new();
         if f.budget_exhausted {
             reasons.push("budget_exhausted");
@@ -604,6 +664,7 @@ async fn probe_model(
     pool: &PgPool,
     run_id: Uuid,
     w: ModelWork,
+    sample: Option<&deep::Sample>,
     updates: &Updates,
     flags: &Mutex<Flags>,
 ) -> anyhow::Result<()> {
@@ -614,25 +675,34 @@ async fn probe_model(
         g.dedup();
         g
     };
-    let client = w.resolved.as_ref().map(|r| {
-        let resolved = groups
+    // A case may call the model as another agent too (the test writer's review by the Critic), so
+    // a thorough run has every chat group.
+    let served: Vec<AgentGroup> = match sample {
+        None => groups,
+        Some(_) => AgentGroup::ALL
+            .iter()
+            .copied()
+            .filter(|g| *g != AgentGroup::Decision)
+            .collect(),
+    };
+    let max_iterations = match sample {
+        None => 3,
+        Some(_) => deep::MAX_ITERATIONS,
+    };
+    let resolved: Option<Vec<ResolvedGroup>> = w.resolved.as_ref().map(|r| {
+        served
             .iter()
             .map(|g| ResolvedGroup {
                 group: *g,
                 models: vec![r.clone()],
                 ensemble: Vec::new(),
-                max_iterations: 3,
-                max_output_tokens: None,
+                max_iterations,
             })
-            .collect();
-        setup.client(
-            pool,
-            resolved,
-            budget.clone(),
-            LlmCallPurpose::Probe,
-            run_id,
-        )
+            .collect()
     });
+    let settings = agents::AgentSettings::from_groups(resolved.as_deref().unwrap_or_default());
+    let client = resolved
+        .map(|groups| setup.client(pool, groups, budget.clone(), LlmCallPurpose::Probe, run_id));
     // A task shared by several groups is run once and its result recorded for each of them;
     // `schema` of a large-schema group (§ 35.11) is run for that group alone, because its result
     // carries the group's production-schema check.
@@ -644,7 +714,7 @@ async fn probe_model(
             *task,
             match task {
                 Work::Chat(t) => probe::schema_key(*group, *t),
-                Work::Decision(_) => None,
+                Work::Decision(_) | Work::Deep(_) => None,
             },
         );
         let mut conn = pool.acquire().await?;
@@ -653,6 +723,10 @@ async fn probe_model(
             return Ok(());
         }
         drop(conn);
+        if llm_schedule::gives_way(pool, w.model.id).await? {
+            flag(&|f| f.paused = true);
+            return Ok(());
+        }
         let connector_refused = {
             let f = flags.lock().unwrap_or_else(|e| e.into_inner());
             f.refused_connectors.get(&w.model.connector_id).copied()
@@ -674,7 +748,24 @@ async fn probe_model(
             {
                 skipped(ProbeOutcome::SkippedCapability)
             }
+            Some(_)
+                if matches!(task, Work::Deep(_))
+                    && roles::role(*group).needs.tools
+                    && !w.model.supports_tools =>
+            {
+                skipped(ProbeOutcome::SkippedCapability)
+            }
             Some(c) => match *task {
+                Work::Deep(i) => match sample {
+                    Some(sample) => {
+                        let mut r = deep::run_case(c, &settings, sample, i).await;
+                        let (input, output) = budget.take_tokens();
+                        r.input_tokens = Some(input);
+                        r.output_tokens = Some(output);
+                        r
+                    }
+                    None => not_run(LlmErrorClass::Other),
+                },
                 Work::Decision(t) if w.decision_engine => dprobe::run_systemone(c, t).await,
                 Work::Decision(t) => dprobe::run_chat(c, w.model.id, t).await,
                 Work::Chat(_) if w.decision_engine => skipped(ProbeOutcome::SkippedCapability),
@@ -821,6 +912,8 @@ impl JobHandler for Propose {
 pub(crate) struct Pool {
     pub(crate) rows: Vec<(LlmModelRow, LlmConnectorRow)>,
     pub(crate) results: Vec<ProbeResultRow>,
+    /// Scores of the thorough evaluations (§ 38).
+    pub(crate) suitability: HashMap<Uuid, ModelSuitability>,
     pub(crate) health: HealthFlags,
 }
 
@@ -836,11 +929,20 @@ impl Pool {
         }
         let ids: Vec<Uuid> = rows.iter().map(|r| r.0.id).collect();
         let results = repo::latest_results(pool, &ids, probe_run_id).await?;
+        let runs = repo::deep_runs(pool, &ids).await?;
+        let suitability = rows
+            .iter()
+            .filter_map(|(m, c)| {
+                let cand = plan::candidate(m, c.kind, c.enabled);
+                Some((m.id, suitability::from_runs(runs.get(&m.id)?, &cand)?))
+            })
+            .collect();
         let mut conn = pool.acquire().await?;
         let health = llm_models::health_flags(&mut conn).await?;
         Ok(Self {
             rows,
             results,
+            suitability,
             health,
         })
     }
@@ -870,6 +972,10 @@ impl Pool {
                             });
                     }
                 }
+                cand.facts.suitability = self
+                    .suitability
+                    .get(&m.id)
+                    .and_then(|s| suitability::score_for(s, group));
                 cand.probe_schema_failed = mine
                     .iter()
                     .any(|r| r.task_id == "schema" && r.outcome == ProbeOutcome::SchemaInvalid);
@@ -1034,7 +1140,6 @@ impl Propose {
                                             models: vec![r],
                                             ensemble: Vec::new(),
                                             max_iterations: 1,
-                                            max_output_tokens: None,
                                         }],
                                         budget,
                                         LlmCallPurpose::Judge,

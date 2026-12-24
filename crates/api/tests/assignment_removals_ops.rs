@@ -58,7 +58,7 @@ async fn model(admin: &mut Client, connector: Uuid, name: &str) -> Uuid {
         .call(
             "llm_models.create",
             json!({"connector_id": connector, "model_name": name, "context_tokens": 100000,
-                   "max_output_tokens": 8000, "supports_tools": true, "supports_json_schema": true,
+                   "supports_tools": true, "supports_json_schema": true,
                    "supports_sampling_params": true, "supports_seed": false,
                    "price_input": 1000000, "price_output": 2000000, "enabled": true}),
         )

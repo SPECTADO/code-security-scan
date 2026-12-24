@@ -210,7 +210,6 @@ export interface ModelForm {
   model_name: string;
   display_name: string;
   context_tokens: string;
-  max_output_tokens: string;
   supports_tools: boolean;
   supports_json_schema: boolean;
   supports_sampling_params: boolean;
@@ -228,7 +227,6 @@ export function modelForm(m?: LlmModel): ModelForm {
     model_name: m?.model_name ?? "",
     display_name: m?.display_name ?? "",
     context_tokens: String(m?.context_tokens ?? 128000),
-    max_output_tokens: String(m?.max_output_tokens ?? 8192),
     supports_tools: m?.supports_tools ?? true,
     supports_json_schema: m?.supports_json_schema ?? true,
     supports_sampling_params: m?.supports_sampling_params ?? true,
@@ -246,7 +244,6 @@ export type ModelErrors = Partial<
   Record<
     | "model_name"
     | "context_tokens"
-    | "max_output_tokens"
     | "price_input"
     | "price_output"
     | "price_cache_read"
@@ -265,10 +262,8 @@ const PRICE_FIELDS = [
 export function validateModel(f: ModelForm, creating: boolean): ModelErrors {
   const e: ModelErrors = {};
   if (creating && !f.model_name.trim()) e.model_name = "required";
-  for (const k of ["context_tokens", "max_output_tokens"] as const) {
-    const n = parseInteger(f[k], 100_000_000);
-    if (n === "invalid" || n === null || n < 1) e[k] = "invalid_format";
-  }
+  const context = parseInteger(f.context_tokens, 100_000_000);
+  if (context === "invalid" || context === null || context < 1) e.context_tokens = "invalid_format";
   for (const k of PRICE_FIELDS) if (parseUsd(f[k]) === "invalid") e[k] = "invalid_format";
   return e;
 }
@@ -292,7 +287,6 @@ export function buildModelCreate(connectorId: string, f: ModelForm): CreateLlmMo
     model_name: f.model_name.trim(),
     display_name: f.display_name.trim() || null,
     context_tokens: parseInteger(f.context_tokens) as number,
-    max_output_tokens: parseInteger(f.max_output_tokens) as number,
     supports_tools: f.supports_tools,
     supports_json_schema: f.supports_json_schema,
     supports_sampling_params: f.supports_sampling_params,
@@ -309,8 +303,6 @@ export function buildModelPatch(m: LlmModel, f: ModelForm): UpdateLlmModelReques
     p.display_name = f.display_name.trim();
   const ctx = parseInteger(f.context_tokens);
   if (typeof ctx === "number" && ctx !== m.context_tokens) p.context_tokens = ctx;
-  const out = parseInteger(f.max_output_tokens);
-  if (typeof out === "number" && out !== m.max_output_tokens) p.max_output_tokens = out;
   for (const k of [
     "supports_tools",
     "supports_json_schema",
@@ -391,7 +383,6 @@ export interface GroupDraft {
   fallback: string[];
   ensemble: string[];
   max_iterations: string;
-  max_output_tokens: string;
   decision_engine: "" | "systemone" | "structured_llm";
 }
 
@@ -405,7 +396,6 @@ export function draftOf(cfg: AgentGroupConfig | undefined): GroupDraft {
     fallback: cfg ? chainOf(cfg).map((m) => m.id) : [],
     ensemble: cfg?.ensemble_models.map((m) => m.id) ?? [],
     max_iterations: String(cfg?.max_iterations ?? 20),
-    max_output_tokens: cfg?.max_output_tokens ? String(cfg.max_output_tokens) : "",
     decision_engine: cfg?.decision_engine ?? "",
   };
 }
@@ -415,7 +405,6 @@ export function draftEqual(a: GroupDraft, b: GroupDraft): boolean {
     a.fallback.join() === b.fallback.join() &&
     a.ensemble.join() === b.ensemble.join() &&
     a.max_iterations === b.max_iterations &&
-    a.max_output_tokens === b.max_output_tokens &&
     a.decision_engine === b.decision_engine
   );
 }
@@ -481,7 +470,6 @@ export function buildPutConfig(
   projectId?: string,
 ): PutAgentConfigParams {
   const iter = parseInteger(draft.max_iterations);
-  const out = parseInteger(draft.max_output_tokens);
   return {
     ...(projectId ? { project_id: projectId } : {}),
     agent_group: group,
@@ -490,20 +478,13 @@ export function buildPutConfig(
     backup_model_ids: draft.fallback.slice(1),
     ...(GROUPS_WITH_ENSEMBLE.has(group) ? { ensemble_models: draft.ensemble } : {}),
     max_iterations: typeof iter === "number" ? iter : null,
-    max_output_tokens: typeof out === "number" ? out : null,
     ...(group === "decision" ? { decision_engine: draft.decision_engine || null } : {}),
   };
 }
 
-export function validateDraft(d: GroupDraft): {
-  max_iterations?: string;
-  max_output_tokens?: string;
-} {
-  const e: { max_iterations?: string; max_output_tokens?: string } = {};
+export function validateDraft(d: GroupDraft): { max_iterations?: string } {
+  const e: { max_iterations?: string } = {};
   const it = parseInteger(d.max_iterations);
   if (it === "invalid" || it === null || it < 1 || it > 60) e.max_iterations = "range";
-  const out = parseInteger(d.max_output_tokens);
-  if (out === "invalid" || (typeof out === "number" && out < 1))
-    e.max_output_tokens = "invalid_format";
   return e;
 }

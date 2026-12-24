@@ -38,7 +38,6 @@ pub struct GroupSnapshot {
     pub fallback: Vec<ModelRef>,
     pub ensemble: Vec<ModelRef>,
     pub max_iterations: i32,
-    pub max_output_tokens: Option<i32>,
 }
 
 /// `config_snapshot.models`.
@@ -199,7 +198,6 @@ impl ModelProvider for DbModelProvider {
                         .filter_map(|id| usable(id, None))
                         .collect(),
                     max_iterations: c.max_iterations,
-                    max_output_tokens: c.max_output_tokens,
                 })
                 .collect(),
         })
@@ -280,7 +278,6 @@ impl ModelProvider for DbModelProvider {
                 models: g.fallback.iter().filter_map(resolve).collect(),
                 ensemble: g.ensemble.iter().filter_map(resolve).collect(),
                 max_iterations: u32::try_from(g.max_iterations.max(1)).unwrap_or(20),
-                max_output_tokens: g.max_output_tokens.and_then(|t| u32::try_from(t).ok()),
             })
             .collect())
     }

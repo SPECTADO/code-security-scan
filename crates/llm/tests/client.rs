@@ -331,16 +331,15 @@ async fn missing_group_is_no_model() {
 }
 
 #[tokio::test]
-async fn group_output_cap_and_model_cap_bound_the_request() {
+async fn what_the_model_can_write_bounds_the_request() {
     let a = Scripted::new(
         Capabilities {
-            max_output_tokens: 500,
+            max_output_tokens: Some(500),
             ..ctx(8_000)
         },
         vec![text("x")],
     );
-    let mut g = group(AgentGroup::Hunters, vec![model("a", a.clone())], vec![]);
-    g.max_output_tokens = Some(700);
+    let g = group(AgentGroup::Hunters, vec![model("a", a.clone())], vec![]);
     let cl = LlmClient::new(
         vec![g],
         Arc::new(InMemoryBudget::new(i64::MAX, None)),

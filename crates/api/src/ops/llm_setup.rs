@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 use api_types::audit::actions;
 use api_types::llm::{
-    AgentConfigsResponse, AgentGroup, DecisionEngine, EvaluationStatus, JobAccepted,
-    LlmConnectorKind, ModelEvaluation, ModelRef, PutAgentConfigParams,
+    AgentConfigsResponse, AgentGroup, DecisionEngine, EvaluationDepth, EvaluationStatus,
+    JobAccepted, LlmConnectorKind, ModelEvaluation, ModelRef, PutAgentConfigParams,
 };
 use api_types::llm_setup::{
     ApplyAssignmentParams, AssignmentGetParams, AssignmentGetResult, AssignmentProposal,
@@ -35,9 +35,9 @@ use app_core::llm_setup::catalogue::catalogue;
 use app_core::llm_setup::import::{self, ImportInput, clean_text, name_ok};
 use app_core::llm_setup::proposal::{StoredGroup, StoredProposal, StoredSeat};
 use app_core::llm_setup::{
-    DECISION_PROBE_VERSION, EVALUATE_MAX_REQUEST, EVALUATION_CEILING_MAX, EVALUATION_CEILING_MIN,
-    EVALUATION_MAX_QUEUED, PROBE_VERSION, RANK_RULE_VERSION, REFEREE_CEILING, plan, rank, roles,
-    suggest,
+    DECISION_PROBE_VERSION, DEEP_CEILING_DEFAULT, EVALUATE_MAX_REQUEST, EVALUATION_CEILING_MAX,
+    EVALUATION_CEILING_MIN, EVALUATION_MAX_QUEUED, PROBE_VERSION, RANK_RULE_VERSION,
+    REFEREE_CEILING, plan, rank, roles, suggest, suitability,
 };
 use app_core::repo::agent_configs;
 use app_core::repo::llm_connectors::{self, LlmConnectorRow};
@@ -489,7 +489,11 @@ async fn model_summaries(
                 .get(id)
                 .and_then(|row| {
                     m.connector(row).map(|c| {
-                        plan::planned_rows(&plan::candidate(row, c.kind, c.enabled), &r.groups)
+                        let cand = plan::candidate(row, c.kind, c.enabled);
+                        match r.depth {
+                            EvaluationDepth::Quick => plan::planned_rows(&cand, &r.groups),
+                            EvaluationDepth::Deep => suitability::planned_rows(&cand, &r.groups),
+                        }
                     })
                 })
                 .unwrap_or(0)
@@ -517,6 +521,7 @@ async fn run_dto(pool: &PgPool, r: ProbeRunRow) -> AppResult<ProbeRun> {
         id: r.id,
         status: r.status,
         origin: r.origin,
+        depth: r.depth,
         model_ids: r.model_ids,
         groups: r.groups,
         probe_version: r.probe_version,
@@ -656,6 +661,8 @@ async fn settings_view(pool: &PgPool) -> AppResult<LlmSettings> {
     Ok(LlmSettings {
         auto_evaluate: s.auto_evaluate,
         evaluation_ceiling_micros: s.evaluation_ceiling_micros,
+        deep_evaluation_ceiling_micros: DEEP_CEILING_DEFAULT,
+        deep_evaluation_cases: suitability::DEEP_CASES.len() as i32,
         ceiling_min_micros: EVALUATION_CEILING_MIN,
         ceiling_max_micros: EVALUATION_CEILING_MAX,
         roles: roles::roles().to_vec(),
@@ -750,11 +757,12 @@ async fn queue_and_kick(
     ctx: &RequestContext,
     ids: &[Uuid],
     ceiling: i64,
+    depth: EvaluationDepth,
     action: &'static str,
 ) -> AppResult<Vec<Uuid>> {
     let mut tx = state.pool.begin().await?;
     check_queue_room(&mut tx, ids.len()).await?;
-    let queued = llm_models::queue_evaluation(&mut tx, ids, ceiling).await?;
+    let queued = llm_models::queue_evaluation(&mut tx, ids, ceiling, depth).await?;
     audit::record(
         &mut *tx,
         ctx,
@@ -764,6 +772,7 @@ async fn queue_and_kick(
                 "model_ids": queued.iter().take(MAX_AUDIT_NAMES).collect::<Vec<_>>(),
                 "queued": queued.len(),
                 "ceiling_micros": ceiling,
+                "depth": depth.as_str(),
             })),
     )
     .await?;
@@ -818,6 +827,7 @@ pub async fn models_evaluate(
     if p.model_ids.iter().any(|id| !m.models.contains_key(id)) {
         return Err(AppError::invalid_field("model_ids", "unknown_model"));
     }
+    let depth = p.depth.unwrap_or(EvaluationDepth::Quick);
     let mut refused = Vec::new();
     let mut wanted = Vec::new();
     for id in &p.model_ids {
@@ -826,6 +836,11 @@ pub async fn models_evaluate(
             Some(EvaluateRefusalReason::Disabled)
         } else if !row.priced() {
             Some(EvaluateRefusalReason::Unpriced)
+        } else if depth == EvaluationDepth::Deep
+            && m.connector(row)
+                .is_some_and(|c| plan::is_decision_model(c.kind, row))
+        {
+            Some(EvaluateRefusalReason::DecisionModel)
         } else {
             match row.evaluation.status {
                 EvaluationStatus::Queued => Some(EvaluateRefusalReason::AlreadyQueued),
@@ -843,6 +858,7 @@ pub async fn models_evaluate(
     }
     let ceiling = match p.ceiling_micros {
         Some(c) => c,
+        None if depth == EvaluationDepth::Deep => DEEP_CEILING_DEFAULT,
         None => {
             let mut conn = state.pool.acquire().await?;
             repo::settings(&mut conn).await?.evaluation_ceiling_micros
@@ -857,6 +873,7 @@ pub async fn models_evaluate(
             ctx,
             &wanted,
             ceiling,
+            depth,
             actions::LLM_MODEL_EVALUATE,
         )
         .await?
@@ -900,6 +917,7 @@ pub async fn models_evaluate_missing(
             ctx,
             &wanted,
             ceiling,
+            EvaluationDepth::Quick,
             actions::LLM_MODEL_EVALUATE_MISSING,
         )
         .await?
@@ -1278,7 +1296,6 @@ pub async fn assignment_apply(
             backup_model_ids: g.backup_model_ids.clone(),
             ensemble_models: cur.map(|r| r.ensemble_models.clone()).unwrap_or_default(),
             max_iterations: cur.map(|r| r.max_iterations),
-            max_output_tokens: cur.and_then(|r| r.max_output_tokens),
             decision_engine: None,
         };
         ids.push(put.primary_model_id);
@@ -1308,7 +1325,6 @@ pub async fn assignment_apply(
             backup_model_ids: put.backup_model_ids.clone(),
             ensemble_models: put.ensemble_models.clone(),
             max_iterations: put.max_iterations.unwrap_or(20),
-            max_output_tokens: put.max_output_tokens,
             decision_engine: None,
             updated_by: who.user.id,
         };
@@ -1474,7 +1490,6 @@ pub async fn decision_model_set(
                 backup_model_ids: Vec::new(),
                 ensemble_models: Vec::new(),
                 max_iterations: before.as_ref().map(|r| r.max_iterations),
-                max_output_tokens: before.as_ref().and_then(|r| r.max_output_tokens),
                 // § 34.14: every decision model is asked on its provider's decision endpoint.
                 decision_engine: Some(DecisionEngine::Systemone),
             };

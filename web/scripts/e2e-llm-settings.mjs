@@ -250,6 +250,9 @@ const TXT = {
     putBack: "Put back into rotation",
     markDecision: "Mark as decision model",
     reevaluate: "Re-evaluate",
+    deep: "Evaluate thoroughly",
+    deepWaits: "Waits for the thorough evaluation",
+    deepStart: "Start the evaluation",
     unavail: "Open the LLM settings and put a model back",
     start: "Start scan",
     blockedProject: "Data Pipeline",
@@ -283,6 +286,9 @@ const TXT = {
     putBack: "Vrátit do provozu",
     markDecision: "Označit jako rozhodovací model",
     reevaluate: "Ohodnotit znovu",
+    deep: "Ohodnotit důkladně",
+    deepWaits: "Čeká na důkladné hodnocení",
+    deepStart: "Spustit hodnocení",
     unavail: "Otevřít nastavení LLM a vrátit model",
     start: "Spustit sken",
     blockedProject: "Data Pipeline",
@@ -477,6 +483,31 @@ async function walk({ dark } = {}) {
       await shotPage(`filter-${f}`, null);
     });
   }
+
+  await step(`scores per agent and their details (${ctx.vp} ${ctx.lang})`, async () => {
+    // A phone shows evaluated models as one line: open the first measured one.
+    if (ctx.vp === "phone")
+      await clickSelector("li:has([data-testid^=suitability-]) [data-testid^=model-line-]");
+    const panels = await evaluate(
+      "document.querySelectorAll('[data-testid^=suitability-]').length",
+    );
+    if (panels !== 2) throw new Error(`expected 2 measured models, got ${panels}`);
+    await clickSelector("[data-testid^=suitability-] button");
+    await waitFor("details", () =>
+      evaluate(
+        "document.querySelector('[data-testid^=suitability-] button').getAttribute('aria-expanded') === 'true'",
+      ),
+    );
+    if (ctx.vp === "phone") await overflow("scores");
+    await shotView("suitability", null);
+  });
+  await step(`thorough evaluation: asks, then queues (${ctx.vp} ${ctx.lang})`, async () => {
+    await clickText(T.deep);
+    await waitFor("dialog", () => evaluate("!!document.querySelector('[data-testid=deep-facts]')"));
+    await shotView("deep-dialog", null);
+    await clickText(T.deepStart);
+    await waitFor("queued", async () => (await inner("llmx-models")).includes(T.deepWaits));
+  });
 
   await step(
     `tab assignment: removed places, one model out for a time (${ctx.vp} ${ctx.lang})`,

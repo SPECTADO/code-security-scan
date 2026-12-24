@@ -268,7 +268,6 @@ function model(extra: Partial<LlmModel> = {}): LlmModel {
     model_name: "a/b",
     display_name: "B",
     context_tokens: 1000,
-    max_output_tokens: 100,
     supports_tools: true,
     supports_json_schema: true,
     supports_sampling_params: true,
@@ -282,7 +281,6 @@ function model(extra: Partial<LlmModel> = {}): LlmModel {
     price_as_of: null,
     param_sources: {
       context_tokens: "manual",
-      max_output_tokens: "manual",
       supports_tools: "manual",
       supports_json_schema: "manual",
       supports_sampling_params: "manual",
@@ -318,6 +316,8 @@ function model(extra: Partial<LlmModel> = {}): LlmModel {
       error_class: null,
       waiting_for_provider: false,
       waiting_for_scan: null,
+      suitability: null,
+      depth: null,
       score: null,
       groups: [],
       run_id: null,
@@ -418,14 +418,13 @@ describe("agent groups", () => {
     expect(moveItem(["a", "b", "c"], 1, -1)).toEqual(["b", "a", "c"]);
     expect(moveItem(["a", "b", "c"], 0, -1)).toEqual(["a", "b", "c"]);
     expect(moveItem(["a", "b", "c"], 2, 1)).toEqual(["a", "b", "c"]);
-    const d = { ...draft(["a", "b"], ["c"]), max_iterations: "12", max_output_tokens: "" };
+    const d = { ...draft(["a", "b"], ["c"]), max_iterations: "12" };
     expect(buildPutConfig("hunters", d)).toEqual({
       agent_group: "hunters",
       primary_model_id: "a",
       backup_model_ids: ["b"],
       ensemble_models: ["c"],
       max_iterations: 12,
-      max_output_tokens: null,
     });
     const reporter = buildPutConfig("reporter", d, "p1");
     expect(reporter).toMatchObject({ project_id: "p1" });
@@ -448,7 +447,6 @@ describe("agent groups", () => {
       backups: [],
       ensemble_models: [],
       max_iterations: 9,
-      max_output_tokens: 100,
       decision_engine: null,
     } as unknown as AgentGroupConfig;
     expect(draftEqual(draftOf(cfg), draftOf(cfg))).toBe(true);

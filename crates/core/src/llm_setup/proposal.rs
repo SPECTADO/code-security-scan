@@ -227,10 +227,11 @@ mod tests {
                         price_input: Some(1),
                         price_output: Some(1),
                         context_tokens: 100_000,
-                        max_output_tokens: 8_000,
+                        max_output_tokens: Some(8_000),
                         supports_tools: true,
                         supports_json_schema: true,
                         aptitude: None,
+                        suitability: None,
                         median_latency_ms: None,
                     },
                 })

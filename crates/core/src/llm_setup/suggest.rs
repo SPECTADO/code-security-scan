@@ -74,6 +74,7 @@ pub fn suggest(
                         supports_tools: m.supports_tools,
                         supports_json_schema: m.supports_json_schema,
                         aptitude: None,
+                        suitability: None,
                         median_latency_ms: None,
                     },
                 },

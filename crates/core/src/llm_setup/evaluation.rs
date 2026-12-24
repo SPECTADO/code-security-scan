@@ -64,6 +64,12 @@ pub fn view(
         waiting_for_scan: None,
         score: score(&groups),
         groups,
+        suitability: None,
+        depth: matches!(
+            e.status,
+            EvaluationStatus::Queued | EvaluationStatus::Running
+        )
+        .then_some(e.depth),
         run_id: e.run_id,
         version: e.version,
         decision_version: e.decision_version,

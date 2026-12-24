@@ -13,16 +13,21 @@ pub mod proposal;
 pub mod rank;
 pub mod roles;
 pub mod suggest;
+pub mod suitability;
 pub mod toml_subset;
 
-/// Version of the fixed ranking rule (§ 30.8, `rank.v2` § 34.13), stored with every proposal.
-pub const RANK_RULE_VERSION: i16 = 2;
+/// Version of the fixed ranking rule (§ 30.8, `rank.v2` § 34.13, `rank.v3` § 38), stored with every proposal.
+pub const RANK_RULE_VERSION: i16 = 3;
 /// Version of the aptitude probe task set of the chat groups (§ 30.7), stored with every probe
 /// run and, for an evaluated model, in `llm_models.evaluation_version`.
 pub const PROBE_VERSION: i16 = 1;
 /// Version of the decision task set (§ 34.14), stored in `llm_probe_runs.decision_version` and
 /// `llm_models.evaluation_decision_version`.
 pub const DECISION_PROBE_VERSION: i16 = 1;
+/// Version of the cases of the thorough evaluation (§ 38), the `probe_version` of its runs.
+pub const DEEP_PROBE_VERSION: i16 = 1;
+/// Default ceiling of a thorough evaluation, micro-USD (§ 38).
+pub const DEEP_CEILING_DEFAULT: i64 = 2_000_000;
 /// Highest ceiling of one probe run, micro-USD (§ 30.7; the migration's CHECK).
 pub const PROBE_CEILING_MAX: i64 = 5_000_000;
 /// Ceiling of the referee calls of one proposal, micro-USD (§ 30.9, § 34.13).

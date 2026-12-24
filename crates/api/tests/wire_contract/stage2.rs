@@ -65,6 +65,27 @@ pub(super) fn ex_group_evaluation() -> GroupEvaluation {
         median_latency_ms: Some(1),
     }
 }
+pub(super) fn ex_group_suitability() -> GroupSuitability {
+    GroupSuitability {
+        agent_group: AgentGroup::Critic,
+        score: Some(1),
+        gap: Some(SuitabilityGap::NoTools),
+        warnings: vec![SuitabilityWarning::ContextTooSmall],
+        cases: 1,
+        answered: 1,
+        missed: 1,
+        false_alarms: 1,
+        median_latency_ms: Some(1),
+    }
+}
+pub(super) fn ex_model_suitability() -> ModelSuitability {
+    ModelSuitability {
+        run_id: id(9),
+        measured_at: ts(),
+        outdated: true,
+        groups: vec![ex_group_suitability()],
+    }
+}
 pub(super) fn ex_model_evaluation() -> ModelEvaluation {
     ModelEvaluation {
         status: EvaluationStatus::NotEvaluated,
@@ -74,6 +95,8 @@ pub(super) fn ex_model_evaluation() -> ModelEvaluation {
         waiting_for_scan: Some("x".into()),
         score: Some(1),
         groups: vec![ex_group_evaluation()],
+        suitability: Some(ex_model_suitability()),
+        depth: Some(EvaluationDepth::Quick),
         run_id: Some(id(9)),
         version: Some(1),
         decision_version: Some(1),
@@ -154,7 +177,6 @@ pub(super) fn ex_llm_model() -> LlmModel {
         model_name: "x".into(),
         display_name: "x".into(),
         context_tokens: 1,
-        max_output_tokens: 1,
         supports_tools: true,
         supports_json_schema: true,
         supports_sampling_params: true,
@@ -198,7 +220,6 @@ pub(super) fn ex_create_llm_model_request() -> CreateLlmModelRequest {
         model_name: "x".into(),
         display_name: Some("x".into()),
         context_tokens: 1,
-        max_output_tokens: 1,
         supports_tools: true,
         supports_json_schema: true,
         supports_sampling_params: true,
@@ -215,7 +236,6 @@ pub(super) fn ex_update_llm_model_request() -> UpdateLlmModelRequest {
     UpdateLlmModelRequest {
         display_name: Some("x".into()),
         context_tokens: Some(1),
-        max_output_tokens: Some(1),
         supports_tools: Some(true),
         supports_json_schema: Some(true),
         supports_sampling_params: Some(true),
@@ -254,7 +274,6 @@ pub(super) fn ex_agent_group_config() -> AgentGroupConfig {
         backups: vec![ex_model_ref()],
         ensemble_models: vec![ex_model_ref()],
         max_iterations: 1,
-        max_output_tokens: Some(1),
         decision_engine: Some(DecisionEngine::Systemone),
         updated_by: Some(user_ref()),
         updated_at: ts(),
@@ -288,7 +307,6 @@ pub(super) fn ex_put_agent_config_params() -> PutAgentConfigParams {
         backup_model_ids: vec![id(8)],
         ensemble_models: vec![id(9)],
         max_iterations: Some(1),
-        max_output_tokens: Some(1),
         decision_engine: Some(DecisionEngine::Systemone),
     }
 }
@@ -1568,6 +1586,18 @@ pub(super) fn enums() -> BTreeMap<String, Vec<Value>> {
         NotEvaluated,
         Outdated
     }));
+    all.extend(enum_values!(EvaluationDepth { Quick, Deep }));
+    all.extend(enum_values!(SuitabilityGap {
+        NoTools,
+        BudgetExhausted,
+        Cancelled,
+        ProviderFailed,
+        NotMeasured
+    }));
+    all.extend(enum_values!(SuitabilityWarning {
+        ContextTooSmall,
+        OutputTooSmall
+    }));
     all.extend(enum_values!(EvaluationReason {
         ProviderRefused,
         ProviderFailed,
@@ -2051,6 +2081,8 @@ pub(super) fn add_types(c: &mut Contract) {
     c.add("ConnectorHealth", Dir::Response, ex_connector_health());
     c.add("ModelHealth", Dir::Response, ex_model_health());
     c.add("GroupEvaluation", Dir::Response, ex_group_evaluation());
+    c.add("GroupSuitability", Dir::Response, ex_group_suitability());
+    c.add("ModelSuitability", Dir::Response, ex_model_suitability());
     c.add("ModelEvaluation", Dir::Response, ex_model_evaluation());
     c.add("ModelSwitch", Dir::Response, ex_model_switch());
     c.add(

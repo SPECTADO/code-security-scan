@@ -67,6 +67,10 @@ describe("evaluation state of a model", () => {
       action: "cancel",
     });
     expect(of("running")).toMatchObject({ kind: "running", action: "cancel" });
+    expect(of("running", { waiting_for_scan: "Shop" })).toMatchObject({
+      kind: "paused_scan",
+      action: "cancel",
+    });
     expect(of("evaluated")).toMatchObject({ kind: "evaluated", action: "reevaluate" });
     expect(of("outdated")).toMatchObject({ kind: "outdated", action: "reevaluate" });
     expect(of("not_evaluated", { reason: "provider_refused", error_class: "auth" })).toMatchObject({

@@ -20,7 +20,6 @@ pub struct AgentGroupConfigRow {
     pub backup_model_ids: Vec<Uuid>,
     pub ensemble_models: Vec<Uuid>,
     pub max_iterations: i32,
-    pub max_output_tokens: Option<i32>,
     pub decision_engine: Option<DecisionEngine>,
     pub updated_by: Option<Uuid>,
     pub updated_at: OffsetDateTime,
@@ -45,13 +44,12 @@ pub struct AgentGroupConfigInput {
     pub backup_model_ids: Vec<Uuid>,
     pub ensemble_models: Vec<Uuid>,
     pub max_iterations: i32,
-    pub max_output_tokens: Option<i32>,
     pub decision_engine: Option<DecisionEngine>,
     pub updated_by: Uuid,
 }
 
 const COLUMNS: &str = "id, project_id, agent_group, primary_model_id, backup1_model_id,
-    backup2_model_id, ensemble_models, max_iterations, max_output_tokens, decision_engine,
+    backup2_model_id, ensemble_models, max_iterations, decision_engine,
     updated_by, updated_at";
 
 #[derive(FromRow)]
@@ -64,7 +62,6 @@ struct RawRow {
     backup2_model_id: Option<Uuid>,
     ensemble_models: Vec<Uuid>,
     max_iterations: i32,
-    max_output_tokens: Option<i32>,
     decision_engine: Option<String>,
     updated_by: Option<Uuid>,
     updated_at: OffsetDateTime,
@@ -100,7 +97,6 @@ impl TryFrom<RawRow> for AgentGroupConfigRow {
                 .collect(),
             ensemble_models: r.ensemble_models,
             max_iterations: r.max_iterations,
-            max_output_tokens: r.max_output_tokens,
             decision_engine,
             updated_by: r.updated_by,
             updated_at: r.updated_at,
@@ -212,8 +208,8 @@ pub async fn upsert(
             let sql = format!(
                 "UPDATE agent_group_configs
                     SET primary_model_id = $2, backup1_model_id = $3, backup2_model_id = $4,
-                        ensemble_models = $5, max_iterations = $6, max_output_tokens = $7,
-                        decision_engine = $8, updated_by = $9
+                        ensemble_models = $5, max_iterations = $6,
+                        decision_engine = $7, updated_by = $8
                   WHERE id = $1
                   RETURNING {COLUMNS}"
             );
@@ -224,7 +220,6 @@ pub async fn upsert(
                 .bind(backup2)
                 .bind(&input.ensemble_models)
                 .bind(input.max_iterations)
-                .bind(input.max_output_tokens)
                 .bind(engine)
                 .bind(input.updated_by)
                 .fetch_one(&mut *tx)
@@ -234,8 +229,8 @@ pub async fn upsert(
             let sql = format!(
                 "INSERT INTO agent_group_configs (project_id, agent_group, primary_model_id,
                      backup1_model_id, backup2_model_id, ensemble_models, max_iterations,
-                     max_output_tokens, decision_engine, updated_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                     decision_engine, updated_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                  RETURNING {COLUMNS}"
             );
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -246,7 +241,6 @@ pub async fn upsert(
                 .bind(backup2)
                 .bind(&input.ensemble_models)
                 .bind(input.max_iterations)
-                .bind(input.max_output_tokens)
                 .bind(engine)
                 .bind(input.updated_by)
                 .fetch_one(&mut *tx)

@@ -12,6 +12,7 @@ import type {
   AgentClass,
   AgentGroup,
   DecisionSource,
+  EvaluationDepth,
   LlmErrorClass,
   LlmModel,
   LlmWaitsFor,
@@ -110,7 +111,9 @@ export type ProposalReason =
   | "referee_no_fit"
   | "referee_unanswered"
   | "probe_not_run"
-  | "out_soft_now";
+  | "out_soft_now"
+  | "thorough_score"
+  | "quick_score_only";
 export type ProposalWarning =
   | "no_candidate"
   | "one_backup"
@@ -125,7 +128,12 @@ export type SeatReason = "best_score" | "other_provider" | "next_best" | "hand_p
 /** Why the decision model is flagged (§ 34.14). */
 export type DecisionModelWarning = "not_a_decision_model";
 /** Why `llm_models.evaluate` did not queue a model (§ 34.12). */
-export type EvaluateRefusalReason = "unpriced" | "disabled" | "already_queued" | "running";
+export type EvaluateRefusalReason =
+  | "unpriced"
+  | "disabled"
+  | "already_queued"
+  | "running"
+  | "decision_model";
 export type ImportSkipReason = "already_imported" | "not_listed" | "invalid";
 
 export type ProfileModelStatus =
@@ -203,7 +211,6 @@ export type ProfileWaitingFor = "project_not_ready" | "first_scan" | "no_scan";
 /** Source of each parameter of a model. */
 export interface ParamSources {
   context_tokens: ParamSource;
-  max_output_tokens: ParamSource;
   supports_tools: ParamSource;
   supports_json_schema: ParamSource;
   supports_sampling_params: ParamSource;
@@ -363,6 +370,7 @@ export interface ProbeRun {
   id: Uuid;
   status: ProbeRunStatus;
   origin: ProbeOrigin;
+  depth: EvaluationDepth;
   model_ids: Uuid[];
   groups: AgentGroup[];
   probe_version: number;
@@ -396,10 +404,12 @@ export interface CandidateFacts {
   price_input: number | null;
   price_output: number | null;
   context_tokens: number;
-  max_output_tokens: number;
+  max_output_tokens: number | null;
   supports_tools: boolean;
   supports_json_schema: boolean;
   aptitude: number | null;
+  /** Score of the thorough evaluation for this agent (§ 38). */
+  suitability: number | null;
   median_latency_ms: number | null;
 }
 
@@ -583,6 +593,9 @@ export interface DecisionModelSummary {
 export interface LlmSettings {
   auto_evaluate: boolean;
   evaluation_ceiling_micros: number;
+  /** Default ceiling and number of cases of a thorough evaluation (§ 38). */
+  deep_evaluation_ceiling_micros: number;
+  deep_evaluation_cases: number;
   ceiling_min_micros: number;
   ceiling_max_micros: number;
   roles: AgentRole[];
@@ -607,6 +620,8 @@ export interface UpdateLlmSettingsParams {
 export interface EvaluateModelsParams {
   model_ids: Uuid[];
   ceiling_micros?: number | null;
+  /** Default `quick`. */
+  depth?: EvaluationDepth | null;
 }
 
 export interface EvaluateRefusal {

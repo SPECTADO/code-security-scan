@@ -61,7 +61,7 @@ async fn configure_models(admin: &mut Client) {
         .call(
             "llm_models.create",
             json!({"connector_id": connector, "model_name": "model-a", "context_tokens": 100000,
-                   "max_output_tokens": 8000, "supports_tools": true, "supports_json_schema": true,
+                   "supports_tools": true, "supports_json_schema": true,
                    "supports_sampling_params": true, "supports_seed": true, "price_input": 1000000,
                    "price_output": 2000000, "enabled": true}),
         )

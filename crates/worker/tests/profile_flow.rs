@@ -324,7 +324,7 @@ impl FakeModels {
                     sampling: false,
                     seed: false,
                     context_tokens: 64_000,
-                    max_output_tokens: 2_000,
+                    max_output_tokens: Some(2_000),
                 },
                 script: Mutex::new(script.into()),
                 seen: Mutex::new(Vec::new()),
@@ -350,7 +350,6 @@ impl ModelProvider for FakeModels {
                     fallback: vec![m.clone()],
                     ensemble: Vec::new(),
                     max_iterations: 1,
-                    max_output_tokens: Some(1000),
                 })
                 .collect(),
         })
@@ -379,7 +378,6 @@ impl ModelProvider for FakeModels {
                     .collect(),
                 ensemble: Vec::new(),
                 max_iterations: 1,
-                max_output_tokens: Some(1000),
             })
             .collect())
     }

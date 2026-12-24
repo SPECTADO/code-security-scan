@@ -414,7 +414,7 @@ export function createOnboardingMock(ctx) {
       const tierSource = cat ? "catalogue" : "estimate";
       const row = mkModel(c, m[0], m[1], {
         context_tokens: m[2],
-        max_output_tokens: m[3] ?? Math.min(4096, Math.floor(m[2] / 4)),
+        max_output_tokens: m[3] ?? null,
         supports_tools: m[4] === true,
         supports_json_schema: m[5] === true,
         supports_seed: false,
@@ -434,7 +434,6 @@ export function createOnboardingMock(ctx) {
         enabled: it.enabled !== false,
         param_sources: {
           context_tokens: "provider",
-          max_output_tokens: m[3] ? "provider" : "default",
           supports_tools: m[4] === null ? "default" : "provider",
           supports_json_schema: m[5] === null ? "default" : "provider",
           supports_sampling_params: "default",

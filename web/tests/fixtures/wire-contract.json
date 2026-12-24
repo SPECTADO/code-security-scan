@@ -326,7 +326,12 @@
       "unpriced",
       "disabled",
       "already_queued",
-      "running"
+      "running",
+      "decision_model"
+    ],
+    "EvaluationDepth": [
+      "quick",
+      "deep"
     ],
     "EvaluationReason": [
       "provider_refused",
@@ -713,7 +718,9 @@
       "referee_no_fit",
       "referee_unanswered",
       "probe_not_run",
-      "out_soft_now"
+      "out_soft_now",
+      "thorough_score",
+      "quick_score_only"
     ],
     "ProposalStatus": [
       "queued",
@@ -901,6 +908,17 @@
       "fetch_failed",
       "nested",
       "too_large"
+    ],
+    "SuitabilityGap": [
+      "no_tools",
+      "budget_exhausted",
+      "cancelled",
+      "provider_failed",
+      "not_measured"
+    ],
+    "SuitabilityWarning": [
+      "context_too_small",
+      "output_too_small"
     ],
     "TargetedThreatModel": [
       "approved",
@@ -1649,7 +1667,6 @@
             ],
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
-            "max_output_tokens": 1,
             "primary": {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -1693,7 +1710,6 @@
             ],
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
-            "max_output_tokens": 1,
             "primary": {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -1739,7 +1755,6 @@
               ],
               "id": "09090909-0909-0909-0909-090909090909",
               "max_iterations": 1,
-              "max_output_tokens": 1,
               "primary": {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1790,7 +1805,6 @@
             ],
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
-            "max_output_tokens": 1,
             "primary": {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -1834,7 +1848,6 @@
             ],
             "id": "09090909-0909-0909-0909-090909090909",
             "max_iterations": 1,
-            "max_output_tokens": 1,
             "primary": {
               "connector_id": "09090909-0909-0909-0909-090909090909",
               "connector_name": "x",
@@ -1880,7 +1893,6 @@
               ],
               "id": "09090909-0909-0909-0909-090909090909",
               "max_iterations": 1,
-              "max_output_tokens": 1,
               "primary": {
                 "connector_id": "09090909-0909-0909-0909-090909090909",
                 "connector_name": "x",
@@ -1934,7 +1946,6 @@
         ],
         "id": "09090909-0909-0909-0909-090909090909",
         "max_iterations": 1,
-        "max_output_tokens": 1,
         "primary": {
           "connector_id": "09090909-0909-0909-0909-090909090909",
           "connector_name": "x",
@@ -1976,7 +1987,6 @@
         ],
         "id": "09090909-0909-0909-0909-090909090909",
         "max_iterations": 1,
-        "max_output_tokens": null,
         "primary": {
           "connector_id": "09090909-0909-0909-0909-090909090909",
           "connector_name": "x",
@@ -1991,13 +2001,11 @@
       },
       "nullable": [
         "decision_engine",
-        "max_output_tokens",
         "project_id",
         "updated_by"
       ],
       "omittable": [
         "decision_engine",
-        "max_output_tokens",
         "project_id",
         "updated_by"
       ]
@@ -2541,6 +2549,7 @@
                     "median_latency_ms": 1,
                     "price_input": 1,
                     "price_output": 1,
+                    "suitability": 1,
                     "supports_json_schema": true,
                     "supports_tools": true,
                     "tier": "strong",
@@ -2666,6 +2675,7 @@
                   "median_latency_ms": 1,
                   "price_input": 1,
                   "price_output": 1,
+                  "suitability": 1,
                   "supports_json_schema": true,
                   "supports_tools": true,
                   "tier": "strong",
@@ -2774,6 +2784,7 @@
                   "median_latency_ms": 1,
                   "price_input": 1,
                   "price_output": 1,
+                  "suitability": 1,
                   "supports_json_schema": true,
                   "supports_tools": true,
                   "tier": "strong",
@@ -3196,6 +3207,7 @@
         "median_latency_ms": 1,
         "price_input": 1,
         "price_output": 1,
+        "suitability": 1,
         "supports_json_schema": true,
         "supports_tools": true,
         "tier": "strong",
@@ -3205,10 +3217,11 @@
         "aptitude": null,
         "context_tokens": 1,
         "family": null,
-        "max_output_tokens": 1,
+        "max_output_tokens": null,
         "median_latency_ms": null,
         "price_input": null,
         "price_output": null,
+        "suitability": null,
         "supports_json_schema": true,
         "supports_tools": true,
         "tier": null,
@@ -3217,18 +3230,22 @@
       "nullable": [
         "aptitude",
         "family",
+        "max_output_tokens",
         "median_latency_ms",
         "price_input",
         "price_output",
+        "suitability",
         "tier",
         "tier_source"
       ],
       "omittable": [
         "aptitude",
         "family",
+        "max_output_tokens",
         "median_latency_ms",
         "price_input",
         "price_output",
+        "suitability",
         "tier",
         "tier_source"
       ]
@@ -3574,7 +3591,6 @@
         "context_tokens": 1,
         "display_name": "x",
         "enabled": true,
-        "max_output_tokens": 1,
         "model_name": "x",
         "price_cache_read": 1,
         "price_cache_write": 1,
@@ -3591,7 +3607,6 @@
         "context_tokens": 1,
         "display_name": null,
         "enabled": false,
-        "max_output_tokens": 1,
         "model_name": "x",
         "price_cache_read": null,
         "price_cache_write": null,
@@ -3792,6 +3807,7 @@
         "evaluation": {
           "ceiling_micros": 500000,
           "decision_version": 1,
+          "depth": "quick",
           "error_class": "insufficient_credit",
           "evaluated_at": "2026-12-18T10:00:00Z",
           "groups": [
@@ -3806,6 +3822,26 @@
           "run_id": "09090909-0909-0909-0909-090909090909",
           "score": 1,
           "status": "not_evaluated",
+          "suitability": {
+            "groups": [
+              {
+                "agent_group": "critic",
+                "answered": 1,
+                "cases": 1,
+                "false_alarms": 1,
+                "gap": "no_tools",
+                "median_latency_ms": 1,
+                "missed": 1,
+                "score": 1,
+                "warnings": [
+                  "context_too_small"
+                ]
+              }
+            ],
+            "measured_at": "2026-12-18T10:00:00Z",
+            "outdated": true,
+            "run_id": "09090909-0909-0909-0909-090909090909"
+          },
           "version": 1,
           "waiting_for_provider": true,
           "waiting_for_scan": "x"
@@ -4149,21 +4185,25 @@
       "direction": "request",
       "full": {
         "ceiling_micros": 500000,
+        "depth": "deep",
         "model_ids": [
           "09090909-0909-0909-0909-090909090909"
         ]
       },
       "minimal": {
         "ceiling_micros": null,
+        "depth": null,
         "model_ids": [
           "09090909-0909-0909-0909-090909090909"
         ]
       },
       "nullable": [
-        "ceiling_micros"
+        "ceiling_micros",
+        "depth"
       ],
       "omittable": [
-        "ceiling_micros"
+        "ceiling_micros",
+        "depth"
       ]
     },
     "EvaluateModelsResult": {
@@ -5568,6 +5608,7 @@
               "median_latency_ms": 1,
               "price_input": 1,
               "price_output": 1,
+              "suitability": 1,
               "supports_json_schema": true,
               "supports_tools": true,
               "tier": "strong",
@@ -5641,6 +5682,7 @@
               "median_latency_ms": 1,
               "price_input": 1,
               "price_output": 1,
+              "suitability": 1,
               "supports_json_schema": true,
               "supports_tools": true,
               "tier": "strong",
@@ -5672,6 +5714,45 @@
       ],
       "omittable": [
         "primary"
+      ]
+    },
+    "GroupSuitability": {
+      "direction": "response",
+      "full": {
+        "agent_group": "critic",
+        "answered": 1,
+        "cases": 1,
+        "false_alarms": 1,
+        "gap": "no_tools",
+        "median_latency_ms": 1,
+        "missed": 1,
+        "score": 1,
+        "warnings": [
+          "context_too_small"
+        ]
+      },
+      "minimal": {
+        "agent_group": "critic",
+        "answered": 1,
+        "cases": 1,
+        "false_alarms": 1,
+        "gap": null,
+        "median_latency_ms": null,
+        "missed": 1,
+        "score": null,
+        "warnings": [
+          "context_too_small"
+        ]
+      },
+      "nullable": [
+        "gap",
+        "median_latency_ms",
+        "score"
+      ],
+      "omittable": [
+        "gap",
+        "median_latency_ms",
+        "score"
       ]
     },
     "HealthResponse": {
@@ -5798,6 +5879,7 @@
             "evaluation": {
               "ceiling_micros": 500000,
               "decision_version": 1,
+              "depth": "quick",
               "error_class": "insufficient_credit",
               "evaluated_at": "2026-12-18T10:00:00Z",
               "groups": [
@@ -5812,6 +5894,26 @@
               "run_id": "09090909-0909-0909-0909-090909090909",
               "score": 1,
               "status": "not_evaluated",
+              "suitability": {
+                "groups": [
+                  {
+                    "agent_group": "critic",
+                    "answered": 1,
+                    "cases": 1,
+                    "false_alarms": 1,
+                    "gap": "no_tools",
+                    "median_latency_ms": 1,
+                    "missed": 1,
+                    "score": 1,
+                    "warnings": [
+                      "context_too_small"
+                    ]
+                  }
+                ],
+                "measured_at": "2026-12-18T10:00:00Z",
+                "outdated": true,
+                "run_id": "09090909-0909-0909-0909-090909090909"
+              },
               "version": 1,
               "waiting_for_provider": true,
               "waiting_for_scan": "x"
@@ -5837,11 +5939,9 @@
             },
             "id": "09090909-0909-0909-0909-090909090909",
             "marked_decision": true,
-            "max_output_tokens": 1,
             "model_name": "x",
             "param_sources": {
               "context_tokens": "manual",
-              "max_output_tokens": "manual",
               "prices": "manual",
               "supports_json_schema": "manual",
               "supports_sampling_params": "manual",
@@ -5887,6 +5987,7 @@
             "evaluation": {
               "ceiling_micros": 500000,
               "decision_version": 1,
+              "depth": "quick",
               "error_class": "insufficient_credit",
               "evaluated_at": "2026-12-18T10:00:00Z",
               "groups": [
@@ -5901,6 +6002,26 @@
               "run_id": "09090909-0909-0909-0909-090909090909",
               "score": 1,
               "status": "not_evaluated",
+              "suitability": {
+                "groups": [
+                  {
+                    "agent_group": "critic",
+                    "answered": 1,
+                    "cases": 1,
+                    "false_alarms": 1,
+                    "gap": "no_tools",
+                    "median_latency_ms": 1,
+                    "missed": 1,
+                    "score": 1,
+                    "warnings": [
+                      "context_too_small"
+                    ]
+                  }
+                ],
+                "measured_at": "2026-12-18T10:00:00Z",
+                "outdated": true,
+                "run_id": "09090909-0909-0909-0909-090909090909"
+              },
               "version": 1,
               "waiting_for_provider": true,
               "waiting_for_scan": "x"
@@ -5926,11 +6047,9 @@
             },
             "id": "09090909-0909-0909-0909-090909090909",
             "marked_decision": true,
-            "max_output_tokens": 1,
             "model_name": "x",
             "param_sources": {
               "context_tokens": "manual",
-              "max_output_tokens": "manual",
               "prices": "manual",
               "supports_json_schema": "manual",
               "supports_sampling_params": "manual",
@@ -6488,6 +6607,7 @@
         "evaluation": {
           "ceiling_micros": 500000,
           "decision_version": 1,
+          "depth": "quick",
           "error_class": "insufficient_credit",
           "evaluated_at": "2026-12-18T10:00:00Z",
           "groups": [
@@ -6502,6 +6622,26 @@
           "run_id": "09090909-0909-0909-0909-090909090909",
           "score": 1,
           "status": "not_evaluated",
+          "suitability": {
+            "groups": [
+              {
+                "agent_group": "critic",
+                "answered": 1,
+                "cases": 1,
+                "false_alarms": 1,
+                "gap": "no_tools",
+                "median_latency_ms": 1,
+                "missed": 1,
+                "score": 1,
+                "warnings": [
+                  "context_too_small"
+                ]
+              }
+            ],
+            "measured_at": "2026-12-18T10:00:00Z",
+            "outdated": true,
+            "run_id": "09090909-0909-0909-0909-090909090909"
+          },
           "version": 1,
           "waiting_for_provider": true,
           "waiting_for_scan": "x"
@@ -6527,11 +6667,9 @@
         },
         "id": "09090909-0909-0909-0909-090909090909",
         "marked_decision": true,
-        "max_output_tokens": 1,
         "model_name": "x",
         "param_sources": {
           "context_tokens": "manual",
-          "max_output_tokens": "manual",
           "prices": "manual",
           "supports_json_schema": "manual",
           "supports_sampling_params": "manual",
@@ -6566,6 +6704,7 @@
         "evaluation": {
           "ceiling_micros": 500000,
           "decision_version": 1,
+          "depth": "quick",
           "error_class": "insufficient_credit",
           "evaluated_at": "2026-12-18T10:00:00Z",
           "groups": [
@@ -6580,6 +6719,26 @@
           "run_id": "09090909-0909-0909-0909-090909090909",
           "score": 1,
           "status": "not_evaluated",
+          "suitability": {
+            "groups": [
+              {
+                "agent_group": "critic",
+                "answered": 1,
+                "cases": 1,
+                "false_alarms": 1,
+                "gap": "no_tools",
+                "median_latency_ms": 1,
+                "missed": 1,
+                "score": 1,
+                "warnings": [
+                  "context_too_small"
+                ]
+              }
+            ],
+            "measured_at": "2026-12-18T10:00:00Z",
+            "outdated": true,
+            "run_id": "09090909-0909-0909-0909-090909090909"
+          },
           "version": 1,
           "waiting_for_provider": true,
           "waiting_for_scan": "x"
@@ -6605,11 +6764,9 @@
         },
         "id": "09090909-0909-0909-0909-090909090909",
         "marked_decision": true,
-        "max_output_tokens": 1,
         "model_name": "x",
         "param_sources": {
           "context_tokens": "manual",
-          "max_output_tokens": "manual",
           "prices": "manual",
           "supports_json_schema": "manual",
           "supports_sampling_params": "manual",
@@ -6760,6 +6917,7 @@
           "evaluation": {
             "ceiling_micros": 500000,
             "decision_version": 1,
+            "depth": "quick",
             "error_class": "insufficient_credit",
             "evaluated_at": "2026-12-18T10:00:00Z",
             "groups": [
@@ -6774,6 +6932,26 @@
             "run_id": "09090909-0909-0909-0909-090909090909",
             "score": 1,
             "status": "not_evaluated",
+            "suitability": {
+              "groups": [
+                {
+                  "agent_group": "critic",
+                  "answered": 1,
+                  "cases": 1,
+                  "false_alarms": 1,
+                  "gap": "no_tools",
+                  "median_latency_ms": 1,
+                  "missed": 1,
+                  "score": 1,
+                  "warnings": [
+                    "context_too_small"
+                  ]
+                }
+              ],
+              "measured_at": "2026-12-18T10:00:00Z",
+              "outdated": true,
+              "run_id": "09090909-0909-0909-0909-090909090909"
+            },
             "version": 1,
             "waiting_for_provider": true,
             "waiting_for_scan": "x"
@@ -6807,6 +6985,8 @@
           "warning": "not_a_decision_model"
         },
         "decision_probe_version": 1,
+        "deep_evaluation_cases": 25,
+        "deep_evaluation_ceiling_micros": 2000000,
         "evaluation_ceiling_micros": 500000,
         "evaluation_spent_30d_micros": 1,
         "probe_version": 1,
@@ -6865,6 +7045,7 @@
           "evaluation": {
             "ceiling_micros": 500000,
             "decision_version": 1,
+            "depth": "quick",
             "error_class": "insufficient_credit",
             "evaluated_at": "2026-12-18T10:00:00Z",
             "groups": [
@@ -6879,6 +7060,26 @@
             "run_id": "09090909-0909-0909-0909-090909090909",
             "score": 1,
             "status": "not_evaluated",
+            "suitability": {
+              "groups": [
+                {
+                  "agent_group": "critic",
+                  "answered": 1,
+                  "cases": 1,
+                  "false_alarms": 1,
+                  "gap": "no_tools",
+                  "median_latency_ms": 1,
+                  "missed": 1,
+                  "score": 1,
+                  "warnings": [
+                    "context_too_small"
+                  ]
+                }
+              ],
+              "measured_at": "2026-12-18T10:00:00Z",
+              "outdated": true,
+              "run_id": "09090909-0909-0909-0909-090909090909"
+            },
             "version": 1,
             "waiting_for_provider": true,
             "waiting_for_scan": "x"
@@ -6912,6 +7113,8 @@
           "warning": "not_a_decision_model"
         },
         "decision_probe_version": 1,
+        "deep_evaluation_cases": 25,
+        "deep_evaluation_ceiling_micros": 2000000,
         "evaluation_ceiling_micros": 500000,
         "evaluation_spent_30d_micros": 1,
         "probe_version": 1,
@@ -7249,6 +7452,7 @@
       "full": {
         "ceiling_micros": 500000,
         "decision_version": 1,
+        "depth": "quick",
         "error_class": "insufficient_credit",
         "evaluated_at": "2026-12-18T10:00:00Z",
         "groups": [
@@ -7263,6 +7467,26 @@
         "run_id": "09090909-0909-0909-0909-090909090909",
         "score": 1,
         "status": "not_evaluated",
+        "suitability": {
+          "groups": [
+            {
+              "agent_group": "critic",
+              "answered": 1,
+              "cases": 1,
+              "false_alarms": 1,
+              "gap": "no_tools",
+              "median_latency_ms": 1,
+              "missed": 1,
+              "score": 1,
+              "warnings": [
+                "context_too_small"
+              ]
+            }
+          ],
+          "measured_at": "2026-12-18T10:00:00Z",
+          "outdated": true,
+          "run_id": "09090909-0909-0909-0909-090909090909"
+        },
         "version": 1,
         "waiting_for_provider": true,
         "waiting_for_scan": "x"
@@ -7270,6 +7494,7 @@
       "minimal": {
         "ceiling_micros": null,
         "decision_version": null,
+        "depth": null,
         "error_class": null,
         "evaluated_at": null,
         "groups": [
@@ -7284,6 +7509,7 @@
         "run_id": null,
         "score": null,
         "status": "not_evaluated",
+        "suitability": null,
         "version": null,
         "waiting_for_provider": true,
         "waiting_for_scan": null
@@ -7291,22 +7517,26 @@
       "nullable": [
         "ceiling_micros",
         "decision_version",
+        "depth",
         "error_class",
         "evaluated_at",
         "reason",
         "requested_at",
         "run_id",
         "score",
+        "suitability",
         "version",
         "waiting_for_scan"
       ],
       "omittable": [
         "ceiling_micros",
         "decision_version",
+        "depth",
         "error_class",
         "reason",
         "run_id",
         "score",
+        "suitability",
         "version",
         "waiting_for_scan"
       ]
@@ -7409,6 +7639,51 @@
         "id": "09090909-0909-0909-0909-090909090909",
         "model_name": "x",
         "usable": true
+      },
+      "nullable": [],
+      "omittable": []
+    },
+    "ModelSuitability": {
+      "direction": "response",
+      "full": {
+        "groups": [
+          {
+            "agent_group": "critic",
+            "answered": 1,
+            "cases": 1,
+            "false_alarms": 1,
+            "gap": "no_tools",
+            "median_latency_ms": 1,
+            "missed": 1,
+            "score": 1,
+            "warnings": [
+              "context_too_small"
+            ]
+          }
+        ],
+        "measured_at": "2026-12-18T10:00:00Z",
+        "outdated": true,
+        "run_id": "09090909-0909-0909-0909-090909090909"
+      },
+      "minimal": {
+        "groups": [
+          {
+            "agent_group": "critic",
+            "answered": 1,
+            "cases": 1,
+            "false_alarms": 1,
+            "gap": "no_tools",
+            "median_latency_ms": 1,
+            "missed": 1,
+            "score": 1,
+            "warnings": [
+              "context_too_small"
+            ]
+          }
+        ],
+        "measured_at": "2026-12-18T10:00:00Z",
+        "outdated": true,
+        "run_id": "09090909-0909-0909-0909-090909090909"
       },
       "nullable": [],
       "omittable": []
@@ -7948,7 +8223,6 @@
       "direction": "response",
       "full": {
         "context_tokens": "manual",
-        "max_output_tokens": "manual",
         "prices": "manual",
         "supports_json_schema": "manual",
         "supports_sampling_params": "manual",
@@ -7957,7 +8231,6 @@
       },
       "minimal": {
         "context_tokens": "manual",
-        "max_output_tokens": "manual",
         "prices": "manual",
         "supports_json_schema": "manual",
         "supports_sampling_params": "manual",
@@ -7967,7 +8240,6 @@
       "nullable": [],
       "omittable": [
         "context_tokens",
-        "max_output_tokens",
         "prices",
         "supports_json_schema",
         "supports_sampling_params",
@@ -8273,6 +8545,7 @@
         "cost_spent_micros": 1,
         "created_at": "2026-12-18T10:00:00Z",
         "decision_version": 1,
+        "depth": "quick",
         "error": "x",
         "finished_at": "2026-12-18T10:00:00Z",
         "groups": [
@@ -8349,6 +8622,7 @@
         "cost_spent_micros": 1,
         "created_at": "2026-12-18T10:00:00Z",
         "decision_version": null,
+        "depth": "quick",
         "error": null,
         "finished_at": null,
         "groups": [
@@ -9405,6 +9679,7 @@
           "median_latency_ms": 1,
           "price_input": 1,
           "price_output": 1,
+          "suitability": 1,
           "supports_json_schema": true,
           "supports_tools": true,
           "tier": "strong",
@@ -9435,6 +9710,7 @@
           "median_latency_ms": 1,
           "price_input": 1,
           "price_output": 1,
+          "suitability": 1,
           "supports_json_schema": true,
           "supports_tools": true,
           "tier": "strong",
@@ -9840,7 +10116,6 @@
           "09090909-0909-0909-0909-090909090909"
         ],
         "max_iterations": 1,
-        "max_output_tokens": 1,
         "primary_model_id": "09090909-0909-0909-0909-090909090909",
         "project_id": "09090909-0909-0909-0909-090909090909"
       },
@@ -9850,14 +10125,12 @@
         "decision_engine": null,
         "ensemble_models": [],
         "max_iterations": null,
-        "max_output_tokens": null,
         "primary_model_id": "09090909-0909-0909-0909-090909090909",
         "project_id": null
       },
       "nullable": [
         "decision_engine",
         "max_iterations",
-        "max_output_tokens",
         "project_id"
       ],
       "omittable": [
@@ -9865,7 +10138,6 @@
         "decision_engine",
         "ensemble_models",
         "max_iterations",
-        "max_output_tokens",
         "project_id"
       ]
     },
@@ -10227,7 +10499,6 @@
           ],
           "id": "09090909-0909-0909-0909-090909090909",
           "max_iterations": 1,
-          "max_output_tokens": 1,
           "primary": {
             "connector_id": "09090909-0909-0909-0909-090909090909",
             "connector_name": "x",
@@ -13380,7 +13651,6 @@
           "display_name": "x",
           "enabled": true,
           "marked_decision": true,
-          "max_output_tokens": 1,
           "price_cache_read": 1,
           "price_cache_write": 1,
           "price_input": 1,
@@ -13399,7 +13669,6 @@
           "display_name": "x",
           "enabled": true,
           "marked_decision": true,
-          "max_output_tokens": 1,
           "price_cache_read": 1,
           "price_cache_write": 1,
           "price_input": 1,
@@ -13421,7 +13690,6 @@
         "display_name": "x",
         "enabled": true,
         "marked_decision": true,
-        "max_output_tokens": 1,
         "price_cache_read": 1,
         "price_cache_write": 1,
         "price_input": 1,
@@ -13438,7 +13706,6 @@
         "display_name",
         "enabled",
         "marked_decision",
-        "max_output_tokens",
         "price_cache_read",
         "price_cache_write",
         "price_input",
@@ -13454,7 +13721,6 @@
         "display_name",
         "enabled",
         "marked_decision",
-        "max_output_tokens",
         "price_cache_read",
         "price_cache_write",
         "price_input",

@@ -124,8 +124,6 @@ export const llm = {
   "llm.model_name_fixed": "The name cannot be changed. Add a new model instead.",
   "llm.display_name": "Display name",
   "llm.context_tokens": "Context window (tokens)",
-  "llm.max_output_tokens": "Max output (tokens)",
-  "llm.context": "Context / output",
   "llm.capabilities": "Capabilities",
   "llm.cap_tools": "Tool calls",
   "llm.cap_tools_help": "Required for Mapping, Hunters, Critic and the test writer.",
@@ -202,9 +200,6 @@ export const llm = {
   "llm.remove_from_list": "Remove {name} from the list",
   "llm.max_iterations": "Max iterations",
   "llm.max_iterations_help": "Tool-loop turns per task, 1 to 60.",
-  "llm.group_max_output": "Max output tokens",
-  "llm.group_max_output_help":
-    "Caps the answer length of this group. Empty uses the model's limit.",
   "llm.decision_engine": "Engine",
   "llm.decision_engine_help": "Which kind of endpoint answers the decision questions.",
   "llm.engine_auto": "Automatic",

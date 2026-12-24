@@ -157,6 +157,8 @@ crate::wire_enum! {
         RefereeUnanswered => "referee_unanswered",
         ProbeNotRun => "probe_not_run",
         OutSoftNow => "out_soft_now",
+        ThoroughScore => "thorough_score",
+        QuickScoreOnly => "quick_score_only",
     }
 }
 
@@ -197,12 +199,14 @@ crate::wire_enum! {
 }
 
 crate::wire_enum! {
-    /// Why `llm_models.evaluate` did not queue a model (§ 34.12).
+    /// Why `llm_models.evaluate` did not queue a model (§ 34.12). `decision_model`: a decision
+    /// model has no thorough evaluation (§ 38).
     pub enum EvaluateRefusalReason {
         Unpriced => "unpriced",
         Disabled => "disabled",
         AlreadyQueued => "already_queued",
         Running => "running",
+        DecisionModel => "decision_model",
     }
 }
 
@@ -451,8 +455,10 @@ pub struct ProbeRun {
     pub id: uuid::Uuid,
     pub status: ProbeRunStatus,
     pub origin: ProbeOrigin,
+    pub depth: crate::llm::EvaluationDepth,
     pub model_ids: Vec<uuid::Uuid>,
     pub groups: Vec<AgentGroup>,
+    /// Version of the task set of `depth`.
     pub probe_version: i16,
     /// Version of the decision task set, for a run that measured a decision model (§ 34.14).
     pub decision_version: Option<i16>,
@@ -489,11 +495,15 @@ pub struct CandidateFacts {
     pub price_input: Option<i64>,
     pub price_output: Option<i64>,
     pub context_tokens: i32,
-    pub max_output_tokens: i32,
+    /// `null` = the provider does not say.
+    pub max_output_tokens: Option<i32>,
     pub supports_tools: bool,
     pub supports_json_schema: bool,
     /// Probe score for this group, 0..=100; `null` = not probed.
     pub aptitude: Option<i16>,
+    /// Score of the thorough evaluation for this group, 0..=100; `null` = none (§ 38).
+    #[serde(default)]
+    pub suitability: Option<i16>,
     pub median_latency_ms: Option<i32>,
 }
 
@@ -716,6 +726,9 @@ pub struct LlmSettings {
     pub auto_evaluate: bool,
     /// Ceiling of one model's evaluation, micro-USD (default 500000 = USD 0.50).
     pub evaluation_ceiling_micros: i64,
+    /// Default ceiling of a thorough evaluation, micro-USD (§ 38), and its number of cases.
+    pub deep_evaluation_ceiling_micros: i64,
+    pub deep_evaluation_cases: i32,
     /// Bounds of the ceiling (USD 0.05 and 5.00).
     pub ceiling_min_micros: i64,
     pub ceiling_max_micros: i64,
@@ -754,6 +767,10 @@ pub struct EvaluateModelsParams {
     /// Default the setting; within its bounds.
     #[serde(default)]
     pub ceiling_micros: Option<i64>,
+    /// Default `quick`. `deep` has its own default ceiling
+    /// (`LlmSettings::deep_evaluation_ceiling_micros`).
+    #[serde(default)]
+    pub depth: Option<crate::llm::EvaluationDepth>,
 }
 
 /// A model `llm_models.evaluate` did not queue.

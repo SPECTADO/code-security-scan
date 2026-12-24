@@ -71,6 +71,37 @@ struct BatchIn {
     units: Vec<UnitIn>,
 }
 
+/// The names a model may give a unit of a batch besides its number.
+struct UnitNames {
+    /// The random id of its fence.
+    block: String,
+    unit_ref: String,
+}
+
+/// The id at the end of a fenced block ([`fence`]).
+fn block_id(fenced: &str) -> String {
+    fenced
+        .rsplit_once("id=\"")
+        .and_then(|(_, t)| t.strip_suffix("\">"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Which unit of the batch (from 0) an answer is about. Asked for `U1`, some models answer with
+/// the id of the block or the unit's name. Both name one unit just as clearly, so the answer counts.
+fn unit_index(id: &str, names: &[UnitNames]) -> Option<usize> {
+    let id = id.trim();
+    names
+        .iter()
+        .position(|n| !n.block.is_empty() && n.block == id || n.unit_ref == id)
+        .or_else(|| {
+            let digits = id.strip_prefix("Unit ").unwrap_or(id);
+            let digits = digits.strip_prefix(['U', 'u']).unwrap_or(digits);
+            let n: usize = digits.parse().ok()?;
+            (1..=names.len()).contains(&n).then(|| n - 1)
+        })
+}
+
 fn classes_of(c: &Classes) -> Vec<AgentClass> {
     let mut v = Vec::new();
     for (on, k) in [
@@ -133,17 +164,19 @@ pub async fn first_pass(
             .collect();
         for batch in known.chunks(BATCH) {
             let mut body = String::new();
+            let mut names = Vec::with_capacity(batch.len());
             for (n, i) in batch.iter().enumerate() {
                 let Some(u) = &resolved[*i].1 else { continue };
-                body.push_str(&format!(
-                    "Unit U{}:\n{}\n\n",
-                    n + 1,
-                    fence(
-                        "source",
-                        &[("unit", u.unit_ref())],
-                        &unit_text(&cx.source_root, u, &masker, UNIT_MAX_BYTES),
-                    )
-                ));
+                let block = fence(
+                    "source",
+                    &[("unit", u.unit_ref())],
+                    &unit_text(&cx.source_root, u, &masker, UNIT_MAX_BYTES),
+                );
+                names.push(UnitNames {
+                    block: block_id(&block),
+                    unit_ref: u.unit_ref(),
+                });
+                body.push_str(&format!("Unit U{}:\n{block}\n\n", n + 1));
             }
             let rendered = prompts::render(
                 prompts::get("first_pass/relevance"),
@@ -173,25 +206,28 @@ pub async fn first_pass(
             })?;
             let mut done = vec![false; batch.len()];
             for a in parsed.units {
-                let Some(n) =
-                    a.id.trim()
-                        .strip_prefix('U')
-                        .and_then(|d| d.parse::<usize>().ok())
-                        .filter(|n| *n >= 1 && *n <= batch.len())
-                else {
+                let Some(n) = unit_index(&a.id, &names) else {
                     continue;
                 };
-                if done[n - 1] {
+                if done[n] {
                     continue; // first answer for a unit wins
                 }
-                done[n - 1] = true;
-                let i = batch[n - 1];
+                done[n] = true;
+                let i = batch[n];
                 answers[i] = UnitRelevance {
                     unit_ref: answers[i].unit_ref.clone(),
                     relevant_classes: classes_of(&a.classes),
                     attacker_input_reaches: a.attacker_input_reaches,
                     suspicion: a.suspicion.clamp(0, 4) as u8,
                 };
+            }
+            let missing = done.iter().filter(|d| !**d).count();
+            if missing > 0 {
+                tracing::warn!(
+                    missing,
+                    units = done.len(),
+                    "the first pass left units without an answer; they count as relevant"
+                );
             }
         }
     }
@@ -313,4 +349,37 @@ async fn decide(
         }
     }
     Ok(json!({"units": done, "failed": failed, "relevant_from": RELEVANT_FROM}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Found with gemma4 (2026-12-24): it answered with the random ids of the blocks, every answer
+    /// was dropped, and all units kept the same failsafe.
+    #[test]
+    fn an_answer_may_name_the_unit_by_number_block_or_name() {
+        let blocks: Vec<String> = (0..3)
+            .map(|i| fence("source", &[("unit", format!("a.ts#f{i}"))], "x id=\"no\">"))
+            .collect();
+        let names: Vec<UnitNames> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| UnitNames {
+                block: block_id(b),
+                unit_ref: format!("a.ts#f{i}"),
+            })
+            .collect();
+        for (i, b) in blocks.iter().enumerate() {
+            assert!(b.contains(&format!(" id=\"{}\">\n", names[i].block)), "{b}");
+            assert_eq!(unit_index(&names[i].block, &names), Some(i));
+            assert_eq!(unit_index(&format!("a.ts#f{i}"), &names), Some(i));
+            for id in ["U", "u", "", "Unit U"] {
+                assert_eq!(unit_index(&format!(" {id}{} ", i + 1), &names), Some(i));
+            }
+        }
+        for id in ["", "U0", "U4", "no", "a.ts#f9", "x1"] {
+            assert_eq!(unit_index(id, &names), None, "{id}");
+        }
+    }
 }

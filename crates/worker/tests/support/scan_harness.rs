@@ -794,7 +794,6 @@ impl ModelProvider for FakeModels {
                     fallback: fallback.clone(),
                     ensemble: Vec::new(),
                     max_iterations: 10,
-                    max_output_tokens: Some(1000),
                 })
                 .collect(),
         })
@@ -807,7 +806,7 @@ impl ModelProvider for FakeModels {
             sampling: false,
             seed: false,
             context_tokens: 8000,
-            max_output_tokens: 1000,
+            max_output_tokens: Some(1000),
         };
         let chain = self.chain();
         let resolve = |r: &ModelRef| -> Option<ResolvedModel> {
@@ -839,7 +838,6 @@ impl ModelProvider for FakeModels {
                 models: g.fallback.iter().filter_map(resolve).collect(),
                 ensemble: Vec::new(),
                 max_iterations: 10,
-                max_output_tokens: Some(1000),
             })
             .collect())
     }

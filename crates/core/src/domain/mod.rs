@@ -16,9 +16,9 @@ pub use api_types::findings::{
     UserInteraction, VerificationLevel,
 };
 pub use api_types::llm::{
-    AgentGroup, ConnectorTestStatus, DecisionEngine, DecisionSource, EvaluationReason,
-    EvaluationStatus, HealthBackVia, HealthCause, HealthState, LlmConnectorKind, LlmErrorClass,
-    ModelRole, ModelTier, ParamSource, ParamSources, PriceSource, TierSource,
+    AgentGroup, ConnectorTestStatus, DecisionEngine, DecisionSource, EvaluationDepth,
+    EvaluationReason, EvaluationStatus, HealthBackVia, HealthCause, HealthState, LlmConnectorKind,
+    LlmErrorClass, ModelRole, ModelTier, ParamSource, ParamSources, PriceSource, TierSource,
 };
 pub use api_types::llm_setup::{
     DecisionModelWarning, EvaluateRefusalReason, ExclusionReason, ImportSkipReason, ModelListError,

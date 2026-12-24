@@ -497,7 +497,6 @@ function configPut(
       ? { ensemble_models: (cfg?.ensemble_models ?? []).map((m) => m.id) }
       : {}),
     max_iterations: cfg?.max_iterations ?? null,
-    max_output_tokens: cfg?.max_output_tokens ?? null,
   };
 }
 

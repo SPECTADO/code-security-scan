@@ -235,7 +235,7 @@ impl Scripted {
                 sampling: false,
                 seed: false,
                 context_tokens,
-                max_output_tokens: 8_192,
+                max_output_tokens: Some(8_192),
             },
             script: Mutex::new(script.into()),
             seen: Mutex::new(Vec::new()),
@@ -364,7 +364,6 @@ pub fn setup(
                 })
                 .collect(),
             max_iterations,
-            max_output_tokens: Some(4_096),
         })
         .collect();
     let settings = AgentSettings::from_groups(&resolved);

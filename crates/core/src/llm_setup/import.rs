@@ -13,8 +13,6 @@ use crate::repo::llm_setup::ProviderModel;
 
 /// Context assumed when neither the provider nor the catalogue knows it.
 pub const DEFAULT_CONTEXT: i32 = 8192;
-/// Upper bound of the default output limit.
-pub const DEFAULT_OUTPUT_CAP: i32 = 4096;
 
 /// USD per million tokens of output price, as micro-USD per million tokens.
 const USD: i64 = 1_000_000;
@@ -170,6 +168,19 @@ pub fn create_prices(
     ))
 }
 
+/// The most the model can write, as the provider or the catalogue says; `None` = not known. A guess
+/// would only cut answers short: how much an agent may write is set in the code (ADR 0061).
+pub fn output_ceiling(
+    model_name: &str,
+    listed: Option<&ProviderModel>,
+    cat: &Catalogue,
+) -> Option<i32> {
+    listed
+        .and_then(|p| p.max_output_tokens)
+        .filter(|c| *c > 0)
+        .or_else(|| cat.match_model(model_name)?.max_output_tokens)
+}
+
 /// Resolves one import (§ 30.4 table).
 pub fn resolve(input: ImportInput<'_>, cat: &Catalogue) -> Resolved {
     let p = input.provider;
@@ -214,12 +225,6 @@ pub fn resolve(input: ImportInput<'_>, cat: &Catalogue) -> Resolved {
         DEFAULT_CONTEXT,
     );
     sources.context_tokens = s;
-    let (output, s) = pick(
-        p.max_output_tokens.filter(|c| *c > 0),
-        entry.and_then(|e| e.max_output_tokens),
-        DEFAULT_OUTPUT_CAP.min((context / 4).max(1)),
-    );
-    sources.max_output_tokens = s;
     let (tools, s) = pick(
         p.supports_tools,
         entry.and_then(|e| e.supports_tools),
@@ -275,7 +280,7 @@ pub fn resolve(input: ImportInput<'_>, cat: &Catalogue) -> Resolved {
             model_name: p.model_name.clone(),
             display_name,
             context_tokens: context,
-            max_output_tokens: output,
+            max_output_tokens: output_ceiling(&p.model_name, Some(p), cat),
             supports_tools: tools,
             supports_json_schema: json_schema,
             supports_sampling_params: sampling,
@@ -395,11 +400,7 @@ source = "test"
         assert_eq!(r.model.display_name, "Qwen3 Coder");
         assert_eq!(r.model.context_tokens, 131072);
         assert_eq!(r.facts.param_sources.context_tokens, ParamSource::Provider);
-        assert_eq!(r.model.max_output_tokens, 65536);
-        assert_eq!(
-            r.facts.param_sources.max_output_tokens,
-            ParamSource::Catalogue
-        );
+        assert_eq!(r.model.max_output_tokens, Some(65536));
         assert!(!r.model.supports_tools);
         assert_eq!(r.facts.param_sources.supports_tools, ParamSource::Provider);
         assert_eq!(r.model.prices.input, Some(1));
@@ -447,7 +448,8 @@ source = "test"
             Some((ModelTier::Efficient, TierSource::Estimate))
         );
         assert_eq!(r.model.context_tokens, DEFAULT_CONTEXT);
-        assert_eq!(r.model.max_output_tokens, 2048);
+        // No guess: a wrong one cut the answers of local models short.
+        assert_eq!(r.model.max_output_tokens, None);
         assert_eq!(r.model.display_name, "mystery:70b");
         assert!(r.facts.catalogue.is_none());
 

@@ -53,7 +53,16 @@ pub struct Capabilities {
     pub sampling: bool,
     pub seed: bool,
     pub context_tokens: u32,
-    pub max_output_tokens: u32,
+    /// The most the model can write in one answer, as its provider or the catalogue says; `None` =
+    /// not known. A bound of the provider, not a setting (ADR 0061).
+    pub max_output_tokens: Option<u32>,
+}
+
+impl Capabilities {
+    /// The output cap to send: the requested one, within what the model can write.
+    pub fn output_cap(&self, requested: u32) -> u32 {
+        requested.clamp(1, self.max_output_tokens.unwrap_or(u32::MAX).max(1))
+    }
 }
 
 /// Role of a conversation message.
@@ -380,8 +389,6 @@ pub struct ResolvedGroup {
     /// Ensemble members (`hunters`, `critic` only).
     pub ensemble: Vec<ResolvedModel>,
     pub max_iterations: u32,
-    /// Per-call output cap of the group (`agent_group_configs.max_output_tokens`).
-    pub max_output_tokens: Option<u32>,
 }
 
 /// Result of a connector test (`llm_connectors.last_test_*`, § 21.1 `llm_connectors.test`).

@@ -828,6 +828,63 @@ async fn mapping_applies_only_evidence_backed_changes() {
     assert_eq!(again.draft.roles[0].id, out.draft.roles[0].id);
 }
 
+/// Found with gemma4 (2026-12-24): it put one item of every kind into a single `assets` change, and
+/// all but the asset were lost.
+#[tokio::test]
+async fn mapping_splits_a_change_with_several_items() {
+    let fx = Fixture::new();
+    let mut all = change(
+        "assets",
+        "add",
+        Value::Null,
+        json!([{"file": "src/routes/user.ts", "start_line": 3, "end_line": 7}]),
+        "asset",
+        json!({"name": "Customer", "data_classes": ["pii"], "sensitivity": "sensitive"}),
+    );
+    all["role"] = json!({"name": "Customer", "privileged": false});
+    all["entry_surface"] = json!({"kind": "http", "description": "API", "exposure": "internet"});
+    all["trust_boundary"] = json!({"description": "internet to backend"});
+    all["attacker_profile"] = json!({"position": "external", "capabilities": ["send requests"],
+                                     "cannot": [], "entry_via": ["API"]});
+    all["security_control"] = json!({"kind": "authentication", "description": "d", "where": "w"});
+    all["assumption"] = json!({"statement": "The session cannot be forged."});
+    all["not_a_vulnerability"] = json!({"statement": "s", "scope": "all"});
+    // Without valid evidence nothing of the bundle counts.
+    let mut unproven = all.clone();
+    unproven["evidence"] = json!([{"file": "src/nope.ts", "start_line": 1, "end_line": 2}]);
+    unproven["role"] = json!({"name": "Ghost", "privileged": true});
+    let m = Scripted::new(vec![text(json!({
+        "app_map": {"summary": "", "components": [], "data_stores": [], "external_services": [],
+                    "auth_mechanisms": [], "sensitive_modules": []},
+        "application": null, "promoted_entry_points": [], "changes": [all, unproven]}))]);
+    let s = setup(
+        &fx,
+        vec![(AgentGroup::Mapping, vec![m], vec![])],
+        10,
+        CancellationToken::new(),
+    );
+    let input = MappingInput {
+        digest: json!({}),
+        approved: None,
+    };
+    let d = s
+        .agents
+        .mapping(&fx.cx(), &s.client, input)
+        .await
+        .unwrap()
+        .draft;
+    assert_eq!(d.assets.len(), 1);
+    assert_eq!(d.roles.len(), 1);
+    assert_eq!(d.roles[0].name, "Customer");
+    assert_eq!(d.entry_surfaces.len(), 1);
+    assert_eq!(d.trust_boundaries.len(), 1);
+    assert_eq!(d.attacker_profiles.len(), 1);
+    // What can suppress findings needs a change of its own.
+    assert!(d.security_controls.is_empty());
+    assert!(d.assumptions.is_empty());
+    assert!(d.not_a_vulnerability.is_empty());
+}
+
 #[tokio::test]
 async fn unapproved_draft_withholds_suppressive_parts() {
     let fx = Fixture::new();

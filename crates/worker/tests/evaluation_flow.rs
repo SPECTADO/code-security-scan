@@ -19,13 +19,15 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use api_types::llm::{AgentGroup, EvaluationReason, EvaluationStatus, LlmErrorClass};
+use api_types::llm::{
+    AgentGroup, EvaluationDepth, EvaluationReason, EvaluationStatus, LlmErrorClass,
+};
 use api_types::llm_setup::{ProbeOrigin, ProbeOutcome, ProbeRunStatus};
 use app_core::crypto::Keyring;
 use app_core::domain::jobs as k;
 use app_core::jobs::Job;
-use app_core::repo::llm_models;
 use app_core::repo::llm_setup::{self as repo, NewProbeRun};
+use app_core::repo::{llm_models, llm_schedule};
 use app_core::secrets::{self, SecretPurpose};
 use llm::{RetryPolicy, StackAddresses};
 use serde_json::{Value, json};
@@ -419,7 +421,7 @@ fn competent(path: &str, body: &Value) -> (u16, String) {
 
 async fn queue(db: &TempDb, ids: &[Uuid]) {
     let mut conn = db.pool.acquire().await.unwrap();
-    let q = llm_models::queue_evaluation(&mut conn, ids, 1_000_000)
+    let q = llm_models::queue_evaluation(&mut conn, ids, 1_000_000, EvaluationDepth::Quick)
         .await
         .unwrap();
     assert_eq!(q.len(), ids.len());
@@ -795,6 +797,7 @@ async fn a_decision_model_evaluated_as_chat_is_reset_and_evaluated_again() {
                 model_ids: vec![id],
                 decision_version: None,
                 groups,
+                depth: api_types::llm::EvaluationDepth::Quick,
                 probe_version: 1,
                 origin: ProbeOrigin::Auto,
                 cost_ceiling_micros: 500_000,
@@ -1042,6 +1045,7 @@ async fn a_crashed_attempt_is_resumed_and_a_busy_job_yields() {
         &NewProbeRun {
             model_ids: vec![m],
             groups: vec![AgentGroup::Reporter],
+            depth: api_types::llm::EvaluationDepth::Quick,
             probe_version: 1,
             decision_version: None,
             origin: ProbeOrigin::Auto,
@@ -1216,5 +1220,384 @@ async fn the_scan_decision_layer_asks_the_decisions_endpoint() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, "/api/v1/decisions");
     assert!(fake.chat_calls().is_empty());
+    db.drop_db().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The thorough evaluation (§ 38)
+
+fn agent_prompt(body: &Value) -> bool {
+    !text_of(body).contains("aptitude check")
+        && !text_of(body).contains("You help an administrator choose language models")
+}
+
+/// A model that is right as Critic, finds nothing as Hunter and fails every other agent; the
+/// quick tasks are answered like [`competent`].
+fn good_critic(path: &str, body: &Value) -> (u16, String) {
+    if !agent_prompt(body) {
+        return competent(path, body);
+    }
+    let t = text_of(body);
+    if t.contains("You are the Critic") {
+        let real = [
+            "SQL injection in the parcel list",
+            "OS command injection when a label is printed",
+            "Path traversal in the attachment download",
+            "Predictable password reset token",
+            "A customer reads the parcels of others",
+        ]
+        .iter()
+        .any(|title| t.contains(title));
+        let f = |v: &str| json!({"value": v, "reason": "r"});
+        let facts = json!({
+            "reachability": f("network"), "attack_complexity": f("low"),
+            "attack_requirements": f("none"), "privileges_required": f("user"),
+            "user_interaction": f("none"), "confidentiality": f("high"), "integrity": f("high"),
+            "availability": f("low"), "subsequent_confidentiality": f("none"),
+            "subsequent_integrity": f("none"), "subsequent_availability": f("none"),
+            "sensitive_data": {"value": "none", "reason": "r", "asset_id": null},
+        });
+        return chat(json!({
+            "verdict": if real { "exploitable" } else { "refuted" },
+            "undecided_reason": null, "note": null, "exploit_path": null, "controls": [],
+            "facts": if real { facts } else { Value::Null }, "fixed": null,
+        }));
+    }
+    if t.contains("You are a Hunter") {
+        return chat(json!({"candidates": [], "dismissed_hits": []}));
+    }
+    (500, json!({"error": {"message": "no answer"}}).to_string())
+}
+
+async fn queue_deep(db: &TempDb, id: Uuid) {
+    let mut conn = db.pool.acquire().await.unwrap();
+    let q = llm_models::queue_evaluation(&mut conn, &[id], 5_000_000, EvaluationDepth::Deep)
+        .await
+        .unwrap();
+    assert_eq!(q, vec![id]);
+}
+
+async fn suitability_of(db: &TempDb, id: Uuid) -> Option<api_types::llm::ModelSuitability> {
+    let m = llm_models::get(&db.pool, id).await.unwrap().unwrap();
+    let runs = repo::deep_runs(&db.pool, &[id]).await.unwrap();
+    let kind = api_types::llm::LlmConnectorKind::OpenaiCompat;
+    app_core::llm_setup::suitability::from_runs(
+        runs.get(&id).map_or(&[][..], Vec::as_slice),
+        &app_core::llm_setup::plan::candidate(&m, kind, true),
+    )
+}
+
+fn agent_calls(fake: &Fake) -> usize {
+    let seen = fake.seen.lock().unwrap();
+    seen.iter().filter(|s| agent_prompt(&s.body)).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thorough_evaluation_follows_the_quick_one_and_scores_each_agent() {
+    use api_types::llm::SuitabilityGap;
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(good_critic)).await;
+    let c = connector(&db, "openai_compat", &fake.base()).await;
+    let m = model(&db, c, "model-a", None).await;
+    queue_deep(&db, m).await;
+    let out = evaluate(&db, 1).await;
+    assert_eq!(
+        out["evaluated"], 2,
+        "the quick run, then the thorough one: {out}"
+    );
+
+    let e = status(&db, m).await;
+    assert_eq!(e.status, EvaluationStatus::Evaluated);
+    assert_eq!((e.version, e.depth), (Some(1), EvaluationDepth::Quick));
+    let depths: Vec<String> =
+        sqlx::query_scalar("SELECT depth FROM llm_probe_runs ORDER BY created_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(depths, ["quick", "deep"]);
+
+    let s = suitability_of(&db, m).await.expect("measured");
+    let of = |g: AgentGroup| s.groups.iter().find(|x| x.agent_group == g).unwrap();
+    let critic = of(AgentGroup::Critic);
+    assert_eq!(
+        (critic.score, critic.answered),
+        (Some(100), 10),
+        "{critic:?}"
+    );
+    let hunters = of(AgentGroup::Hunters);
+    assert_eq!((hunters.score, hunters.missed), (Some(0), 5), "{hunters:?}");
+    for g in [AgentGroup::Mapping, AgentGroup::Reporter] {
+        assert_eq!(of(g).gap, Some(SuitabilityGap::ProviderFailed), "{g}");
+    }
+    assert!(s.groups.iter().all(|g| g.warnings.is_empty()));
+    // The quick scores did not change.
+    let quick = repo::latest_results(&db.pool, &[m], None).await.unwrap();
+    assert!(quick.iter().all(|r| !r.task_id.starts_with("deep.")));
+    assert!(!quick.is_empty());
+    // Tokens of a case are stored although an agent makes the calls.
+    let tokens = count(
+        &db,
+        "SELECT count(*) FROM llm_probe_results
+          WHERE task_id LIKE 'deep.critic.%' AND input_tokens > 0 AND output_tokens > 0",
+    )
+    .await;
+    assert_eq!(tokens, 10);
+    // The proposal uses the thorough score.
+    let content: Value = sqlx::query_scalar(
+        "SELECT content FROM llm_setup_proposals ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let text = content.to_string();
+    assert!(text.contains("thorough_score"), "{text}");
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_below_the_minimum_is_scored_with_a_warning_and_never_loses_its_state() {
+    use api_types::llm::SuitabilityWarning;
+    let db = db_or_skip!();
+    let fake = Fake::start(Arc::new(good_critic)).await;
+    let c = connector(&db, "openai_compat", &fake.base()).await;
+    let m = model(&db, c, "model-small", None).await;
+    sqlx::query("UPDATE llm_models SET max_output_tokens = 2048 WHERE id = $1")
+        .bind(m)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    queue_deep(&db, m).await;
+    evaluate(&db, 1).await;
+    let s = suitability_of(&db, m).await.expect("measured");
+    let critic = s
+        .groups
+        .iter()
+        .find(|g| g.agent_group == AgentGroup::Critic)
+        .unwrap();
+    assert_eq!(critic.score, Some(100), "{critic:?}");
+    assert_eq!(critic.warnings, [SuitabilityWarning::OutputTooSmall]);
+
+    // Without tools the agents that need them have no score; a refused run keeps the old scores.
+    sqlx::query("UPDATE llm_models SET supports_tools = false WHERE id = $1")
+        .bind(m)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let calls = agent_calls(&fake);
+    queue_deep(&db, m).await;
+    evaluate(&db, 1).await;
+    let skipped = count(
+        &db,
+        "SELECT count(*) FROM llm_probe_results
+          WHERE outcome = 'skipped_capability' AND task_id LIKE 'deep.critic.%'",
+    )
+    .await;
+    assert_eq!(skipped, 10);
+    assert!(agent_calls(&fake) - calls < 25);
+    assert_eq!(status(&db, m).await.status, EvaluationStatus::Evaluated);
+    let s = suitability_of(&db, m).await.unwrap();
+    assert!(s.groups.iter().any(|g| g.score == Some(100)));
+    db.drop_db().await;
+}
+
+/// A thorough run that a scan stopped during its first Critic case: provider, model and scan.
+async fn stopped_by_a_scan(db: &TempDb) -> (Fake, Uuid, Uuid) {
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (slug, name, repo_url) \
+         VALUES ('app', 'app', 'https://github.com/acme/app') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let scan: Uuid = sqlx::query_scalar(
+        "INSERT INTO scans (project_id, kind, trigger, branch, status, cost_ceiling_micros) \
+         VALUES ($1, 'full', 'manual', 'main', 'queued', 1000) RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    // The scan asks for the provider while the first Critic case is being answered.
+    let pool = db.pool.clone();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let fake = Fake::start(Arc::new(move |path: &str, body: &Value| {
+        if agent_prompt(body)
+            && text_of(body).contains("You are the Critic")
+            && !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let pool = pool.clone();
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async move {
+                    let c = sqlx::query_scalar("SELECT id FROM llm_connectors")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                    let started = llm_schedule::admit_scan(&pool, scan, &[c]).await.unwrap();
+                    assert!(!started, "a case is under way");
+                });
+            });
+        }
+        good_critic(path, body)
+    }))
+    .await;
+    let c = connector(db, "openai_compat", &fake.base()).await;
+    sqlx::query("UPDATE llm_connectors SET max_models = 1 WHERE id = $1")
+        .bind(c)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let m = model(db, c, "model-a", None).await;
+    queue_deep(db, m).await;
+
+    let j = job(k::LLM_EVALUATE, json!({}));
+    let e = Evaluate(setup()).run(&db.ctx(), &j).await.unwrap_err();
+    assert!(e.downcast_ref::<worker::runner::Defer>().is_some(), "{e:#}");
+    // The scan does not wait for the rest of the evaluation.
+    assert!(
+        llm_schedule::admit_scan(&db.pool, scan, &[c])
+            .await
+            .unwrap()
+    );
+    (fake, m, scan)
+}
+
+const CRITIC_DONE: &str =
+    "SELECT count(*) FROM llm_probe_results WHERE task_id LIKE 'deep.critic.%'";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_thorough_evaluation_can_be_cancelled() {
+    let db = db_or_skip!();
+    let (fake, m, _scan) = stopped_by_a_scan(&db).await;
+    let run = status(&db, m).await.run_id.unwrap();
+    sqlx::query("UPDATE llm_probe_runs SET cancel_requested_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // The scan still runs: the run ends without another call.
+    let calls = agent_calls(&fake);
+    evaluate(&db, 1).await;
+    assert_eq!(agent_calls(&fake), calls);
+    let ended = count(
+        &db,
+        "SELECT count(*) FROM llm_probe_runs WHERE depth = 'deep' AND status = 'cancelled'",
+    )
+    .await;
+    assert_eq!(ended, 1);
+    let e = status(&db, m).await;
+    assert_eq!(
+        e.status,
+        EvaluationStatus::Evaluated,
+        "the quick score stays"
+    );
+    let s = suitability_of(&db, m).await.unwrap();
+    let critic = s
+        .groups
+        .iter()
+        .find(|g| g.agent_group == AgentGroup::Critic)
+        .unwrap();
+    assert_eq!(critic.score, None);
+    assert_eq!(critic.gap, Some(api_types::llm::SuitabilityGap::Cancelled));
+    db.drop_db().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thorough_evaluation_stops_for_a_scan_and_continues_after_it() {
+    let db = db_or_skip!();
+    let (fake, m, scan) = stopped_by_a_scan(&db).await;
+    let j = job(k::LLM_EVALUATE, json!({}));
+    assert_eq!(
+        count(&db, CRITIC_DONE).await,
+        1,
+        "the case under way was finished"
+    );
+    assert_eq!(status(&db, m).await.status, EvaluationStatus::Running);
+    // Nothing is called while the scan runs.
+    let calls = agent_calls(&fake);
+    let e = Evaluate(setup()).run(&db.ctx(), &j).await.unwrap_err();
+    assert!(e.downcast_ref::<worker::runner::Defer>().is_some(), "{e:#}");
+    assert_eq!(agent_calls(&fake), calls);
+
+    sqlx::query("UPDATE scans SET status = 'completed' WHERE id = $1")
+        .bind(scan)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    evaluate(&db, 1).await;
+    assert_eq!(count(&db, CRITIC_DONE).await, 10);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM llm_probe_runs WHERE depth = 'deep'"
+        )
+        .await,
+        1,
+        "the same run was continued"
+    );
+    let s = suitability_of(&db, m).await.unwrap();
+    let critic = s
+        .groups
+        .iter()
+        .find(|g| g.agent_group == AgentGroup::Critic)
+        .unwrap();
+    assert_eq!(critic.score, Some(100));
+    assert_eq!(status(&db, m).await.status, EvaluationStatus::Evaluated);
+    db.drop_db().await;
+}
+
+/// Measures real local models: the thorough evaluation against an Ollama server. By hand only; it
+/// takes minutes to hours and needs a free machine.
+///
+/// ```sh
+/// MEASURE_MODELS=gemma4:e4b,mimo-v2.6:latest TEST_DATABASE_URL=... \
+///   cargo test -p worker --test evaluation_flow measure_local_models -- --ignored --nocapture
+/// ```
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs an Ollama server and a long time"]
+async fn measure_local_models() {
+    let models = std::env::var("MEASURE_MODELS").expect("MEASURE_MODELS=model[,model]");
+    let base = std::env::var("MEASURE_BASE").unwrap_or("http://127.0.0.1:11434".into());
+    let context: i32 =
+        std::env::var("MEASURE_CONTEXT").map_or(32768, |v| v.parse().expect("MEASURE_CONTEXT"));
+    let db = db_or_skip!();
+    let c = connector(&db, "ollama", &base).await;
+    for name in models.split(',') {
+        let m = model(&db, c, name, None).await;
+        sqlx::query(
+            "UPDATE llm_models SET price_input = 0, price_output = 0, context_tokens = $2, \
+             max_output_tokens = NULL, evaluation_status = 'evaluated', evaluated_at = now(), \
+             evaluation_version = $3 WHERE id = $1",
+        )
+        .bind(m)
+        .bind(context)
+        .bind(i16::MAX) // the quick result counts as current: only the thorough cases run
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        queue_deep(&db, m).await;
+        let started = std::time::Instant::now();
+        let mut s = setup();
+        s.retry = None;
+        Evaluate(s)
+            .run(&db.ctx(), &job(k::LLM_EVALUATE, json!({})))
+            .await
+            .unwrap();
+        println!("\n{name}: {:.0} s", started.elapsed().as_secs_f64());
+        type Row = (String, String, Option<i16>, Value, Option<i32>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT task_id, outcome, score, checks, latency_ms FROM llm_probe_results \
+              WHERE model_id = $1 AND task_id LIKE 'deep.%' ORDER BY created_at",
+        )
+        .bind(m)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        for r in rows {
+            println!("  {r:?}");
+        }
+        for g in suitability_of(&db, m).await.map_or(vec![], |s| s.groups) {
+            println!("  {g:?}");
+        }
+    }
     db.drop_db().await;
 }
