@@ -107,6 +107,25 @@ fn report_exit(tool: Tool, code: Option<i64>) -> bool {
     }
 }
 
+/// Why a tool gave no report: its exit code and the end of what it wrote to stderr (the caller masks
+/// it).
+fn failure(s: &broker::client::StepStatus) -> String {
+    const MAX: usize = 500;
+    let code = s
+        .exit_code
+        .map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
+    let said = s
+        .stderr_tail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if said.is_empty() {
+        return code;
+    }
+    let skip = said.chars().count().saturating_sub(MAX);
+    format!("{code}: {}", said.chars().skip(skip).collect::<String>())
+}
+
 /// One tool's step result; `None` when the tool did not apply to this source.
 type Ran = Option<anyhow::Result<StepResult>>;
 
@@ -162,7 +181,7 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
                 Err(if r.status.timed_out {
                     "timeout".into()
                 } else {
-                    format!("exit code {:?}", r.status.exit_code)
+                    failure(&r.status)
                 }),
                 None,
             )),
@@ -289,4 +308,30 @@ pub async fn run(env: &Arc<ScanEnv>, scan: &ScanRow) -> anyhow::Result<Outcome> 
     } else {
         Outcome::PhaseFailed(detail)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_tool_says_why() {
+        let mut s = broker::client::StepStatus {
+            state: "exited".into(),
+            exit_code: Some(1),
+            oom_killed: false,
+            timed_out: false,
+            stdout_truncated: false,
+            stderr_tail: "FATAL\tdatabase error:\n --skip-db-update cannot be specified\n".into(),
+            duration_ms: 1,
+        };
+        assert_eq!(
+            failure(&s),
+            "exit code 1: FATAL database error: --skip-db-update cannot be specified"
+        );
+        s.stderr_tail = format!("{}END", "é".repeat(2000));
+        assert!(failure(&s).ends_with("END") && failure(&s).chars().count() < 600);
+        s.stderr_tail.clear();
+        assert_eq!(failure(&s), "exit code 1");
+    }
 }

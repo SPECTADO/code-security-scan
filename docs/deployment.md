@@ -370,7 +370,9 @@ and scans read it read-only and offline. The same holds for the osv-scanner data
 databases of npm, Go, crates.io, PyPI, Maven, Packagist, RubyGems, NuGet and SwiftURL over
 `css_trivy_egress` (host `osv-vulnerabilities.storage.googleapis.com` only; several hundred MB, the npm
 archive alone is about 225 MB, so the first download takes a few minutes) and the osv-scanner step reads them read-only and offline. Until the
-first download has finished, the osv-scanner step reports no dependency hits (trivy still does).
+first download has finished, the osv-scanner step reports no dependency hits (trivy still does). Do not
+remove these two volumes when you clean up Docker: without its database the trivy step fails. An update
+that failed is tried again after 30 minutes.
 
 Private registry tokens (design § 7.8) reach only the install step: as environment variables
 referenced from `.npmrc`/`.yarnrc.yml`/`.netrc` files written to tmpfs inside the container, never

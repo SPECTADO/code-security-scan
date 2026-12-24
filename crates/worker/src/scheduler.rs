@@ -131,9 +131,14 @@ async fn publish_schedule(tx: &mut sqlx::PgConnection, project_id: uuid::Uuid, i
     }
 }
 
+/// How long after its failure a daily job is enqueued again.
+pub const RETRY_FAILED_DAILY: time::Duration = time::Duration::minutes(30);
+
 /// Enqueues the daily maintenance jobs and the daily repository access round (§ 35.1) (one per
 /// UTC day; the dedupe key keeps replicas from
-/// enqueuing twice while one is active, the day in the key from enqueuing again after it ran).
+/// enqueuing twice while one is active, the day in the key from enqueuing again after it ran). A job
+/// that failed is tried again after [`RETRY_FAILED_DAILY`]: without a database trivy ends with an
+/// error in every scan, and the next day is too late.
 pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<()> {
     let day = now.date();
     for kind in [
@@ -143,11 +148,14 @@ pub async fn enqueue_daily(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result
         GITHUB_REPO_ACCESS_DAILY,
     ] {
         let key = format!("{kind}:{day}");
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1)")
-                .bind(&key)
-                .fetch_one(pool)
-                .await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE dedupe_key = $1 \
+                    AND (status <> 'failed' OR finished_at > $2))",
+        )
+        .bind(&key)
+        .bind(now - RETRY_FAILED_DAILY)
+        .fetch_one(pool)
+        .await?;
         if exists {
             continue;
         }

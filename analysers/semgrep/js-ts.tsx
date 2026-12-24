@@ -23,7 +23,7 @@ export function evalCases(code: string) {
 }
 
 export function commandCases() {
-  // ruleid: css.js.command-from-request
+  // ruleid: css.js.command-from-request, css.js.shell-with-dynamic-string
   child_process.exec("ls " + req.query.dir);
   const safe = "ls";
   // ok: css.js.command-from-request
@@ -122,4 +122,88 @@ export function cookieCases() {
   res.cookie("sid", "v", { httpOnly: false });
   // ok: css.js.cookie-without-http-only
   res.cookie("sid", "v", { httpOnly: true });
+}
+
+declare const request: any, ctx: any, reply: any, _: any, cors: any, app: any, DOMPurify: any;
+declare const exec: any, jwtDecode: any, base64: any, readFile: any;
+
+export function secureCookieCases() {
+  // ruleid: css.js.cookie-without-secure
+  res.cookie("sid", "v", { httpOnly: true, secure: false });
+  // ok: css.js.cookie-without-secure
+  res.cookie("sid", "v", { httpOnly: true, secure: true });
+}
+
+export function dynamicShellCases(name: string) {
+  // ruleid: css.js.shell-with-dynamic-string
+  exec(`convert ${name} out.png`);
+  // ruleid: css.js.shell-with-dynamic-string
+  child_process.execSync("ls " + name);
+  // ok: css.js.shell-with-dynamic-string
+  child_process.execFile("convert", [name, "out.png"]);
+  // ok: css.js.shell-with-dynamic-string
+  exec("git " + "status");
+  // ok: css.js.shell-with-dynamic-string
+  app.log(`started ${name}`);
+}
+
+export function jwtDecodeCases(t: string, k: string) {
+  // ruleid: css.js.jwt-decoded-without-verification
+  const a = jwt.decode(t);
+  // ruleid: css.js.jwt-decoded-without-verification
+  const b = jwtDecode(t);
+  // ok: css.js.jwt-decoded-without-verification
+  const c = jwt.verify(t, k, { algorithms: ["HS256"] });
+  // ok: css.js.jwt-decoded-without-verification
+  const d = base64.decode(t);
+}
+
+export function corsCases() {
+  // ruleid: css.js.cors-any-origin-with-credentials
+  app.use(cors({ origin: true, credentials: true }));
+  // ruleid: css.js.cors-any-origin-with-credentials
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+  // ok: css.js.cors-any-origin-with-credentials
+  app.use(cors({ origin: "https://app.example.invalid", credentials: true }));
+  // ok: css.js.cors-any-origin-with-credentials
+  res.setHeader("Access-Control-Allow-Origin", "https://app.example.invalid");
+}
+
+export function pollutionCases(store: any) {
+  // ruleid: css.js.prototype-pollution-from-request
+  _.merge(store, req.body);
+  // ruleid: css.js.prototype-pollution-from-request
+  store[req.params.group][req.params.key] = "v";
+  // ok: css.js.prototype-pollution-from-request
+  _.merge(store, { theme: "dark" });
+  // ok: css.js.prototype-pollution-from-request
+  store.theme = req.body.theme;
+  // ok: css.js.prototype-pollution-from-request
+  res.cookies.set("theme", req.body.theme);
+}
+
+// The same rules with the request objects of Fastify, Koa and the fetch API (Next.js).
+export async function otherFrameworks(url: URL) {
+  // ruleid: css.js.request-url-fetched
+  await fetch(url.searchParams.get("target") as string);
+  const body = await request.json();
+  // ruleid: css.js.command-from-request, css.js.shell-with-dynamic-string
+  exec("ping " + body.host);
+  // ruleid: css.js.file-path-from-request
+  readFile("/data/" + ctx.params.name);
+  // ruleid: css.js.redirect-to-request-value
+  reply.redirect(request.query.next);
+  // ruleid: css.js.sql-built-from-request, css.js.sql-string-concatenation
+  await db.query("SELECT * FROM t WHERE id = " + ctx.request.body.id);
+}
+
+export function reactCases(html: string) {
+  // ruleid: css.js.html-from-variable
+  const a = <div className="x" dangerouslySetInnerHTML={{ __html: html }} />;
+  // ok: css.js.html-from-variable
+  const b = <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;
+  // ok: css.js.html-from-variable
+  const c = <div>{html}</div>;
+  // ruleid: css.js.html-from-variable
+  el.insertAdjacentHTML("beforeend", html);
 }

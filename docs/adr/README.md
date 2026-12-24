@@ -66,5 +66,6 @@ A superseded ADR stays in place with status "Superseded by NNNN".
 | [0059](0059-shared-llm-limits-and-one-scan-at-a-time-on-a-limited-provider.md) | Call and model limits of a provider count across scans, evaluations and workers through leases in PostgreSQL; scans on a limited provider run one after another, a scan goes before an evaluation; models switch as little as possible; `llm_activity.get` and the header indicator |
 | [0060](0060-a-thorough-evaluation-with-a-score-per-agent.md) | A second, thorough evaluation runs the real agents on an embedded sample project and gives a score of 0 to 10 per agent; a missed flaw costs more than a false alarm; proposals use it (`rank.v3`); an evaluation pauses for a scan (amends ADR 0059) |
 | [0061](0061-the-output-limit-belongs-to-the-agent.md) | How much a model may write is a constant per agent type, within a third of the context and the provider's own maximum; no setting of a model or an agent group |
+| [0062](0062-own-rules-for-compose-files.md) | Own semgrep rules check Docker Compose files; trivy's HEALTHCHECK check is dropped; the JS/TS rules cover more frameworks; no linter in a scan |
 
 The stage-2 design that these ADRs belong to is `docs/design/stage2.md`.

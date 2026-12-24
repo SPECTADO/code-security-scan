@@ -1,0 +1,89 @@
+# Rule tests for compose.yaml (semgrep --test). An annotation applies to the next line.
+# The name must end in `.test.yaml`: semgrep loads any other YAML file of this directory as rules.
+services:
+  bad:
+    image: example/bad
+    # ruleid: css.compose.privileged
+    privileged: true
+    # ruleid: css.compose.root-user
+    user: root
+    # ruleid: css.compose.host-namespace
+    network_mode: host
+    # ruleid: css.compose.host-namespace
+    pid: host
+    cap_add:
+      # ok: css.compose.dangerous-capability
+      - NET_BIND_SERVICE
+      # ruleid: css.compose.dangerous-capability
+      - SYS_ADMIN
+    security_opt:
+      # ruleid: css.compose.security-profile-off
+      - seccomp:unconfined
+      # ruleid: css.compose.security-profile-off
+      - "apparmor=unconfined"
+      # ok: css.compose.security-profile-off
+      - no-new-privileges:true
+    volumes:
+      # ruleid: css.compose.docker-socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # ruleid: css.compose.sensitive-host-path
+      - /etc:/host/etc
+      # ruleid: css.compose.sensitive-host-path
+      - "/:/host:ro"
+      # ok: css.compose.sensitive-host-path
+      - /etc/localtime:/etc/localtime:ro
+      # ok: css.compose.sensitive-host-path, css.compose.docker-socket
+      - ./data:/data
+      # ok: css.compose.docker-socket
+      - named:/var/lib/app
+  bad-long:
+    image: example/bad
+    # ruleid: css.compose.root-user
+    user: "0:0"
+    volumes:
+      - type: bind
+        # ruleid: css.compose.docker-socket
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      - type: bind
+        # ruleid: css.compose.sensitive-host-path
+        source: /root
+        target: /mnt
+  db:
+    image: postgres
+    ports:
+      # ruleid: css.compose.database-port-published
+      - "5432:5432"
+      # ruleid: css.compose.database-port-published
+      - "0.0.0.0:16379:6379"
+      # ruleid: css.compose.database-port-published
+      - ${DB_PORT:-5432}:5432
+      # ok: css.compose.database-port-published
+      - "127.0.0.1:5432:5432"
+      # ok: css.compose.database-port-published
+      - "8080:8080"
+    environment:
+      POSTGRES_USER: app
+      # ruleid: css.compose.literal-secret
+      POSTGRES_PASSWORD: example-value
+      # ok: css.compose.literal-secret
+      API_TOKEN: ${API_TOKEN}
+      # ok: css.compose.literal-secret
+      DB_PASSWORD_FILE: /run/secrets/db
+  app:
+    image: example/app
+    # ok: css.compose.privileged
+    privileged: false
+    # ok: css.compose.root-user
+    user: "10001:10001"
+    # ok: css.compose.host-namespace
+    network_mode: bridge
+    environment:
+      # ruleid: css.compose.literal-secret
+      - JWT_SECRET=example-value
+      # ok: css.compose.literal-secret
+      - SESSION_SECRET=${SESSION_SECRET:?set it}
+      # ok: css.compose.literal-secret
+      - LOG_LEVEL=debug
+volumes:
+  named: {}

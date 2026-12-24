@@ -7,17 +7,20 @@ this directory; add a rule only from your own reading of the vulnerability class
 
 | file | language | tests |
 |---|---|---|
-| `js-ts.yaml` | JavaScript, TypeScript | `js-ts.ts` |
+| `js-ts.yaml` | JavaScript, TypeScript | `js-ts.tsx` |
 | `go.yaml` | Go | `go.go` |
+| `compose.yaml` | Docker Compose files (YAML) | `compose.test.yaml` |
 
 Conventions:
 
-- ids are `css.<js|go>.<kebab-name>`; the parser keeps everything from `css.` on, so the id does
+- ids are `css.<js|go|compose>.<kebab-name>`; the parser keeps everything from `css.` on, so the id does
   not depend on where the rules are mounted;
 - every rule has `severity`, a `message` that says what to check (never a verdict), and
   `metadata.cwe`;
 - every rule has at least one `ruleid:` and one `ok:` case in its test file;
-- taint rules use `req.*` (Express style) and `$R.FormValue` style sources; add sources for other
+- a test file in YAML must end in `.test.yaml`: semgrep loads every other YAML file here as rules;
+- taint rules use `req.*` (Express), `request.*` (Fastify), `ctx.*` (Koa), `searchParams.get` and
+  `await request.json()` (Next.js) and `$R.FormValue` style sources; add sources for other
   frameworks together with test cases.
 
 ## Checking
@@ -40,3 +43,5 @@ Conventions:
   parameter is no longer reported. The gin sources are typed (`*gin.Context`), so `db.Query(...)`
   no longer counts as a request source. A line that two rules rightly report carries both ids
   (`ruleid: a, b`).
+
+  On 2026-12-24 (same engine): 40/40, with the compose rules and five new JS/TS rules (ADR 0062).

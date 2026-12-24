@@ -1,0 +1,227 @@
+# Own rule set for Docker Compose files (Apache-2.0, written from scratch; ADR 0037, ADR 0062).
+# Rules are signals for the agents, not verdicts. A service without `user` is not reported: its image
+# decides, and trivy checks the Dockerfiles of the project.
+rules:
+
+  - id: css.compose.privileged
+    languages: [yaml]
+    severity: ERROR
+    message: The container runs privileged, so a break-in reaches the host. Check whether single capabilities or devices are enough.
+    metadata:
+      cwe: ["CWE-250"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-either:
+          - pattern: 'privileged: true'
+
+
+  - id: css.compose.root-user
+    languages: [yaml]
+    severity: WARNING
+    message: The service is set to run as root. Check whether it can run as an unprivileged user.
+    metadata:
+      cwe: ["CWE-250"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern: 'user: $USER'
+      - metavariable-regex:
+          metavariable: $USER
+          regex: '^["'']?(root|0)(:[^"'']*)?["'']?$'
+
+
+  - id: css.compose.host-namespace
+    languages: [yaml]
+    severity: WARNING
+    message: The container shares a namespace (network, processes, IPC or users) with the host, which removes that part of the isolation. Check that the service needs it.
+    metadata:
+      cwe: ["CWE-668"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-either:
+          - pattern: 'network_mode: host'
+          - pattern: 'pid: host'
+          - pattern: 'ipc: host'
+          - pattern: 'userns_mode: host'
+
+
+  - id: css.compose.docker-socket
+    languages: [yaml]
+    severity: ERROR
+    message: The Docker socket is mounted into the container. Whoever controls the service controls the host, also with a read-only mount. Check for a filtering socket proxy.
+    metadata:
+      cwe: ["CWE-250"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          volumes:
+            ...
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  - $ITEM
+              - pattern: $ITEM
+              - metavariable-regex:
+                  metavariable: $ITEM
+                  regex: '^["'']?[^:"'']*/(docker|containerd/containerd|podman/podman)\.sock:.*$'
+          - patterns:
+              - pattern: 'source: $ITEM'
+              - metavariable-regex:
+                  metavariable: $ITEM
+                  regex: '^["'']?[^:"'']*/(docker|containerd/containerd|podman/podman)\.sock["'']?$'
+
+
+  - id: css.compose.sensitive-host-path
+    languages: [yaml]
+    severity: WARNING
+    message: A sensitive directory of the host is mounted into the container. Check that the service needs it, that it is read-only, and that a narrower path is not enough.
+    metadata:
+      cwe: ["CWE-668"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          volumes:
+            ...
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  - $ITEM
+              - pattern: $ITEM
+              - metavariable-regex:
+                  metavariable: $ITEM
+                  regex: '^["'']?(/|/(etc|root|proc|sys|boot|dev|home|usr|run|var/run|var/lib/docker)/?):.*$'
+          - patterns:
+              - pattern: 'source: $ITEM'
+              - metavariable-regex:
+                  metavariable: $ITEM
+                  regex: '^["'']?(/|/(etc|root|proc|sys|boot|dev|home|usr|run|var/run|var/lib/docker)/?)["'']?$'
+
+
+  - id: css.compose.dangerous-capability
+    languages: [yaml]
+    severity: WARNING
+    message: The container gets a capability that can be used to leave it or to control the host. Check that the service needs it.
+    metadata:
+      cwe: ["CWE-250"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          cap_add:
+            ...
+      - pattern-inside: |
+          - $ITEM
+      - pattern: $ITEM
+      - metavariable-regex:
+          metavariable: $ITEM
+          regex: '^["'']?(CAP_)?(ALL|SYS_ADMIN|SYS_MODULE|SYS_PTRACE|SYS_RAWIO|SYS_BOOT|NET_ADMIN|DAC_READ_SEARCH|BPF|MKNOD)["'']?$'
+
+
+  - id: css.compose.security-profile-off
+    languages: [yaml]
+    severity: WARNING
+    message: A security profile of the container (seccomp, AppArmor or SELinux) is switched off. Check whether the default or a custom profile works.
+    metadata:
+      cwe: ["CWE-693"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          security_opt:
+            ...
+      - pattern-inside: |
+          - $ITEM
+      - pattern: $ITEM
+      - metavariable-regex:
+          metavariable: $ITEM
+          regex: '^["'']?(seccomp|apparmor|label|systempaths)[:=](unconfined|disable)["'']?$'
+
+
+  - id: css.compose.database-port-published
+    languages: [yaml]
+    severity: WARNING
+    message: The port of a database or cache is published on every interface of the host. Services of the same project do not need it. Check for a firewall, or bind it to 127.0.0.1.
+    metadata:
+      cwe: ["CWE-668"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          ports:
+            ...
+      - pattern-inside: |
+          - $ITEM
+      - pattern: $ITEM
+      - metavariable-regex:
+          metavariable: $ITEM
+          regex: '^["'']?(?!127\.|localhost:|\[::1\])[^"'']*:(1433|1521|2379|3306|5432|5984|6379|7687|8123|9042|9200|11211|27017)(/tcp)?["'']?$'
+
+
+  - id: css.compose.literal-secret
+    languages: [yaml]
+    severity: ERROR
+    message: A password, key or token is written directly in the file. Check whether it is a real value, and read it from a variable or a secret instead.
+    metadata:
+      cwe: ["CWE-798"]
+      category: container
+    paths:
+      include: ["*compose*.yml", "*compose*.yaml"]
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          environment:
+            ...
+      - pattern-either:
+          - patterns:
+              - pattern: '$KEY: $VALUE'
+              - metavariable-regex:
+                  metavariable: $KEY
+                  regex: '(?i)^["\'']?[a-z0-9_]*(password|passwd|secret|secret_key|token|api_?key|private_key|access_key)["\'']?$'
+              - metavariable-regex:
+                  metavariable: $VALUE
+                  regex: '^(?!["'']?["'']?$)(?!["'']?\$)(?!(null|~|true|false)$).+$'
+          - patterns:
+              - pattern-inside: |
+                  - $ITEM
+              - pattern: $ITEM
+              - metavariable-regex:
+                  metavariable: $ITEM
+                  regex: '(?i)^["'']?[a-z0-9_]*(password|passwd|secret|secret_key|token|api_?key|private_key|access_key)=(?!\$)[^"''\s].*$'

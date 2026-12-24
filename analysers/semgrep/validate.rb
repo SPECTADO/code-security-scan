@@ -10,12 +10,13 @@ require 'yaml'
 
 DIR = __dir__
 SEVERITIES = %w[ERROR WARNING INFO].freeze
-LANGS = %w[javascript typescript go].freeze
+LANGS = %w[javascript typescript go yaml].freeze
 MATCHERS = %w[pattern patterns pattern-either pattern-regex].freeze
 PATTERN_KEYS = %w[pattern patterns pattern-either pattern-not pattern-inside pattern-not-inside
                   pattern-regex pattern-not-regex metavariable-regex metavariable-pattern
                   focus-metavariable].freeze
-SOURCES = { 'js-ts.yaml' => 'js-ts.ts', 'go.yaml' => 'go.go' }.freeze
+SOURCES = { 'js-ts.yaml' => 'js-ts.tsx', 'go.yaml' => 'go.go',
+            'compose.yaml' => 'compose.test.yaml' }.freeze
 
 $errors = []
 def fail_rule(id, msg) = $errors << "#{id}: #{msg}"
@@ -57,7 +58,7 @@ SOURCES.each do |yaml_name, test_name|
                          .flat_map { |kind, list| list.split(/\s*,\s*/).map { |rid| [kind, rid] } }
   rules.each do |r|
     id = r['id'].to_s
-    fail_rule(id, 'id must be css.<js|go>.<kebab-name>') unless id.match?(/\Acss\.(js|go)\.[a-z0-9]+(-[a-z0-9]+)*\z/)
+    fail_rule(id, 'id must be css.<js|go|compose>.<kebab-name>') unless id.match?(/\Acss\.(js|go|compose)\.[a-z0-9]+(-[a-z0-9]+)*\z/)
     fail_rule(id, 'duplicate id') if ids.include?(id)
     ids << id
     langs = Array(r['languages'])

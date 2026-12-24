@@ -540,3 +540,8 @@ scores of the local models.
 
 This is decision **D37** (ADR 0061). The limit on output tokens is removed from the model and agent group
 settings. It stays in the code only, set for each agent by the kind of its task.
+
+## Decision added on 2026-12-24: checks of compose files and more JS/TS rules (Ladislav Soukup)
+
+This is decision **D38** (ADR 0062). Docker Compose files are checked with own semgrep rules, without a new
+tool. A missing HEALTHCHECK is not reported. The JS/TS rules are extended. Biome is not part of a scan.

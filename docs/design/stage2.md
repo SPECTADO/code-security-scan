@@ -9010,3 +9010,16 @@ the maximum of the model that is called.
 not known, and then nothing is excluded or warned about for it. The API does not take or return it, except in
 the provider's model list and in the facts of a proposal. Migration `20261224000024_output_limit_per_agent`
 clears values that were typed or guessed and drops `agent_group_configs.max_output_tokens`.
+
+## 40. Compose files, HEALTHCHECK and failed tools (ADR 0062, D38)
+
+- `analysers/semgrep/compose.yaml` (ids `css.compose.*`): `privileged`, `root-user` (only when set),
+  `host-namespace`, `docker-socket`, `sensitive-host-path`, `dangerous-capability`, `security-profile-off`,
+  `database-port-published` (not when bound to the local interface) and `literal-secret`. They apply to
+  `*compose*.yml` and `*compose*.yaml`.
+- `parse_trivy` drops the checks in `NOT_SECURITY` (`DS-0026`, no HEALTHCHECK).
+- A failed tool keeps its reason: `analyser_runs.stats.error` is the exit code and the masked end of stderr.
+- A daily maintenance job that failed is enqueued again 30 minutes after its failure (`RETRY_FAILED_DAILY`).
+  Reason: on 2026-12-21 the volume of the trivy database was lost, the one update of the next day
+  failed, and trivy ended every scan with `--skip-db-update cannot be specified on the first run` until the
+  update of 2026-12-23.

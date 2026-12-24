@@ -641,6 +641,26 @@ async fn the_scheduler_starts_due_scans_and_skips_busy_projects() {
             .await
             .unwrap();
     assert_eq!(maint, 3, "trivy, osv-scanner and prune");
+
+    // A failed one comes back the same day, but not at once.
+    sqlx::query(
+        "UPDATE jobs SET status = 'failed', finished_at = $1 WHERE kind = 'maintenance.trivy_db'",
+    )
+    .bind(now)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    for (minutes, jobs) in [(10, 1), (31, 2), (32, 2)] {
+        worker::scheduler::enqueue_daily(&db.worker, now + time::Duration::minutes(minutes))
+            .await
+            .unwrap();
+        let n: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'maintenance.trivy_db'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(n, jobs, "after {minutes} minutes");
+    }
     db.drop_db().await;
 }
 

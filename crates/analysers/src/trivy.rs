@@ -58,7 +58,7 @@ pub fn parse_trivy_with(
             }
         }
         if let Some(Value::Array(ms)) = res.get("Misconfigurations") {
-            for m in ms {
+            for m in ms.iter().filter(|m| is_security(m)) {
                 push(misconf_hit(m, &path), &mut hits);
             }
         }
@@ -131,6 +131,19 @@ fn vuln_hit(v: &Value, path: &str) -> Option<AnalyserHit> {
     })
 }
 
+/// Checks that say nothing about security, by the number trivy gives them (`DS-0026`,
+/// `AVD-DS-0026` and `DS026` are one check): no HEALTHCHECK. A model would only spend time on them.
+const NOT_SECURITY: &[&str] = &["DS26"];
+
+fn is_security(m: &Value) -> bool {
+    let id = str_of(m, "ID").or_else(|| str_of(m, "AVDID"));
+    let id = id.unwrap_or_default().to_ascii_uppercase();
+    let id = id.strip_prefix("AVD-").unwrap_or(&id).replace('-', "");
+    let (family, number) = id.split_at(id.find(|c: char| c.is_ascii_digit()).unwrap_or(id.len()));
+    let short = format!("{family}{}", number.trim_start_matches('0'));
+    !NOT_SECURITY.contains(&short.as_str())
+}
+
 fn misconf_hit(m: &Value, path: &str) -> Option<AnalyserHit> {
     let id = opt_str(m, "AVDID", 100).or_else(|| opt_str(m, "ID", 100))?;
     let title = opt_str(m, "Title", 300).unwrap_or_else(|| id.clone());
@@ -196,7 +209,9 @@ mod tests {
            {"ID": "DS002", "AVDID": "AVD-DS-0002", "Title": "Image user should not be 'root'",
             "Message": "Specify at least 1 USER command", "Severity": "HIGH",
             "CauseMetadata": {"StartLine": 0, "EndLine": 0}},
-           {"ID": "DS026", "Title": "No HEALTHCHECK", "Severity": "LOW",
+           {"ID": "DS026", "Title": "No HEALTHCHECK", "Severity": "LOW"},
+           {"ID": "DS-0026", "Title": "No HEALTHCHECK", "Severity": "LOW"},
+           {"ID": "X1", "AVDID": "AVD-DS-0126", "Title": "Other", "Severity": "LOW",
             "CauseMetadata": {"StartLine": 4, "EndLine": 6}}
          ]},
         {"Target": "app/.env", "Class": "secret", "Secrets": [{"RuleID": "x", "Match": "TOPSECRETVALUE"}]},

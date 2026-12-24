@@ -35,6 +35,18 @@ rules:
           - pattern: req.body
           - pattern: req.headers
           - pattern: req.cookies
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -58,6 +70,18 @@ rules:
           - pattern: req.params
           - pattern: req.body
           - pattern: req.headers
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -99,6 +123,18 @@ rules:
           - pattern: req.query
           - pattern: req.params
           - pattern: req.body
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -108,6 +144,11 @@ rules:
               - pattern: fs.writeFile($SINK, ...)
               - pattern: fs.writeFileSync($SINK, ...)
               - pattern: fs.unlink($SINK, ...)
+              - pattern: fs.promises.readFile($SINK, ...)
+              - pattern: fs.promises.writeFile($SINK, ...)
+              - pattern: readFile($SINK, ...)
+              - pattern: readFileSync($SINK, ...)
+              - pattern: createReadStream($SINK, ...)
               - pattern: res.sendFile($SINK, ...)
               - pattern: res.download($SINK, ...)
           - focus-metavariable: $SINK
@@ -127,6 +168,18 @@ rules:
           - pattern: req.query
           - pattern: req.params
           - pattern: req.body
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -137,6 +190,9 @@ rules:
               - pattern: http.get($SINK, ...)
               - pattern: https.get($SINK, ...)
               - pattern: got($SINK, ...)
+              - pattern: 'axios({..., url: $SINK, ...})'
+              - pattern: 'axios.request({..., url: $SINK, ...})'
+              - pattern: undici.request($SINK, ...)
           - focus-metavariable: $SINK
 
   - id: css.js.redirect-to-request-value
@@ -151,11 +207,27 @@ rules:
       - pattern-either:
           - pattern: req.query
           - pattern: req.body
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
     pattern-sinks:
       - patterns:
           - pattern-either:
               - pattern: res.redirect($SINK)
               - pattern: res.redirect($STATUS, $SINK)
+              - pattern: reply.redirect($SINK, ...)
+              - pattern: ctx.redirect($SINK)
+              - pattern: redirect($SINK, ...)
+              - pattern: NextResponse.redirect($SINK, ...)
           - focus-metavariable: $SINK
 
   - id: css.js.html-from-variable
@@ -169,12 +241,16 @@ rules:
       - pattern-either:
           - pattern: $EL.innerHTML = $X
           - pattern: $EL.outerHTML = $X
+          - pattern: $EL.insertAdjacentHTML($WHERE, $X)
           - pattern: document.write($X)
-          - pattern: '<$C dangerouslySetInnerHTML={{__html: $X}} />'
+          - pattern: '<$C ... dangerouslySetInnerHTML={{__html: $X}} />'
       - pattern-not: $EL.innerHTML = "..."
       - pattern-not: $EL.outerHTML = "..."
       - pattern-not: document.write("...")
-      - pattern-not: '<$C dangerouslySetInnerHTML={{__html: "..."}} />'
+      - pattern-not: $EL.insertAdjacentHTML($WHERE, "...")
+      - pattern-not: '<$C ... dangerouslySetInnerHTML={{__html: "..."}} />'
+      - pattern-not: $EL.innerHTML = DOMPurify.sanitize(...)
+      - pattern-not: '<$C ... dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(...)}} />'
 
   - id: css.js.weak-hash
     languages: [javascript, typescript]
@@ -237,3 +313,106 @@ rules:
       cwe: ["CWE-1004"]
       category: session
     pattern: '$RES.cookie($NAME, $VALUE, {..., httpOnly: false, ...})'
+
+  - id: css.js.cookie-without-secure
+    languages: [javascript, typescript]
+    severity: INFO
+    message: A cookie is set with secure switched off, so it is also sent over plain HTTP. Check that this is only for local development.
+    metadata:
+      cwe: ["CWE-614"]
+      category: session
+    pattern: '$RES.cookie($NAME, $VALUE, {..., secure: false, ...})'
+
+  - id: css.js.shell-with-dynamic-string
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A shell command is built by concatenation or interpolation. Check whether any inserted part can come from outside; execFile or spawn with an argument array needs no quoting.
+    metadata:
+      cwe: ["CWE-78"]
+      category: injection
+    patterns:
+      - pattern-either:
+          - pattern: child_process.$F($A + $B, ...)
+          - pattern: child_process.$F(`...${$X}...`, ...)
+          - pattern: $F($A + $B, ...)
+          - pattern: $F(`...${$X}...`, ...)
+      - pattern-not: $F("..." + "...", ...)
+      - pattern-not: child_process.$F("..." + "...", ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(exec|execSync)$
+
+  - id: css.js.jwt-decoded-without-verification
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: A JSON web token is decoded without checking its signature, so anyone can write its content. Check that the values are not used for a decision, or verify the token.
+    metadata:
+      cwe: ["CWE-347"]
+      category: auth
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $JWT.decode($TOKEN, ...)
+              - metavariable-regex:
+                  metavariable: $JWT
+                  regex: (?i)^(jwt|jsonwebtoken|jwtlib)$
+          - pattern: jwtDecode($TOKEN, ...)
+          - pattern: jwt_decode($TOKEN, ...)
+          - pattern: decodeJwt($TOKEN, ...)
+          - pattern: jose.decodeJwt($TOKEN, ...)
+      - pattern-not: $OTHER.decode($TOKEN, $KEY, $ALGORITHM, ...)
+
+  - id: css.js.cors-any-origin-with-credentials
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Any website may read answers for the signed-in user, because the origin of the request is allowed as it comes. Check for a fixed list of origins.
+    metadata:
+      cwe: ["CWE-942"]
+      category: access-control
+    pattern-either:
+      - pattern: 'cors({..., origin: true, ..., credentials: true, ...})'
+      - pattern: '$APP.enableCors({..., origin: true, ..., credentials: true, ...})'
+      - pattern: '$RES.setHeader("Access-Control-Allow-Origin", $REQ.headers.origin)'
+      - pattern: '$RES.header("Access-Control-Allow-Origin", $REQ.headers.origin)'
+      - pattern: '$RES.set("Access-Control-Allow-Origin", $REQ.headers.origin)'
+
+  - id: css.js.prototype-pollution-from-request
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is merged deeply into an object or names the property that is written, so a key such as __proto__ can change every object. Check that keys are validated, or use a Map.
+    metadata:
+      cwe: ["CWE-1321"]
+      category: injection
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+          - pattern: ctx.query
+          - pattern: ctx.params
+          - pattern: ctx.request.query
+          - pattern: ctx.request.body
+          - pattern: $URL.searchParams.get(...)
+          - pattern: await req.json()
+          - pattern: await request.json()
+          - pattern: await req.formData()
+          - pattern: await request.formData()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: _.merge($TARGET, ..., $SINK, ...)
+              - pattern: _.mergeWith($TARGET, ..., $SINK, ...)
+              - pattern: _.defaultsDeep($TARGET, ..., $SINK, ...)
+              - pattern: _.set($TARGET, $SINK, ...)
+              - pattern: lodash.merge($TARGET, ..., $SINK, ...)
+              - pattern: lodash.mergeWith($TARGET, ..., $SINK, ...)
+              - pattern: lodash.defaultsDeep($TARGET, ..., $SINK, ...)
+              - pattern: lodash.set($TARGET, $SINK, ...)
+              - pattern: merge($TARGET, ..., $SINK, ...)
+              - pattern: $JQUERY.extend(true, $TARGET, ..., $SINK, ...)
+              - pattern: $OBJECT[$SINK][$KEY] = $VALUE
+          - focus-metavariable: $SINK
